@@ -2,6 +2,8 @@
 
 ## Runtime and engine selection
 
+See [Plain containers vs. OpenShell](runtimes.md) for the feature comparison.
+
 OpenShell is optional. Fresh human initialization uses saved setup defaults,
 otherwise a plain container, even if OpenShell is installed. Existing configurations
 without a `container` field retain OpenShell. Existing runtime bindings never switch

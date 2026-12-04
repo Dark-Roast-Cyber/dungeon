@@ -6,9 +6,11 @@ agent still owns prompts, models, permissions and conversations.
 Part of [Agent Archaeology](https://agentarchaeology.ai/).
 
 **Engineering preview:** Rust 0.3.0 is the first Rust release. Install its
-GitHub release archive or build from the `v0.3.0` tag. The existing v0.0.1
-release is the older Python implementation. npm packages remain unpublished.
-Dungeon is not audited isolation.
+[GitHub release archive](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.3.0)
+or build from the `v0.3.0` tag. npm packages remain unpublished. Dungeon is not
+audited isolation.
+
+[Documentation](docs/) · [Runtime comparison](docs/runtimes.md) · [Quick start](docs/adoption.md)
 
 ## Overview
 
@@ -26,15 +28,18 @@ Dungeon is not audited isolation.
 - **Automation without another daemon:** native exit codes and workload output,
   plus a versioned JSON/JSONL machine interface for external harnesses.
 
-| Runtime | What it provides | Important boundary |
-| --- | --- | --- |
-| Plain Podman / Docker CE | Agent CLIs, commands, live project files and lifecycle | Normal container networking; **no OpenShell policy enforcement**. Docker daemon access is host-root-equivalent. |
-| OpenShell + rootless Podman | The above, plus policy, copy/export, named providers, host UI attachment, SSH, forwarding and owned execution | Requires the pinned OpenShell setup; validated combinations are specific Linux environments, not general containment certification. |
-
 Dungeon does not orchestrate agents, select models, synchronize credentials or
 provision remote machines. Tools must be installed **in the image**, not just on
 your host. See [architecture](docs/architecture.md), [security](SECURITY.md), and
 the [security controls and tradeoffs](docs/security-controls.md).
+
+### Plain containers vs. OpenShell
+
+Plain containers are the default for new projects unless setup saved OpenShell.
+Choose OpenShell when you need filesystem and network policy, copy/export,
+named providers, or host-client connections. The
+[runtime comparison](docs/runtimes.md) lists features and prerequisites for
+each option.
 
 ## Installation
 
@@ -150,7 +155,7 @@ before launch; Dungeon is not a secret scanner. Use one binding to compare
 harnesses; concurrent live environments should use separate checkouts to avoid
 SELinux private-label conflicts.
 
-### OpenCode and Claude Code
+### Run and authenticate agents
 
 Switch agents within the same environment without changing the saved default:
 
@@ -226,43 +231,14 @@ See [transfer and recovery](docs/configuration.md).
 
 ## Configuration options
 
-Set these at `init`, before creating the sandbox. Use `dungeon COMMAND --help`
-for complete flags. Common choices can also be changed with `config --edit`;
-runtime/service/project identity changes still require separate initialization.
+Use [`dungeon init`](docs/configuration.md#initialize-and-customize) to choose
+the runtime, image, project transfer mode and optional configuration imports
+before creating the sandbox. Common choices can be edited with
+`dungeon config --edit` until the guest is created. Use `dungeon config --path`
+to locate the private configuration, or `dungeon plan` to review it offline.
 
-| Option | Purpose |
-| --- | --- |
-| `--agent opencode\|claude\|codex` | Saved agent choice; otherwise ask once |
-| `--runtime container\|openshell\|auto` | Explicit runtime or normal discovery/defaults |
-| `--engine podman\|docker\|auto`, `--endpoint unix:///absolute/socket` | Plain-container service selection; an endpoint needs an explicit engine |
-| `--image OCI_REFERENCE` | Override setup's image; accepts a tag or immutable digest |
-| `--project-transfer live\|copy` | Immediate host edits or OpenShell copy/review/export |
-| `--selinux-isolation private\|disabled` | New rootless-Podman bindings default to disabled; private is the hardened option; existing bindings unchanged |
-| `--project PATH`, `--name NAME` | Override the current project and generated environment name |
-| `--gateway NAME`, `--workspace NAME` | Select an existing OpenShell gateway/workspace |
-| `--provider NAME` | Attach an existing named OpenShell provider; repeatable, never a secret |
-| `--harness-config disabled\|copy\|read-only` | Opt-in OpenCode imports; copy is reviewed/saved in the same operation; original-source read-only is advanced |
-| `--directory PATH` | Custom private configuration directory; use `dungeon --config PATH/dungeon.json COMMAND` afterward |
-
-Normal configuration lives under
-`${XDG_CONFIG_HOME:-$HOME/.config}/dungeon/projects/<project-key>`, not in the
-repository. Review `dungeon.json` and adjacent `policy.json` before creation;
-bound scope/policy changes fail identity checks rather than silently rebuilding.
-Read-only imports can still expose secrets; native authentication/session
-databases are never imported. See [configuration](docs/configuration.md).
-OpenCode imports also have known [version-compatibility and writable-preference
-limits](docs/configuration.md#known-opencode-import-limitations-47-48). Keep them
-disabled unless the selected image/config combination has been checked.
-New Linux Podman bindings avoid private SELinux relabeling for developer
-workflows; OpenShell and Docker remain private-only. This removes an extra MAC
-boundary, not host enforcement. Existing guests need an
-[explicit replacement](docs/configuration.md#adopt-relaxed-labeling-for-an-existing-environment),
-not just a new CLI version.
-
-On enforcing SELinux, launching with original-source imports offers to review a
-private copy or disable imports before first creation. For headless recovery use
-`dungeon reload --harness-config copy --yes` (or `disabled`), then repeat `run`.
-Existing guests are never reconfigured; their login and sessions are preserved.
+See the [configuration reference](docs/configuration.md) for flags, import
+limits and SELinux options.
 
 ## Remotes and host clients
 
@@ -311,11 +287,8 @@ See [integration options and status](docs/integrations.md) and
 - [`dungeon machine --schema 1 ...`](docs/machine.md) exposes lifecycle JSON and,
   on OpenShell, workload-byte JSONL. Machine `init --runtime container --yes`
   supports explicit plain-container setup. External harnesses own orchestration.
-- [Validation](docs/validation.md) records exact tested combinations, including
-  real Claude guest workflows, native engines and connection checks. It does not
-  establish every provider, token-refresh, desktop or platform combination.
-- [Security](SECURITY.md) defines the boundary and remaining risks. No automatic
-  host-home, engine-socket or native authentication database sharing is added.
+- The [documentation index](docs/) links to security, configuration, integration
+  and validation guides.
 - [Distribution](docs/distribution.md#clean-local-uninstall) covers destructive
   uninstall. Start with the installed binary's `dungeon uninstall --dry-run`;
   `--binary-only` retains configuration and runtime resources.

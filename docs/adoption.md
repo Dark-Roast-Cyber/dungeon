@@ -1,18 +1,16 @@
-# Dungeon adoption cheat sheet (source preview)
+# Dungeon quick start
 
-This checkout prepares Dungeon **0.3.0**, the first Rust release. Until its tag is
-published, install from source. Do not use the older v0.0.1 Python package or
-unpublished npm commands for this Rust workflow. The supported local path is
-Linux with rootless Podman or standard Docker CE, and Rust **1.98.1** for building.
-OpenShell **0.0.116** is optional for policy enforcement, copy/export, SSH and
-forwarding. This is an engineering preview, not containment certification.
-Review the [security-controls decision guide](security-controls.md) before
-choosing runtime or SELinux separation.
+Dungeon **0.3.0** is available as an
+[engineering preview](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.3.0).
+Use a release archive or build from source with Rust **1.98.1**. The local runtime
+requires Linux and rootless Podman or standard Docker CE. Choose OpenShell
+**0.0.116** for policy enforcement, copy/export, SSH and forwarding.
 
 ## 1. Install the CLI, not a gateway
 
-Install Git, Rust/cargo and your container engine yourself. From a reviewed
-Dungeon checkout:
+See [distribution](distribution.md) to install a release archive. For a source
+build, install Git, Rust/Cargo and your container engine, then run these commands
+from a reviewed Dungeon checkout:
 
 ```sh
 ./scripts/install-local.sh --dry-run
@@ -33,6 +31,9 @@ trial without installation, use `cargo build --release --locked` followed by
 `export PATH="$PWD/target/release:$PATH"`.
 
 ## 2. Choose the runtime
+
+See the [runtime comparison](runtimes.md) and
+[security controls](security-controls.md) before choosing a runtime.
 
 Run the setup wizard:
 
