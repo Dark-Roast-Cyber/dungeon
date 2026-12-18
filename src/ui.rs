@@ -1,0 +1,415 @@
+//! Dungeon's own stderr rendering. Styling (colour, Unicode glyphs, in-place
+//! progress) applies only when stderr is a terminal, NO_COLOR is unset and TERM
+//! is not `dumb`; otherwise the same words are printed plainly.
+
+use crate::Result;
+use std::fmt::Display;
+use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+const ACCENT: &str = "\x1b[1;36m";
+const DIM: &str = "\x1b[2m";
+const GREEN: &str = "\x1b[32m";
+const YELLOW: &str = "\x1b[1;33m";
+const RED: &str = "\x1b[1;31m";
+const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+const BANNER: &str = "  _   _   _   _   _
+ | |_| |_| |_| |_| |
+ |      _____      |   D U N G E O N
+ |     |     |     |
+ |_____|_____|_____|";
+
+static VERBOSE: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn init(verbose: bool) {
+    VERBOSE.store(verbose, Ordering::Relaxed);
+}
+
+pub(crate) fn verbose() -> bool {
+    VERBOSE.load(Ordering::Relaxed)
+}
+
+fn styled() -> bool {
+    static STYLED: OnceLock<bool> = OnceLock::new();
+    *STYLED.get_or_init(|| {
+        std::io::stderr().is_terminal()
+            && std::env::var_os("NO_COLOR").is_none()
+            && std::env::var_os("TERM").is_none_or(|term| term != "dumb")
+    })
+}
+
+fn paint(style: &str, text: impl Display) -> String {
+    if styled() {
+        format!("{style}{text}\x1b[0m")
+    } else {
+        text.to_string()
+    }
+}
+
+fn glyph(fancy: &'static str, plain: &'static str) -> &'static str {
+    if styled() { fancy } else { plain }
+}
+
+pub(crate) fn banner() {
+    for line in BANNER.lines() {
+        eprintln!("{}", paint(ACCENT, line));
+    }
+    eprintln!(
+        "{}",
+        paint(DIM, "A persistent guest for your coding agents.")
+    );
+}
+
+pub(crate) fn section(title: &str) {
+    eprintln!();
+    eprintln!("{} {}", paint(DIM, glyph("──", "--")), paint(ACCENT, title));
+}
+
+pub(crate) fn kv(key: &str, value: impl Display) {
+    eprintln!("  {}  {value}", paint(DIM, format!("{key:<6}")));
+}
+
+pub(crate) fn note(text: &str) {
+    eprintln!("{} {text}", paint(DIM, "note:"));
+}
+
+/// Continuation lines align under the first line's text.
+pub(crate) fn warn(text: &str) {
+    for (i, line) in text.lines().enumerate() {
+        if i == 0 {
+            eprintln!("{} {line}", paint(YELLOW, "warning:"));
+        } else {
+            eprintln!("         {line}");
+        }
+    }
+}
+
+pub(crate) fn ok(text: &str) {
+    eprintln!("{} {text}", paint(GREEN, glyph("✓", "[ok]")));
+}
+
+pub(crate) fn failed(text: &str) {
+    eprintln!("{} {text}", paint(RED, glyph("×", "[failed]")));
+}
+
+/// The top-level error line.
+pub(crate) fn error(message: impl Display) {
+    eprintln!("{} {message}", paint(RED, "dungeon:"));
+}
+
+pub(crate) fn command(text: &str) -> String {
+    paint(ACCENT, text)
+}
+
+pub(crate) fn dim(text: &str) -> String {
+    paint(DIM, text)
+}
+
+/// Print a prompt without a newline. The label before ` [choices]` is accented.
+pub(crate) fn prompt(text: &str) -> Result<()> {
+    let label = text.find(" [").unwrap_or(text.trim_end().len());
+    eprint!("{}{}", paint(ACCENT, &text[..label]), &text[label..]);
+    std::io::stderr().flush()?;
+    Ok(())
+}
+
+/// The boundary printed before a vendor CLI takes over the terminal.
+pub(crate) fn login_start(vendor: &str) {
+    let rule = paint(DIM, glyph("──", "--"));
+    eprintln!();
+    eprintln!(
+        "{rule} {} {rule}",
+        paint(ACCENT, format!("{vendor} sign-in"))
+    );
+    let _ = std::io::stderr().flush();
+}
+
+/// Untrusted names cannot forge headings, warnings or prompts.
+pub(crate) fn clean(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
+fn size(bytes: u64) -> String {
+    match bytes {
+        0..1024 => format!("{bytes} B"),
+        1024..1_048_576 => format!("{:.1} KiB", bytes as f64 / 1024.0),
+        _ => format!("{:.1} MiB", bytes as f64 / 1_048_576.0),
+    }
+}
+
+/// Everything shown before a configuration import is approved. Every copied
+/// file is listed; nothing is collapsed.
+pub(crate) struct Review<'a> {
+    pub title: &'a str,
+    pub source: &'a Path,
+    pub destination: &'a str,
+    pub entries: &'a [String],
+    pub files: &'a [(PathBuf, u64)],
+    pub skipped: &'a [String],
+    /// (label, names, guidance) for entries left out unless named explicitly.
+    pub omitted: (&'a str, &'a [String], &'a str),
+    pub notes: &'a [&'a str],
+    pub warnings: &'a [&'a str],
+}
+
+pub(crate) fn review(r: &Review<'_>) {
+    section("Configuration review");
+    eprintln!("{}", r.title);
+    eprintln!();
+    kv("From", clean(&r.source.display().to_string()));
+    kv("To", r.destination);
+    eprintln!();
+    let total: u64 = r.files.iter().map(|(_, bytes)| bytes).sum();
+    eprintln!(
+        "{}  {} files, {}",
+        paint(ACCENT, "Copy"),
+        r.files.len(),
+        size(total)
+    );
+    let line = |bytes: u64, indent: &str, path: &Path| {
+        let size = paint(DIM, format!("  {:>9}", size(bytes)));
+        eprintln!("{size}  {indent}{}", clean(&path.display().to_string()));
+    };
+    for entry in r.entries {
+        let files: Vec<_> = r
+            .files
+            .iter()
+            .filter(|(p, _)| p.starts_with(entry))
+            .collect();
+        if let [(path, bytes)] = files.as_slice()
+            && path == Path::new(entry)
+        {
+            line(*bytes, "", path);
+            continue;
+        }
+        let heading = paint(ACCENT, format!("{}/", clean(entry)));
+        eprintln!("  {heading} ({})", files.len());
+        for (path, bytes) in files {
+            line(*bytes, "  ", path.strip_prefix(entry).unwrap_or(path));
+        }
+    }
+    if !r.skipped.is_empty() {
+        eprintln!();
+        eprintln!("{}", paint(DIM, "Skipped"));
+        for skipped in r.skipped {
+            eprintln!("  {}", clean(skipped));
+        }
+    }
+    let (label, names, guidance) = r.omitted;
+    omitted(label, names, guidance);
+    eprintln!();
+    for note in r.notes {
+        eprintln!("{note}");
+    }
+    for warning in r.warnings {
+        warn(warning);
+    }
+    eprintln!();
+}
+
+/// Entries left out of a default selection, with how to opt in.
+pub(crate) fn omitted(label: &str, names: &[String], guidance: &str) {
+    if names.is_empty() {
+        return;
+    }
+    let names: Vec<String> = names.iter().map(|n| clean(n)).collect();
+    eprintln!();
+    eprintln!("{} {}", paint(YELLOW, label), names.join(", "));
+    eprintln!("{guidance}");
+}
+
+/// Labels for a long, non-interactive command run by `run`.
+pub(crate) struct Task<'a> {
+    pub running: &'a str,
+    pub done: &'a str,
+    pub failed: &'a str,
+    pub output: &'a str,
+    pub build_steps: bool,
+}
+
+/// Run a non-interactive command. Quiet by default: output is captured and
+/// replayed only on failure. With `--verbose` it streams to the terminal.
+pub(crate) fn run(command: &mut Command, task: Task<'_>) -> Result<ExitStatus> {
+    let start = Instant::now();
+    let live = styled() && !verbose();
+    if !live {
+        eprintln!("{} ...", task.running);
+    }
+    if verbose() {
+        let status = command.status()?;
+        finish(&task, status, None, start);
+        return Ok(status);
+    }
+    // The reader has its own offset. `into_file` unlinks the path at once, so
+    // an interrupted run leaves no captured output behind.
+    let log = tempfile::NamedTempFile::new()?;
+    let mut reader = log.reopen()?;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(log.as_file().try_clone()?)
+        .stderr(log.into_file())
+        .spawn()?;
+    let (mut pending, mut step, mut frame) = (Vec::new(), None, 0);
+    let status = loop {
+        let exited = child.try_wait()?;
+        if task.build_steps {
+            reader.read_to_end(&mut pending)?;
+            if let Some(end) = pending.iter().rposition(|b| *b == b'\n') {
+                for line in String::from_utf8_lossy(&pending[..end]).lines() {
+                    step = build_step(line).or(step);
+                }
+                pending.drain(..=end);
+            }
+            if pending.len() > 1 << 16 {
+                pending.clear();
+            }
+        }
+        if let Some(status) = exited {
+            break status;
+        }
+        if live {
+            let spinner = paint(ACCENT, SPINNER[frame % SPINNER.len()]);
+            let detail = paint(DIM, detail(step, start));
+            eprint!("\r\x1b[2K{spinner} {}  {detail}", task.running);
+            let _ = std::io::stderr().flush();
+            frame += 1;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    if live {
+        eprint!("\r\x1b[2K");
+    }
+    finish(&task, status, step, start);
+    if !status.success() {
+        let mut output = Vec::new();
+        reader.seek(SeekFrom::Start(0))?;
+        reader.read_to_end(&mut output)?;
+        let text: String = String::from_utf8_lossy(&output)
+            .chars()
+            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+            .collect();
+        eprintln!();
+        eprintln!("{}", paint(DIM, task.output));
+        eprint!("{text}");
+        if !text.is_empty() && !text.ends_with('\n') {
+            eprintln!();
+        }
+        eprintln!();
+    }
+    Ok(status)
+}
+
+fn finish(task: &Task<'_>, status: ExitStatus, step: Option<(u32, u32)>, start: Instant) {
+    if status.success() {
+        ok(&format!(
+            "{}  {}",
+            task.done,
+            paint(DIM, detail(None, start))
+        ));
+    } else {
+        failed(&format!(
+            "{}  {}",
+            task.failed,
+            paint(DIM, detail(step, start))
+        ));
+    }
+}
+
+fn detail(step: Option<(u32, u32)>, start: Instant) -> String {
+    let secs = start.elapsed().as_secs();
+    let clock = if secs >= 3600 {
+        format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+    } else {
+        format!("{:02}:{:02}", secs / 60, secs % 60)
+    };
+    match step {
+        Some((n, m)) => format!("step {n}/{m}  {clock}"),
+        None => clock,
+    }
+}
+
+/// `n/m` from Podman `STEP n/m:`, legacy Docker `Step n/m :` and BuildKit
+/// `#5 [n/m] ...` or `#5 [stage n/m] ...` lines.
+fn build_step(line: &str) -> Option<(u32, u32)> {
+    let line = line.trim();
+    let token = if let Some(rest) = line
+        .strip_prefix("STEP ")
+        .or_else(|| line.strip_prefix("Step "))
+    {
+        let (token, tail) = rest.split_once(':')?;
+        (tail.is_empty() || tail.starts_with(' ')).then_some(())?;
+        token.trim_end()
+    } else {
+        let rest = line.strip_prefix('#')?;
+        let (id, rest) = rest.split_once(" [")?;
+        id.bytes().all(|b| b.is_ascii_digit()).then_some(())?;
+        rest.split_once(']')?.0.rsplit(' ').next()?
+    };
+    let (n, m) = token.split_once('/')?;
+    let (n, m) = (n.parse::<u32>().ok()?, m.parse::<u32>().ok()?);
+    (n >= 1 && n <= m).then_some((n, m))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_use_bytes_then_one_decimal_binary_units() {
+        assert_eq!(size(0), "0 B");
+        assert_eq!(size(1000), "1000 B");
+        assert_eq!(size(6963), "6.8 KiB");
+        assert_eq!(size(184_320), "180.0 KiB");
+        assert_eq!(size(5 << 20), "5.0 MiB");
+    }
+
+    #[test]
+    fn build_steps_are_parsed_only_from_step_lines() {
+        assert_eq!(build_step("STEP 3/9: RUN apt-get update\n"), Some((3, 9)));
+        assert_eq!(build_step("Step 3/9 : RUN apt-get update"), Some((3, 9)));
+        assert_eq!(build_step("#5 [3/9] RUN apt-get update"), Some((3, 9)));
+        assert_eq!(build_step("#7 [stage-1 4/9] COPY x y"), Some((4, 9)));
+        for line in [
+            "STEP 10/9: RUN x",
+            "STEP 0/9: FROM x",
+            "STEP 3/0: FROM x",
+            "#5 [internal] load build definition",
+            "#5 0.231 Get:1 http://deb.debian.org trixie InRelease",
+            "Temporary failure resolving 'deb.debian.org'",
+            "STEP 3/9 RUN x",
+            "",
+        ] {
+            assert_eq!(build_step(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn control_characters_are_replaced() {
+        assert_eq!(clean("a\x1b[2Kb\r\nwarning\t"), "a?[2Kb??warning?");
+        assert_eq!(clean("plain/ü.md"), "plain/ü.md");
+    }
+
+    #[test]
+    fn run_gives_the_command_no_stdin_and_returns_its_failing_status() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "read line || exit 3"]);
+        let status = run(
+            &mut command,
+            Task {
+                running: "Testing",
+                done: "Tested",
+                failed: "Test failed",
+                output: "Test output:",
+                build_steps: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(status.code(), Some(3));
+    }
+}

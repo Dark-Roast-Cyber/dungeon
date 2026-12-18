@@ -64,6 +64,14 @@ impl Harness {
         }
     }
 
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Harness::Opencode => "OpenCode",
+            Harness::Claude => "Claude Code",
+            Harness::Codex => "Codex",
+        }
+    }
+
     pub(crate) fn package(self) -> &'static str {
         match self {
             Harness::Opencode => "@opencode/cli",

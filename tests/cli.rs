@@ -14,7 +14,10 @@ printf '%s\n' "$*" >> "$s/calls"
 [ "$(basename "$0")" = docker ] && [ "$1" = --context ] && shift 2
 case "$1" in
   info|version) [ ! -e "$s/$(basename "$0")-broken" ] ;;
-  build|pull) touch "$s/image" ;;
+  build|pull)
+    [ ! -e "$s/build-failed" ] || {
+      echo "STEP 3/9: RUN apt-get update"; echo "synthetic build error" >&2; exit 125; }
+    touch "$s/image" ;;
   image) [ -e "$s/image" ] ;;
   volume)
     case "$2" in
@@ -40,7 +43,9 @@ case "$1" in
       *"command -v"*) for h in opencode claude codex; do
           case " $* " in *" $h "*) grep -qx "$h" "$s/installed" 2>/dev/null || echo "$h" ;; esac
         done ;;
-      *"npm install"*) for p in "$@"; do case "$p" in
+      *"npm install"*) echo "synthetic npm progress"
+        [ ! -e "$s/npm-failed" ] || { echo "synthetic npm error" >&2; exit 1; }
+        for p in "$@"; do case "$p" in
           @opencode/cli@*) echo opencode ;; @anthropic-ai/claude-code@*) echo claude ;; @openai/codex@*) echo codex ;;
         esac; done >> "$s/installed" ;;
       *--interactive*sh\ -c*) cat > "$s/stdin" ;;
@@ -285,6 +290,75 @@ fn auth_setup_is_per_harness_and_a_failed_login_does_not_launch_or_mark_setup() 
     assert_eq!(
         config(&f.env_dir())["auth_setup"],
         serde_json::json!(["claude", "codex"])
+    );
+}
+
+#[test]
+fn installs_are_quiet_unless_verbose_and_replay_output_on_failure() {
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["up"]);
+    let quiet = f.ok(&["update", "harness", "claude"]);
+    assert!(
+        quiet.contains("[ok] Installed claude in guest ~/.local"),
+        "{quiet}"
+    );
+    assert!(!quiet.contains("synthetic npm"), "{quiet}");
+    let verbose = f.ok(&["--verbose", "update", "harness", "codex"]);
+    assert!(verbose.contains("synthetic npm progress"), "{verbose}");
+    fs::write(f.fake.join("npm-failed"), "").unwrap();
+    let failed =
+        String::from_utf8_lossy(&f.run(&["update", "harness", "opencode"]).stderr).into_owned();
+    assert!(
+        failed.contains("[failed] Could not install opencode"),
+        "{failed}"
+    );
+    let replay = failed.split("Install output:\n").nth(1).unwrap_or_default();
+    assert!(
+        replay.contains("synthetic npm progress\nsynthetic npm error\n"),
+        "{failed}"
+    );
+    assert!(!failed.contains('\x1b'), "{failed}");
+}
+
+#[test]
+fn a_failed_build_reports_its_step_and_replays_the_output_once_without_terminal_control() {
+    let f = Fixture::new();
+    f.init();
+    fs::write(f.fake.join("build-failed"), "").unwrap();
+    let failed = f.err(&["up"]);
+    assert!(
+        failed.contains("-- Image build\nBuilding guest image ...\n[failed] Guest image build failed  step 3/9  "),
+        "{failed}"
+    );
+    assert!(
+        failed.contains("Build output:\nSTEP 3/9: RUN apt-get update\nsynthetic build error\n\ndungeon: podman build failed"),
+        "{failed}"
+    );
+    assert_eq!(failed.matches("synthetic build error").count(), 1);
+    assert!(!failed.contains(['\x1b', '\r']), "{failed}");
+}
+
+#[test]
+fn codex_browser_auth_uses_browser_oauth_instead_of_a_device_code() {
+    let f = Fixture::new();
+    let out = f.ok(&["--harness", "codex", "--auth", "browser"]);
+    let calls = f.take_calls();
+    let login = calls
+        .lines()
+        .find(|l| l.contains("codex login"))
+        .unwrap_or_default();
+    assert!(
+        !login.is_empty() && !login.contains("--device-auth"),
+        "{calls}"
+    );
+    assert!(out.contains("[ok] Signed in to Codex"), "{out}");
+    fs::write(f.fake.join("login-failed"), "").unwrap();
+    let failed = String::from_utf8_lossy(&f.run(&["login", "codex"]).stderr).into_owned();
+    assert!(
+        failed.contains("Codex sign-in failed (exit 17)")
+            && failed.contains("`dungeon login codex --browser`"),
+        "{failed}"
     );
 }
 
@@ -741,10 +815,16 @@ fn opencode_import_is_a_reviewed_read_only_snapshot_without_credentials() {
     fs::create_dir_all(source.join("agents")).unwrap();
     fs::write(source.join("AGENTS.md"), "synthetic").unwrap();
     fs::write(source.join("agents/a.md"), "synthetic").unwrap();
+    fs::create_dir_all(source.join("agents/nested")).unwrap();
+    fs::write(source.join("agents/nested/b\x1bc.md"), "synthetic").unwrap();
     fs::write(source.join("auth.json"), "synthetic").unwrap();
     fs::write(source.join("opencode.json"), "{}").unwrap();
     assert!(f.err(&["import", "opencode"]).contains("--yes"));
-    f.ok(&["import", "opencode", "--yes"]);
+    let review = f.ok(&["import", "opencode", "--yes"]);
+    assert!(
+        review.contains("  agents/ (2)\n        9 B    a.md\n        9 B    nested/b?c.md\n"),
+        "{review}"
+    );
     let snapshot = f.env_dir().join("import/opencode");
     assert!(snapshot.join("agents/a.md").is_file());
     assert!(!snapshot.join("auth.json").exists() && !snapshot.join("opencode.json").exists());
@@ -800,10 +880,15 @@ fn ssh_commands_use_only_the_private_config() {
     assert!(f.err(&["ssh"]).contains("dungeon up"));
     f.ok(&["up"]);
     f.ok(&["ssh", "--", "uname", "-a"]);
+    // Dungeon's own -v/--verbose must not swallow pass-through arguments.
+    f.ok(&["ssh", "-vvv", "true"]);
+    f.ok(&["run", "claude", "--verbose"]);
+    assert!(f.read("calls").contains("dungeon-default claude --verbose"));
     f.ok(&["tunnel", "8080", "--local-port", "18080"]);
     let calls = f.read("ssh-calls");
     let config = f.env_dir().join("ssh_config").display().to_string();
     assert!(calls.contains(&format!("-F {config} dungeon-default uname -a")));
+    assert!(calls.contains(&format!("-F {config} dungeon-default -vvv true")));
     assert!(calls.contains("-L 127.0.0.1:18080:127.0.0.1:8080"));
     let printed = f.ok(&["ssh-config"]);
     assert!(printed.contains("Host dungeon-default") && printed.contains("Include"));

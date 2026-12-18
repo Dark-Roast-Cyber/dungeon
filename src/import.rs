@@ -4,9 +4,9 @@
 //! login and preferences stay guest-owned. Nothing is written back to the host.
 
 use crate::env::{Env, config_home, private_dir};
-use crate::{Error, Result};
+use crate::{Error, Result, ui};
 use std::fs;
-use std::io::{BufRead, Write};
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 const FILES: &[&str] = &["AGENTS.md", "opencode.json", "opencode.jsonc"];
@@ -17,6 +17,7 @@ const DIRS: &[&str] = &[
 /// Files that may embed provider keys are only copied when named explicitly.
 const EXPLICIT_ONLY: &[&str] = &["opencode.json", "opencode.jsonc"];
 const EXTENSIONS: &[&str] = &["plugin", "plugins", "tool", "tools"];
+const OMITTED: &str = "Skipped OpenCode directories:";
 const MAX_FILE: u64 = 4 << 20;
 const MAX_TOTAL: u64 = 32 << 20;
 const MAX_FILES: usize = 4096;
@@ -68,14 +69,7 @@ pub(crate) struct Selection {
 
 impl Selection {
     fn warn_extensions(&self, env: &Env) {
-        if !self.omitted_extensions.is_empty() {
-            eprintln!(
-                "Skipped OpenCode directories: {}. Plugins and custom tools may need host paths, packages or services unavailable in the container.\n\
-                 To opt in, name all desired entries in {} (replaces the snapshot).",
-                self.omitted_extensions.join(", "),
-                crate::cli::hint(&env.name, "import opencode ENTRY...")
-            );
-        }
+        ui::omitted(OMITTED, &self.omitted_extensions, &opt_in(env));
     }
 
     fn walk(&mut self, root: &Path, rel: &Path, depth: usize) -> Result<()> {
@@ -217,8 +211,7 @@ pub(crate) fn confirm(prompt: &str) -> Result<bool> {
     if !std::io::stdin().is_terminal() {
         return Err(Error::new("approval required: rerun with --yes"));
     }
-    eprint!("{prompt}");
-    std::io::stderr().flush()?;
+    ui::prompt(prompt)?;
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line)?;
     Ok(line.trim() == "yes")
@@ -273,17 +266,20 @@ pub(crate) fn refresh(env: &mut Env) -> Result<bool> {
     {
         return Ok(false);
     }
-    eprintln!(
-        "OpenCode configuration available. Approval replaces the private snapshot and recreates an existing guest; decline to keep current settings."
-    );
-    let changed = publish(env, &source, selection, false)?;
+    let changed = publish(
+        env,
+        &source,
+        selection,
+        false,
+        "Approval replaces the private snapshot and recreates an existing guest.\nDecline to keep current settings.",
+    )?;
     if changed {
         env.config.opencode_config = Some(crate::env::ConfigMode::Follow);
     } else if env.config.opencode_import.is_empty() {
         env.config.opencode_config = Some(crate::env::ConfigMode::None);
         eprintln!(
             "Skipping imports. To enable them, run {}.",
-            crate::cli::hint(&env.name, "--config follow")
+            ui::command(&crate::cli::hint(&env.name, "--config follow"))
         );
     }
     Ok(changed)
@@ -293,55 +289,70 @@ pub(crate) fn refresh(env: &mut Env) -> Result<bool> {
 pub(crate) fn import(env: &mut Env, requested: &[String], yes: bool) -> Result<()> {
     let source = source_dir()?;
     let selection = select(&source, requested)?;
-    if !publish(env, &source, selection, yes)? {
+    if !publish(
+        env,
+        &source,
+        selection,
+        yes,
+        "Approval replaces the private snapshot.",
+    )? {
         return Err(Error::new("import not approved; nothing changed"));
     }
     Ok(())
 }
 
-fn publish(env: &mut Env, source: &Path, selection: Selection, yes: bool) -> Result<bool> {
-    eprintln!("OpenCode static configuration from {}:", source.display());
-    selection.warn_extensions(env);
+fn opt_in(env: &Env) -> String {
+    format!(
+        "Plugins and tools may depend on unavailable host paths or packages.\n\
+         To opt in, name all entries to keep. This replaces the snapshot.\n  {}",
+        ui::command(&crate::cli::hint(&env.name, "import opencode ENTRY..."))
+    )
+}
+
+fn publish(
+    env: &mut Env,
+    source: &Path,
+    selection: Selection,
+    yes: bool,
+    approval: &str,
+) -> Result<bool> {
     if selection.entries.is_empty() {
+        selection.warn_extensions(env);
         return Err(Error::new("nothing to import: no reviewed entries exist"));
     }
-    for entry in &selection.entries {
-        let files: Vec<_> = selection
-            .files
-            .iter()
-            .filter(|(rel, _)| rel.starts_with(entry))
-            .collect();
-        let bytes: u64 = files.iter().map(|(_, size)| size).sum();
-        eprintln!("  {entry}: {} file(s), {bytes} bytes", files.len());
-        for (rel, size) in files {
-            eprintln!("    {} ({size} bytes)", rel.display());
-        }
-    }
-    for skipped in &selection.skipped {
-        eprintln!("  skipped {skipped}");
-    }
-    eprintln!(
-        "These bytes are copied to a private snapshot and mounted read-only at ~/.config/opencode in the guest.\n\
-         Review for embedded secrets and references to host paths or commands. Log in inside the guest."
-    );
+    let mut warnings = vec!["Check for embedded secrets, host paths and commands.".to_string()];
     if selection
         .entries
         .iter()
         .any(|e| EXTENSIONS.contains(&e.as_str()))
     {
-        eprintln!(
-            "WARNING: imported plugins and custom tools execute in the guest. Host dependencies and node_modules are not copied."
+        warnings.push(
+            "Imported plugins and custom tools execute in the guest.\n\
+             Host dependencies and node_modules are not copied."
+                .into(),
         );
     }
-    if selection
+    for entry in selection
         .entries
         .iter()
-        .any(|e| EXPLICIT_ONLY.contains(&e.as_str()))
+        .filter(|e| EXPLICIT_ONLY.contains(&e.as_str()))
     {
-        eprintln!(
-            "WARNING: opencode.json/jsonc can embed provider API keys. Review it before approving."
-        );
+        warnings.push(format!(
+            "{entry} may embed provider API keys.\nReview it before approving."
+        ));
     }
+    let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+    ui::review(&ui::Review {
+        title: "OpenCode static configuration",
+        source,
+        destination: "~/.config/opencode in the guest (read-only)",
+        entries: &selection.entries,
+        files: &selection.files,
+        skipped: &selection.skipped,
+        omitted: (OMITTED, &selection.omitted_extensions, &opt_in(env)),
+        notes: &[approval, "Log in inside the guest."],
+        warnings: &warnings,
+    });
     if !yes && !confirm("Type yes to approve this snapshot: ")? {
         return Ok(false);
     }
@@ -360,7 +371,7 @@ fn publish(env: &mut Env, source: &Path, selection: Selection, yes: bool) -> Res
     fs::rename(staging.keep(), &target)?;
     let _ = fs::remove_dir_all(&old);
     env.config.opencode_import = selection.entries;
-    eprintln!("OpenCode snapshot approved.");
+    ui::ok("OpenCode snapshot approved.");
     Ok(true)
 }
 
@@ -370,7 +381,7 @@ pub(crate) fn remove(env: &mut Env) -> Result<()> {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
     }
-    eprintln!("OpenCode snapshot removed.");
+    ui::ok("OpenCode snapshot removed.");
     Ok(())
 }
 

@@ -1,6 +1,6 @@
 use crate::engine::{Engine, EngineChoice, Guest, State};
 use crate::env::{Config, ConfigMode, Defaults, Env, GUEST_HOME, Harness, Mode, SCHEMA};
-use crate::{Error, Result, copy, import, ssh};
+use crate::{Error, Result, copy, import, ssh, ui};
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::{Path, PathBuf};
 
@@ -23,6 +23,10 @@ struct Cli {
         global = true
     )]
     dungeon: Option<String>,
+    /// Stream image build and npm output instead of a progress line (before any
+    /// command: `dungeon -v up`)
+    #[arg(short, long)]
+    verbose: bool,
     /// Harness to open (default: your remembered choice; remembered if none is set)
     #[arg(long, value_enum)]
     harness: Option<Harness>,
@@ -30,7 +34,8 @@ struct Cli {
     /// copy (keep the snapshot), renew (re-review it once) or none
     #[arg(long, value_enum, value_name = "MODE")]
     config: Option<ConfigArg>,
-    /// Sign in inside this dungeon or skip setup without changing guest credentials
+    /// Sign in inside this dungeon (browser: Codex browser OAuth instead of a device code)
+    /// or skip setup without changing guest credentials
     #[arg(long, value_enum)]
     auth: Option<Auth>,
     /// Approve mounting PATH as a new live project without prompting
@@ -45,6 +50,7 @@ struct Cli {
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Auth {
     Login,
+    Browser,
     Skip,
 }
 
@@ -244,6 +250,7 @@ rm -f "$pid""#;
 
 pub(crate) fn run() -> Result<i32> {
     let cli = Cli::parse();
+    ui::init(cli.verbose);
     let explicit = cli.dungeon.is_some();
     let name = cli
         .dungeon
@@ -298,7 +305,10 @@ pub(crate) fn run() -> Result<i32> {
                 ConfigMode::Copy
             });
             env.save()?;
-            eprintln!("Apply this configuration with {}.", hint(&name, "recreate"));
+            eprintln!(
+                "Apply this configuration with {}.",
+                ui::command(&hint(&name, "recreate"))
+            );
             Ok(0)
         }
         command => {
@@ -570,14 +580,12 @@ fn new_env(
 }
 
 fn created(env: &Env) {
-    eprintln!(
-        "Created dungeon {:?} with {} on 127.0.0.1:{} ({}), image {}.",
-        env.name,
-        env.config.engine.program(),
-        env.config.ssh_port,
-        env.dir.display(),
-        env.config.image.as_deref().unwrap_or("built in")
-    );
+    eprintln!();
+    ui::ok(&format!("Created dungeon {:?}", env.name));
+    ui::kv("Engine", env.config.engine.program());
+    ui::kv("SSH", format!("127.0.0.1:{}", env.config.ssh_port));
+    ui::kv("Config", env.dir.display());
+    ui::kv("Image", env.config.image.as_deref().unwrap_or("built in"));
 }
 
 fn init(
@@ -590,6 +598,7 @@ fn init(
     if exists(name)? {
         return Err(Error::new(format!("dungeon {name:?} already exists")));
     }
+    ui::banner();
     let image = match image {
         Some(image) => Some(image),
         None => Defaults::load()?.image,
@@ -610,9 +619,9 @@ fn init(
     }
     eprintln!(
         "Next: {} (or {}, then {}).",
-        hint(name, ""),
-        hint(name, "up"),
-        hint(name, "login HARNESS")
+        ui::command(&hint(name, "")),
+        ui::command(&hint(name, "up")),
+        ui::command(&hint(name, "login HARNESS"))
     );
     Ok(0)
 }
@@ -650,11 +659,14 @@ fn open(
         .and_then(|p| std::fs::canonicalize(p).ok());
     let mut defaults = Defaults::load()?;
     let settings = defaults.resolve(target.as_deref().or(cwd.as_deref()));
+    let existed = exists(name)?;
+    if !existed {
+        ui::banner();
+    }
     let harness = match flag.or(settings.harness) {
         Some(harness) => harness,
         None => prompt_harness()?,
     };
-    let existed = exists(name)?;
     let mut env = if existed {
         Env::load(name)?
     } else {
@@ -663,10 +675,10 @@ fn open(
     if let Some(image) = settings.image.as_ref().filter(|_| existed)
         && env.config.image.as_ref() != Some(image)
     {
-        eprintln!(
-            "note: defaults select image {image}, but dungeon {name:?} keeps {}; an existing dungeon's image never changes.",
+        ui::note(&format!(
+            "defaults select image {image}, but dungeon {name:?} keeps {}; an existing dungeon's image never changes.",
             env.config.image.as_deref().unwrap_or("the built-in image")
-        );
+        ));
     }
     let (state, spec) = if existed {
         Guest::new(&env).state()?
@@ -703,17 +715,17 @@ fn open(
     }
     recreate |= apply_config(&mut env, config, previous, harness)?;
     env.save()?;
+    if !existed {
+        created(&env);
+    }
     if settings.harness.is_none() {
         defaults.harness = Some(harness);
         defaults.save()?;
-        eprintln!(
-            "Remembered {} as your default harness in {}.",
+        ui::note(&format!(
+            "Default harness: {}\n  {}",
             harness.command(),
             Defaults::path()?.display()
-        );
-    }
-    if !existed {
-        created(&env);
+        ));
     }
 
     let guest = Guest::new(&env);
@@ -726,13 +738,13 @@ fn open(
     }
     ensure_installed(&guest, &wanted)?;
     if let Some(choice) = auth_choice(&env, harness, auth)? {
-        if choice == Auth::Login {
-            let code = guest_login(&mut env, harness, false)?;
+        if choice == Auth::Skip {
+            remember_auth(&mut env, harness)?;
+        } else {
+            let code = guest_login(&mut env, harness, choice == Auth::Browser)?;
             if code != 0 {
                 return Ok(code);
             }
-        } else {
-            remember_auth(&mut env, harness)?;
         }
     }
     let guest = Guest::new(&env);
@@ -747,8 +759,18 @@ fn open(
 
 fn guest_login(env: &mut Env, harness: Harness, browser: bool) -> Result<i32> {
     let guest = Guest::new(env);
+    let device = harness == Harness::Codex && !browser;
+    eprintln!();
+    if device {
+        eprintln!("Open the URL on your host and enter the code shown by Codex.");
+    } else {
+        eprintln!(
+            "Open the sign-in URL on your host.\nDungeon forwards the guest's loopback callback during sign-in."
+        );
+    }
+    ui::login_start(harness.name());
     let code = match harness {
-        Harness::Codex if !browser => guest.exec(
+        Harness::Codex if device => guest.exec(
             &["codex".into(), "login".into(), "--device-auth".into()],
             GUEST_HOME,
             &[],
@@ -760,7 +782,30 @@ fn guest_login(env: &mut Env, harness: Harness, browser: bool) -> Result<i32> {
         }
     };
     if code == 0 {
+        ui::ok(&format!(
+            "Signed in to {} in dungeon {:?}.",
+            harness.name(),
+            env.name
+        ));
         remember_auth(env, harness)?;
+        return Ok(code);
+    }
+    ui::failed(&format!("{} sign-in failed (exit {code}).", harness.name()));
+    let retry = format!(
+        "login {}{}",
+        harness.command(),
+        if harness == Harness::Codex && browser {
+            " --browser"
+        } else {
+            ""
+        }
+    );
+    eprintln!("Try again: {}", ui::command(&hint(&env.name, &retry)));
+    if device {
+        eprintln!(
+            "If your organisation disables device codes: {}",
+            ui::command(&hint(&env.name, "login codex --browser"))
+        );
     }
     Ok(code)
 }
@@ -774,29 +819,60 @@ fn remember_auth(env: &mut Env, harness: Harness) -> Result<()> {
 }
 
 fn auth_choice(env: &Env, harness: Harness, flag: Option<Auth>) -> Result<Option<Auth>> {
-    use std::io::{IsTerminal, Write};
+    use std::io::IsTerminal;
     if flag.is_some() || env.config.auth_setup.contains(&harness) || !std::io::stdin().is_terminal()
     {
         return Ok(flag);
     }
+    let codex = harness == Harness::Codex;
+    ui::section("Sign in");
     eprintln!(
-        "Authentication for {} in dungeon {:?}:\n  1. Sign in inside this dungeon (saved in its home)\n  2. Skip setup and keep any existing guest login\nHost logins are not linked. Sign in later with {}.",
-        harness.command(),
-        env.name,
-        hint(&env.name, &format!("login {}", harness.command()))
+        "{} in dungeon {:?}\nLogins are saved in the guest home. Host logins are not linked.\n",
+        harness.name(),
+        env.name
     );
+    let number = |n: &str| ui::command(&format!("{n}."));
+    if codex {
+        eprintln!("  {} Sign in with a device code", number("1"));
+        eprintln!("  {} Sign in with a browser", number("2"));
+        eprintln!(
+            "     {}",
+            ui::dim("Use this if your organisation disables device codes.")
+        );
+    } else {
+        eprintln!("  {} Sign in", number("1"));
+    }
+    let skip = if codex { "3" } else { "2" };
+    eprintln!(
+        "  {} Skip and keep any existing guest login\n\nSign in later: {}",
+        number(skip),
+        ui::command(&hint(&env.name, &format!("login {}", harness.command())))
+    );
+    let choices = if codex {
+        "1/2/3, default 3"
+    } else {
+        "1/2, default 2"
+    };
     loop {
-        eprint!("Choose [1/2, default 2]: ");
-        std::io::stderr().flush()?;
+        ui::prompt(&format!("Choose [{choices}]: "))?;
         let mut line = String::new();
         if std::io::stdin().read_line(&mut line)? == 0 {
             return Err(Error::new("authentication setup cancelled"));
         }
-        match line.trim() {
-            "1" | "login" => return Ok(Some(Auth::Login)),
-            "" | "2" | "skip" => return Ok(Some(Auth::Skip)),
-            _ => continue,
+        if let Some(choice) = auth_answer(line.trim(), codex) {
+            return Ok(Some(choice));
         }
+    }
+}
+
+/// A sign-in menu answer. Codex has device code, browser and skip; the other
+/// harnesses have sign in and skip. Enter skips.
+fn auth_answer(answer: &str, codex: bool) -> Option<Auth> {
+    match (answer, codex) {
+        ("1" | "login", _) => Some(Auth::Login),
+        ("browser", _) | ("2", true) => Some(Auth::Browser),
+        ("" | "skip", _) | ("3", true) | ("2", false) => Some(Auth::Skip),
+        _ => None,
     }
 }
 
@@ -848,16 +924,17 @@ fn approve_mount(
     yes: bool,
 ) -> Result<()> {
     eprintln!(
-        "Mount {} live (read/write) at {} in dungeon {:?}{}. The guest and its agents can change these files immediately.",
+        "Mount {} live (read/write) at {} in dungeon {:?}{}.",
         project.path.display(),
         Env::guest_path(project),
         env.name,
         if existed { "" } else { " (created now)" }
     );
+    ui::warn("The guest and its agents can change these files immediately.");
     if *state != State::Absent {
         eprintln!(
-            "This recreates container dungeon-{}{}. The home volume, logins and harnesses are kept;\n\
-             other changes outside the home are lost.",
+            "This recreates container dungeon-{}{}.\n\
+             The home volume, logins and harnesses are kept; other changes outside the home are lost.",
             env.name,
             if *state == State::Running {
                 ", stopping its shells, harness sessions and servers"
@@ -873,14 +950,14 @@ fn approve_mount(
 }
 
 fn prompt_harness() -> Result<Harness> {
-    use std::io::{BufRead, IsTerminal, Write};
+    use std::io::{BufRead, IsTerminal};
     if !std::io::stdin().is_terminal() {
         return Err(Error::new(
             "no default harness yet: rerun with --harness opencode|claude|codex (it is remembered)",
         ));
     }
-    eprint!("Default harness to open [opencode, claude, codex]: ");
-    std::io::stderr().flush()?;
+    ui::section("Harness choice");
+    ui::prompt("Default harness to open [opencode, claude, codex]: ")?;
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line)?;
     Harness::from_str(line.trim(), true).map_err(|_| {
@@ -915,11 +992,19 @@ fn install(guest: &Guest<'_>, harnesses: &[Harness]) -> Result<i32> {
         .collect();
     argv.extend(harnesses.iter().map(|h| format!("{}@latest", h.package())));
     let names: Vec<&str> = harnesses.iter().map(|h| h.command()).collect();
-    eprintln!(
-        "Installing {} into the persistent guest home (~/.local) ...",
-        names.join(", ")
-    );
-    guest.exec(&argv, GUEST_HOME, &[])
+    let names = names.join(", ");
+    ui::section("Harness install");
+    let status = ui::run(
+        &mut guest.exec_command(&argv, GUEST_HOME)?,
+        ui::Task {
+            running: &format!("Installing {names} in guest ~/.local"),
+            done: &format!("Installed {names} in guest ~/.local"),
+            failed: &format!("Could not install {names} in guest ~/.local"),
+            output: "Install output:",
+            build_steps: false,
+        },
+    )?;
+    Ok(crate::engine::exit_code(status))
 }
 
 fn on_path(program: &str) -> bool {
@@ -1255,13 +1340,21 @@ fn attach_client(guest_version: &str) -> Result<(PathBuf, String)> {
     let prefix = crate::env::root()?.join("client");
     crate::env::private_dir(&prefix)?;
     let package = format!("{}@latest", Harness::Opencode.package());
-    eprintln!("Installing Dungeon's private OpenCode client ({package}) ...");
-    let status = std::process::Command::new("npm")
-        .current_dir(&prefix)
-        .args(["install", "--global", "--prefix"])
-        .arg(&prefix)
-        .args(["--no-fund", "--no-audit", &package])
-        .status()?;
+    ui::section("Launch");
+    let status = ui::run(
+        std::process::Command::new("npm")
+            .current_dir(&prefix)
+            .args(["install", "--global", "--prefix"])
+            .arg(&prefix)
+            .args(["--no-fund", "--no-audit", &package]),
+        ui::Task {
+            running: "Installing private OpenCode client on host",
+            done: "Installed private OpenCode client on host",
+            failed: "Could not install the private OpenCode client on host",
+            output: "Install output:",
+            build_steps: false,
+        },
+    )?;
     if !status.success() {
         return Err(Error::new(
             "could not install the stable OpenCode client; use `dungeon run opencode` for the guest CLI",
@@ -1288,9 +1381,9 @@ fn attach(guest: &Guest<'_>, port: u16, workdir: &str) -> Result<i32> {
     }
     let (client, host_version) = attach_client(version_number(guest_version))?;
     if version_number(guest_version) != host_version {
-        eprintln!(
-            "warning: host OpenCode {host_version} and guest {guest_version} differ; update one if attachment fails"
-        );
+        ui::warn(&format!(
+            "host OpenCode {host_version} and guest {guest_version} differ; update one if attachment fails"
+        ));
     }
     let mut random = [0u8; 24];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
@@ -1336,7 +1429,8 @@ fn attach(guest: &Guest<'_>, port: u16, workdir: &str) -> Result<i32> {
             }
             std::thread::sleep(std::time::Duration::from_millis(250));
         }
-        eprintln!("Attached to guest OpenCode at {url} (password-protected, host loopback only).");
+        ui::ok(&format!("Attached to guest OpenCode at {url}"));
+        eprintln!("  {}", ui::dim("Password-protected, host loopback only."));
         ignore_interrupts();
         let status = std::process::Command::new(&client)
             .args(["--server", &url])
@@ -1347,10 +1441,10 @@ fn attach(guest: &Guest<'_>, port: u16, workdir: &str) -> Result<i32> {
     let _ = tunnel.kill();
     let _ = tunnel.wait();
     if guest.script(STOP_SERVE, &[], None, 30).is_err() {
-        eprintln!(
-            "warning: could not confirm the guest OpenCode server stopped; {} stops everything",
+        ui::warn(&format!(
+            "could not confirm the guest OpenCode server stopped; {} stops everything",
             hint(&env.name, "down")
-        );
+        ));
     }
     result
 }
@@ -1399,6 +1493,22 @@ fn ignore_interrupts() {
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn sign_in_answers_follow_the_menu_shown_for_the_harness() {
+        use super::{Auth, auth_answer};
+        for (answer, codex, other) in [
+            ("1", Some(Auth::Login), Some(Auth::Login)),
+            ("2", Some(Auth::Browser), Some(Auth::Skip)),
+            ("3", Some(Auth::Skip), None),
+            ("", Some(Auth::Skip), Some(Auth::Skip)),
+            ("browser", Some(Auth::Browser), Some(Auth::Browser)),
+            ("yes", None, None),
+        ] {
+            assert!(auth_answer(answer, true) == codex, "codex {answer:?}");
+            assert!(auth_answer(answer, false) == other, "other {answer:?}");
+        }
+    }
+
     #[test]
     fn opencode_versions_normalize() {
         assert_eq!(super::version_number("opencode v2.6.3\n"), "2.6.3");

@@ -31,7 +31,8 @@ containers. See [installation and removal](docs/distribution.md).
 ## Quick start
 
 1. Run `dungeon` and choose a coding agent. Dungeon remembers your choice,
-   creates the container, and installs the agent.
+   creates the container, and installs the agent, showing one progress line
+   per task. Use `dungeon --verbose` to see the full build and npm output.
 2. Sign in inside the container or press Enter to skip. You can sign in later
    with `dungeon login claude`, for example.
 3. Run `dungeon ~/src/app` to open a project at `/workspace/app`. Dungeon
@@ -85,8 +86,10 @@ dungeon login codex --browser   # Browser redirect
 Projects in the same dungeon share that account, so use separate dungeons
 for work and personal logins.
 
-For browser redirects, wait for Dungeon’s SSH forwarding message. The callback
-port varies by provider. The tunnel closes when login exits.
+For browser redirects, Dungeon forwards the guest’s loopback callback while
+login runs. The callback port varies by provider. The tunnel closes when login
+exits. If your organisation disables Codex device codes, choose browser
+sign-in at setup or use `--auth browser`.
 
 If your browser runs on another computer, its `localhost` points to that
 computer. Use a device code or paste the full redirected URL into the waiting

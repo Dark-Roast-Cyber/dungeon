@@ -4,6 +4,7 @@ mod engine;
 mod env;
 mod import;
 mod ssh;
+mod ui;
 mod update;
 
 pub(crate) type Result<T> = std::result::Result<T, Error>;
@@ -39,7 +40,7 @@ fn main() {
     std::process::exit(match cli::run() {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("dungeon: {error}");
+            ui::error(error);
             1
         }
     });

@@ -281,22 +281,29 @@ impl Drop for Forward {
     }
 }
 
+/// Loopback-only forward of one callback port. LogLevel=ERROR drops the
+/// per-connection "channel N: open failed" lines printed when a browser retries
+/// after the login closed its listener; bind failures are still reported.
+fn forward_args(addr: Callback) -> Vec<String> {
+    let Callback { port, target } = addr;
+    let mut args: Vec<String> = ["-T", "-L"].map(String::from).into();
+    args.push(format!("{target}:{port}:{target}:{port}"));
+    for option in [
+        "LogLevel=ERROR",
+        "BatchMode=yes",
+        "ExitOnForwardFailure=yes",
+        "ConnectTimeout=5",
+    ] {
+        args.extend(["-o".into(), option.into()]);
+    }
+    args
+}
+
 fn forward(env: &Env, addr: Callback) -> Result<Forward> {
     use std::process::Stdio;
-    let Callback { port, target } = addr;
     // Remote cat exits on EOF if Dungeon itself is interrupted.
     let child = command(env)
-        .args([
-            "-T",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ExitOnForwardFailure=yes",
-            "-o",
-            "ConnectTimeout=5",
-            "-L",
-        ])
-        .arg(format!("{target}:{port}:{target}:{port}"))
+        .args(forward_args(addr))
         .arg(alias(env))
         .arg("cat")
         .stdin(Stdio::piped())
@@ -306,9 +313,6 @@ fn forward(env: &Env, addr: Callback) -> Result<Forward> {
 }
 
 pub(crate) fn browser_login(guest: &Guest<'_>, login: &[&str]) -> Result<i32> {
-    eprintln!(
-        "Open the sign-in URL on your host. Dungeon will forward a detected guest loopback callback while login runs."
-    );
     let dir = format!("/tmp/dungeon-login-{}", std::process::id());
     let mut argv = vec!["sh".into(), "-c".into(), LOGIN.into(), dir.clone()];
     argv.extend(login.iter().map(|s| s.to_string()));
@@ -325,7 +329,10 @@ pub(crate) fn browser_login(guest: &Guest<'_>, login: &[&str]) -> Result<i32> {
         if let Some(ssh) = &mut tunnel
             && ssh.0.try_wait()?.is_some()
         {
-            eprintln!("OAuth tunnel failed. Check for a busy host port before completing sign-in.");
+            // The vendor CLI may have the terminal in raw mode.
+            eprint!(
+                "\r\nOAuth tunnel failed. Check for a busy host port before completing sign-in.\r\n"
+            );
             tunnel = None;
         }
         let Ok((status, output)) = guest.script(CALLBACK, &[&dir], None, 3) else {
@@ -342,13 +349,15 @@ pub(crate) fn browser_login(guest: &Guest<'_>, login: &[&str]) -> Result<i32> {
         last = next;
         tunnel = None;
         if let Some(addr) = next {
-            eprintln!(
-                "Forwarding OAuth callback on {}:{} for this login.",
-                addr.target, addr.port
-            );
+            if crate::ui::verbose() {
+                eprint!(
+                    "\r\nForwarding OAuth callback on {}:{} for this login.\r\n",
+                    addr.target, addr.port
+                );
+            }
             match forward(guest.env, addr) {
                 Ok(ssh) => tunnel = Some(ssh),
-                Err(e) => eprintln!("Cannot start OAuth tunnel: {e}"),
+                Err(e) => eprint!("\r\nCannot start OAuth tunnel: {e}\r\n"),
             }
         }
     }
@@ -396,6 +405,15 @@ mod tests {
             "4 1455:other:80",
         ] {
             assert!(callback(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn callback_forward_is_loopback_only_and_hides_refused_connection_noise() {
+        let args = forward_args(callback("6 1457").unwrap());
+        assert!(args.contains(&"[::1]:1457:[::1]:1457".to_string()));
+        for option in ["LogLevel=ERROR", "ExitOnForwardFailure=yes"] {
+            assert!(args.windows(2).any(|w| w[0] == "-o" && w[1] == option));
         }
     }
 

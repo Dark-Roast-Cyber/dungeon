@@ -11,6 +11,10 @@ Breaking change: OpenShell-era configurations and guests are neither read nor mi
   detected OAuth callback temporarily. Codex defaults to device authentication.
 - OpenCode uses a private stable attach client with host npm. Plugins and custom
   tools require explicit import.
+- Quieter terminal output: image builds and npm installs show one progress line
+  and replay their output only on failure; `dungeon --verbose ...` streams it. Colour is used
+  only on a terminal without `NO_COLOR` or `TERM=dumb`. Setup offers Codex browser
+  sign-in (`--auth browser`) for organisations that disable device codes.
 
 - One Rust CLI drives the engine CLI through a single command boundary. `init`
   auto-selects a usable Podman, then Docker, with `--engine` / `DUNGEON_ENGINE`.

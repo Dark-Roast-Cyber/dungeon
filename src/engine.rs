@@ -2,7 +2,7 @@
 //! goes through `Engine::command`, which clears the inherited environment.
 
 use crate::env::{Env, GUEST_HOME, Mode};
-use crate::{Error, Result};
+use crate::{Error, Result, ui};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{IsTerminal, Read, Write};
@@ -203,18 +203,11 @@ impl<'a> Guest<'a> {
         }
     }
 
-    /// Run with inherited stdio for long, user-visible work such as image builds.
-    fn visible(&self, args: &[String]) -> Result<()> {
-        let status = self.engine.command().args(args).status()?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(Error::new(format!(
-                "{} {} failed ({status})",
-                self.engine.program(),
-                args.first().map(String::as_str).unwrap_or_default()
-            )))
-        }
+    fn failed(&self, action: &str, status: ExitStatus) -> Error {
+        Error::new(format!(
+            "{} {action} failed ({status})",
+            self.engine.program()
+        ))
     }
 
     /// The container state, refusing a same-named container Dungeon does not own.
@@ -282,9 +275,19 @@ impl<'a> Guest<'a> {
     /// Build the embedded recipe. `fresh` pulls the base and ignores cached layers.
     pub(crate) fn build_image(&self, fresh: bool) -> Result<()> {
         if self.env.config.image.is_some() {
-            let image = self.image()?;
-            eprintln!("Pulling {image} ...");
-            return self.visible(&["pull".into(), image]);
+            // Inherited stdio: the engine draws its own pull progress and may
+            // need the terminal to resolve a short image name.
+            ui::section("Image pull");
+            let status = self
+                .engine
+                .command()
+                .args(["pull", &self.image()?])
+                .status()?;
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(self.failed("pull", status))
+            };
         }
         let (uid, gid) = host_ids()?;
         let context = tempfile::tempdir()?;
@@ -311,12 +314,22 @@ impl<'a> Guest<'a> {
             args.extend(["--pull".into(), "--no-cache".into()]);
         }
         args.extend(["--file".into(), format!("{dir}/Containerfile"), dir]);
-        eprintln!(
-            "Building {} with {} ...",
-            self.image()?,
-            self.engine.program()
-        );
-        self.visible(&args)
+        ui::section("Image build");
+        let status = ui::run(
+            self.engine.command().args(&args),
+            ui::Task {
+                running: "Building guest image",
+                done: "Built guest image",
+                failed: "Guest image build failed",
+                output: "Build output:",
+                build_steps: true,
+            },
+        )?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(self.failed("build", status))
+        }
     }
 
     /// The complete `create` arguments. Their digest is stored as a label so a
@@ -527,6 +540,15 @@ impl<'a> Guest<'a> {
         command.args(["--workdir", workdir, &self.container()]);
         command.args(argv);
         Ok(command.spawn()?)
+    }
+
+    /// A non-interactive guest command (no TTY or stdin) for the caller to run.
+    pub(crate) fn exec_command(&self, argv: &[String], workdir: &str) -> Result<Command> {
+        self.require_running()?;
+        let mut command = self.engine.command();
+        command.args(["exec", "--workdir", workdir, &self.container()]);
+        command.args(argv);
+        Ok(command)
     }
 
     /// A fixed guest script with bounded output. Arguments are passed as `$1..`.

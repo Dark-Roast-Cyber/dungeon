@@ -29,7 +29,16 @@ builds for four targets, and npm tarball assembly.
   is deleted, never touches the source, and is deleted only with `--delete-copy`;
   `list`, `project list` and `status` show the mode;
 - update harness/system, status guidance, destroy;
-- private `ssh -F` usage and tunnels.
+- private `ssh -F` usage and tunnels;
+- quiet installs that replay output only on failure, `--verbose` streaming and
+  untouched pass-through arguments (`ssh -vvv`, `run claude --verbose`);
+- a failed build that reports its step and replays the output once, without
+  escape codes or carriage returns when stderr is not a terminal;
+- Codex `--auth browser`, and an import review that lists every nested file.
+
+Unit tests cover build-step parsing, size formatting, control-character
+replacement in displayed names, sign-in menu answers and the OAuth forward's
+SSH options.
 
 ## Redesign checkpoint (2026-12-17, uncommitted working tree on `redesign/containers`)
 
@@ -122,3 +131,32 @@ exited. With the real OpenCode 2.6.3 login command waiting for input, its
 standalone API listener was present and Dungeon opened no forward. No vendor
 authorization was completed. Busy-port and interruption behavior still need
 live checks.
+
+### Terminal output (2026-12-18)
+
+46 unit and CLI tests, 3 install-helper tests and 11 Node tests passed. The host
+has no rustfmt or Clippy, so `cargo fmt --check` and warnings-denied Clippy ran
+in a `rust:1.98.1` container with the checkout mounted read-only.
+
+On Fedora 45 with rootless Podman 6.2.1, a disposable named guest was driven
+under a pseudo-terminal. A `podman` wrapper retagged the build so the existing
+guest image was never replaced:
+
+- `init` printed the banner and creation facts.
+- `up` and `update system` built through the quiet runner. The live line
+  advanced through `step 1/14` to `14/14` on real Podman output (cached and
+  `--no-cache`, 34 s) and ended in one completion line.
+- `update harness codex` showed a spinner and one result line on a terminal,
+  plain text with no escape codes when piped, and npm's output with `--verbose`.
+- `import opencode` listed all 53 files of a real configuration under their
+  directory headings, and declining changed nothing.
+- `destroy --yes` removed the guest.
+
+Against a running guest, a host connection through the callback forward to a
+port with no listener printed `channel 2: open failed: connect failed:
+Connection refused`. With `LogLevel=ERROR` it printed nothing, and a busy host
+port still reported `Address already in use`.
+
+Not exercised live: a failing real build, BuildKit or Docker step output, the
+restyled sign-in menu with a real vendor login, tunnel failure messages while
+a vendor CLI holds the terminal, and `podman pull` of a custom image.

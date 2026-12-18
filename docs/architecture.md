@@ -22,6 +22,7 @@ developer / VS Code / host OpenCode UI
 - `import`: reviewed OpenCode static-config snapshot.
 - `update`: rebuild the source-installed CLI using its installer receipt.
 - `copy`: one-time project copy (`project add --copy`), walked without following symlinks.
+- `ui`: stderr rendering only: headings, progress for long commands, the import review.
 - `image/`: the guest recipe (`Containerfile`, `sshd_config`, `entrypoint`),
   embedded in the binary and written to a temporary build context.
 
@@ -127,4 +128,5 @@ For OpenCode the first standalone service listener is the baseline; a second
 listener can be a callback. For Claude and Codex browser login a single
 listener qualifies. Ambiguous results select no port. A temporary SSH local
 forward follows the selected loopback address and closes with login. Codex
-device authentication bypasses the probe.
+device authentication bypasses the probe. The forwarded port is printed only
+with `--verbose`.
