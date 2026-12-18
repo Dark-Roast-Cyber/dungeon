@@ -3,7 +3,7 @@ name = "agent-dungeon"
 version = "0.3.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Isolated project environments for coding agents with Podman, Docker, or OpenShell"
+description = "Persistent Podman/Docker development guests for coding agents"
 repository = "https://github.com/Dark-Roast-Cyber/dungeon"
 rust-version = "1.98.1"
 

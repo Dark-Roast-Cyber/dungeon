@@ -82,12 +82,49 @@ fn local_install_is_explicit_idempotent_and_dry_run_is_read_only() {
         "build --release --locked\n"
     );
     let installed = f.home.join(".local/bin/dungeon");
+    assert_eq!(
+        fs::read_to_string(installed.with_extension("source")).unwrap(),
+        f.checkout.to_str().unwrap()
+    );
     let first = fs::read(&installed).unwrap();
     assert!(String::from_utf8_lossy(&first).contains("dungeon 0.0.2"));
     let out = f.run(&[]);
     assert!(out.status.success(), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stdout).contains("Already installed"));
     assert_eq!(fs::read(&installed).unwrap(), first);
+}
+
+#[test]
+fn update_uses_the_installed_source_not_the_current_project() {
+    let f = Fixture::new();
+    let bin = f.home.join("user bin");
+    fs::create_dir(&bin).unwrap();
+    let exe = bin.join("dungeon");
+    fs::copy(env!("CARGO_BIN_EXE_dungeon"), &exe).unwrap();
+    fs::write(f.checkout.join("Cargo.lock"), "").unwrap();
+    let update = || {
+        Command::new(&exe)
+            .arg("update")
+            .env_clear()
+            .env("HOME", &f.home)
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", f.root.path().join("tools").display()),
+            )
+            .current_dir(f.root.path())
+            .output()
+            .unwrap()
+    };
+    assert!(!update().status.success());
+    assert!(!f.home.join("cargo-calls").exists());
+    fs::write(exe.with_extension("source"), f.checkout.to_str().unwrap()).unwrap();
+    fs::write(f.home.join("fail-build"), "").unwrap();
+    assert!(!update().status.success());
+    fs::remove_file(f.home.join("fail-build")).unwrap();
+    let out = update();
+    assert!(out.status.success(), "{out:?}");
+    assert!(fs::read_to_string(exe).unwrap().contains("dungeon 0.0.2"));
+    assert!(!f.root.path().join("target").exists());
 }
 
 #[test]

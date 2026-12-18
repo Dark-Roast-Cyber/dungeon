@@ -18,7 +18,7 @@ body:
     id: versions
     attributes:
       label: Versions
-      description: Dungeon commit or version, OpenShell version, and operating system
+      description: Dungeon commit or version, engine (Podman/Docker) version, and operating system
     validations:
       required: true
   - type: textarea

@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+Redesign: OpenShell is replaced by direct rootless Podman or Docker guests.
+Breaking change: OpenShell-era configurations and guests are neither read nor migrated.
+
+- `dungeon [PATH]` creates or resumes a dungeon, asks before sharing a new path,
+  and installs missing harnesses. `-d NAME` selects a separate home and identity.
+- `login` installs the requested harness on demand. Browser logins can forward a
+  detected OAuth callback temporarily. Codex defaults to device authentication.
+- OpenCode uses a private stable attach client with host npm. Plugins and custom
+  tools require explicit import.
+
+- One Rust CLI drives the engine CLI through a single command boundary. `init`
+  auto-selects a usable Podman, then Docker, with `--engine` / `DUNGEON_ENGINE`.
+- A persistent home volume keeps harnesses, logins and sessions across `down`,
+  `recreate` and `update system`. `destroy` deletes it.
+- Explicit live projects (`project add/remove`) mount at `/workspace/NAME`. Host
+  home, its ancestors and credential directories are refused. `project add --readonly`
+  mounts read-only. `project add --copy` takes a one-time private copy (no symlinks,
+  special files or credential names) that the guest writes instead of the source;
+  it persists across `recreate` and is deleted only by `project remove --delete-copy`
+  or `destroy`.
+- `import opencode` copies reviewed static OpenCode entries to a private snapshot
+  mounted read-only. Credentials, databases and JSON configs (unless named) are excluded.
+- Key-only `sshd` runs as the guest user on host `127.0.0.1`, with a per-environment key,
+  a pinned host key, `ssh`, `ssh-config`, `key --rotate`, `tunnel` and `code` (VS Code Remote SSH).
+- `update harness` installs or updates OpenCode, Claude Code and Codex in the guest home.
+  `update system` rebuilds the image fresh. `login` runs vendor login in the guest.
+  `status` reports state, reachability and login guidance.
+- `attach` runs a password-protected guest OpenCode server and the host UI through an SSH tunnel.
+- Removed: OpenShell setup/doctor/policy, copy/upload/export, owned execution,
+  the machine JSON interface, `uninstall`, `versions`, the reviewed image recipe in
+  `images/agent`, Neovim imports and `cli.json` preference seeding.
+
 ## 0.3.0
 
 First Rust engineering preview, replacing the Python implementation in v0.0.1.

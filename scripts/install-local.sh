@@ -10,7 +10,7 @@ Build this checkout's Rust binary with the locked dependency graph and install
 it as dungeon in a user-owned bin directory (default: ~/.local/bin). Identical
 installs are a no-op. A different existing binary requires --replace.
 
-This does not install prerequisites, set PATH, or touch OpenShell/Podman state.
+This does not install prerequisites, set PATH, or touch engine images or guests.
 EOF
 }
 
@@ -42,7 +42,7 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 
 if [ "$dry_run" = true ]; then
     printf 'Would build %s with cargo build --release --locked and install in %s\n' "$root" "$bin_dir"
-    printf '%s\n' 'No build, installation, gateway, or container changes made.'
+    printf '%s\n' 'No build, installation, or container changes made.'
     exit 0
 fi
 
@@ -53,6 +53,11 @@ bin_dir=$(CDPATH='' cd -- "$bin_dir" && pwd -P)
 case "$bin_dir/" in "$root/"*) fail 'keep the installed binary outside the Dungeon checkout' ;; esac
 [ "$(stat -c %u -- "$bin_dir")" = "$(id -u)" ] || fail 'bin directory must be owned by the current user'
 destination=$bin_dir/dungeon
+record_source() {
+    receipt=$(mktemp "$bin_dir/.dungeon-source.XXXXXXXX")
+    printf '%s' "$root" > "$receipt"
+    mv -fT -- "$receipt" "$destination.source"
+}
 if [ -L "$destination" ]; then fail 'refusing a symlink at the install destination'; fi
 if [ -e "$destination" ]; then
     [ -f "$destination" ] || fail 'install destination is not a regular file'
@@ -66,6 +71,7 @@ case "$("$source" --version)" in 'dungeon '[0-9]*) ;; *) fail 'release binary fa
 [ ! -L "$destination" ] || fail 'install destination changed to a symlink during build'
 
 if [ -e "$destination" ] && cmp -s -- "$source" "$destination"; then
+    record_source
     printf 'Already installed: %s\n' "$destination"
     exit 0
 fi
@@ -88,5 +94,6 @@ else
     rm -f -- "$temporary"
 fi
 trap - EXIT HUP INT TERM
+record_source
 printf 'Installed %s\n' "$destination"
-printf '%s\n' 'Add the bin directory to PATH if needed, then run dungeon doctor; setup is separate.'
+printf '%s\n' 'Add the bin directory to PATH if needed, then run dungeon.'

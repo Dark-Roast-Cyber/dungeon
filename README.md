@@ -1,313 +1,329 @@
 # Dungeon
 
-Run OpenCode, Claude Code, Codex and development tools in isolated project
-environments, using their normal CLIs. Dungeon manages the environment; your
-agent still owns prompts, models, permissions and conversations.
+Persistent Podman or Docker development guests for coding agents. Run OpenCode,
+Claude Code and Codex inside a container with explicit live project directories
+and a home volume that survives container recreation, so you log in once per
+guest. Connect with the guest CLI, loopback key-only SSH, VS Code Remote SSH or
+the host OpenCode UI through an SSH tunnel.
 Part of [Agent Archaeology](https://agentarchaeology.ai/).
 
-**Engineering preview:** Rust 0.3.0 is the first Rust release. Install its
-[GitHub release archive](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.3.0)
-or build from the `v0.3.0` tag. npm packages remain unpublished. Dungeon is not
-audited isolation.
+**Engineering preview, not audited isolation.** The supported host is Linux with
+rootless Podman (preferred) or Docker CE. This release replaces the earlier
+OpenShell-based implementation; old configurations and guests are not migrated.
 
-[Documentation](docs/) · [Runtime comparison](docs/runtimes.md) · [Quick start](docs/adoption.md)
+## What it is
 
-## Overview
+- **One guest per environment.** `dungeon up` builds a small local image,
+  creates the container and starts key-only `sshd` as the unprivileged guest user.
+- **Persistent home.** `/home/dungeon` is a named volume. Harnesses, logins,
+  sessions and editor servers survive `down`, `recreate` and image updates.
+  `destroy` deletes it.
+- **Explicit projects.** Only directories you add appear at `/workspace/NAME`:
+  live read/write (default), live read-only, or a one-time isolated copy.
+  Host home, engine sockets and credential stores are never mounted.
+- **Reviewed static config.** `dungeon import opencode` copies selected static
+  OpenCode files into a private snapshot mounted read-only. Credentials and native
+  databases are never copied.
+- **One Rust binary.** It drives the engine CLI directly. There is no daemon, and the npm package only launches the binary.
 
-- **One environment per project:** review scope once, then run `dungeon` to
-  create or resume the same guest and launch your chosen agent.
-- **Your choice of runtime:** local rootless Podman or Docker CE for ordinary
-  containers; optional [OpenShell](https://github.com/NVIDIA/OpenShell) for
-  filesystem/network policy and gateway features.
-- **Live files or reviewed copies:** mount the selected project read/write, or
-  use OpenShell copy mode with explicit export back to the host.
-- **Persistent guest state:** files, agent sessions and guest login survive
-  stop/resume. Host authentication and session databases are not shared.
-- **Terminal, headless or remote clients:** use guest CLIs, execute commands,
-  attach a host OpenCode UI, or use supported SSH/editor connections.
-- **Automation without another daemon:** native exit codes and workload output,
-  plus a versioned JSON/JSONL machine interface for external harnesses.
+See [architecture](docs/architecture.md) and [security](SECURITY.md).
 
-Dungeon does not orchestrate agents, select models, synchronize credentials or
-provision remote machines. Tools must be installed **in the image**, not just on
-your host. See [architecture](docs/architecture.md), [security](SECURITY.md), and
-the [security controls and tradeoffs](docs/security-controls.md).
+## Install
 
-### Plain containers vs. OpenShell
-
-Plain containers are the default for new projects unless setup saved OpenShell.
-Choose OpenShell when you need filesystem and network policy, copy/export,
-named providers, or host-client connections. The
-[runtime comparison](docs/runtimes.md) lists features and prerequisites for
-each option.
-
-## Installation
-
-### 1. Install the CLI
-
-The supported runtime path is Linux. Install Git, Rust/rustup with Cargo, and
-either rootless Podman or standard local Docker CE. The checkout pins
-**Rust 1.98.1**; the first build may download that toolchain.
+Install Git, Rust (via rustup), an OpenSSH client and either rootless Podman or Docker CE.
 
 ```sh
 git clone https://github.com/Dark-Roast-Cyber/dungeon.git
 cd dungeon
-./scripts/install-local.sh --dry-run
 ./scripts/install-local.sh
 export PATH="$HOME/.local/bin:$PATH"
-dungeon --help
 ```
 
-The helper builds the locked Rust binary and installs it under `~/.local/bin`.
-It does not install an engine, OpenShell or an image. A different existing binary
-is refused; review it before explicitly using `--replace`. The PATH change above
-applies to this shell. For a trial without installation, use
-`cargo build --release --locked` and `export PATH="$PWD/target/release:$PATH"`.
-See [distribution and uninstall](docs/distribution.md).
+For a trial without installing, run `cargo build --release --locked` and use
+`target/release/dungeon`. See [distribution](docs/distribution.md).
 
-### 2. Run interactive setup
+## Quick start
 
 ```sh
-dungeon setup
-dungeon doctor
+dungeon                    # create or resume the default dungeon
+dungeon ~/src/app          # approve a new live mount, then open the project
+dungeon ~/src/app          # reuse it
+dungeon -d work ~/src/app  # separate home, account, projects and SSH key
 ```
 
-Choose **plain containers** (the simplest start) or **OpenShell** (policy and
-remote-client features), then choose an image and approve the changes. Setup
-discovers the service, offers user Podman socket activation when needed, pulls
-images and saves defaults for new projects. Podman is preferred over Docker CE;
-Docker needs an already running daemon and appropriate access.
-
-OpenShell requires its **0.0.116** CLI and rootless Podman already installed.
-Setup pulls the compatible pinned gateway image and creates `dungeon-local`
-with mTLS on loopback port 17670. It never installs packages, uses sudo, changes
-permissions, overwrites conflicting state or restarts an existing gateway.
-`doctor` is read-only; `setup --dry-run` previews without changes and reports
-missing prerequisites. See the [adoption guide](docs/adoption.md#2-choose-the-runtime).
-
-For unattended setup, select explicitly and approve with `--yes`:
+Choose your harness on first launch. With npm on the host, Dungeon installs
+its own stable OpenCode client and connects over a tunnel. Claude Code and
+Codex run in the guest terminal. You can use
+the default dungeon indefinitely without naming it. A new live mount needs
+approval because guest edits immediately change the host files. Applying a
+mount to an existing container interrupts its processes but keeps its home.
 
 ```sh
-dungeon setup --yes --runtime container
-dungeon setup --yes --runtime container --engine docker
-dungeon setup --yes --runtime openshell
+dungeon status
+dungeon -d work shell
+dungeon -d work exec -- git status
+dungeon -d work down
+dungeon -d work up
 ```
 
-### 3. Latest by default; pin when needed
+From a directory inside a project, `run`, `exec`, `shell` and `code` start in the
+matching `/workspace/NAME` path. `run`, `exec`, `shell`, `login` and `update harness`
+start a stopped guest first.
 
-Both runtimes and all three harnesses default to the public image
-`ghcr.io/nvidia/openshell-community/sandboxes/base:latest`. Setup refreshes that
-image; first use pulls it if missing. Installed tool versions come from upstream,
-not Dungeon's local recipe. Cached images are not refreshed on every launch.
-Existing guests are never upgraded or replaced by setup.
-
-Pin a version tag or, for immutable content, a digest:
-
-```sh
-dungeon setup --runtime container --image ghcr.io/example/agent:1.2.3
-# Or override only a new project:
-dungeon init --image ghcr.io/example/agent@sha256:YOUR_REVIEWED_DIGEST
-```
-
-The optional [reviewed local image](images/agent/README.md) includes pinned
-agents, patched Node, Neovim and Rust. Build it explicitly and select it with
-`--image localhost/dungeon-agent:0.0.3-opencode-2.2.7`; it is not published or
-automatically built. Its validation does not attest the mutable upstream image.
-
-## Using Dungeon
-
-### Review once, launch normally
-
-From your project directory:
-
-```sh
-cd /path/to/project
-dungeon               # first run: choose agent, review image/access, approve and launch
-dungeon exec -- node --version
-dungeon down           # keep guest login, sessions and files
-```
-
-First run offers an optional reviewed copy of OpenCode configuration, **off by
-default**. One scope approval saves that exact snapshot and launches; no separate
-`init`, `reload` or `up` is required. Copies can expose credentials and execute
-plugins; native login/session databases are never shared. Later launches reuse
-the saved choices. No host agent installation is needed for guest CLI use.
-
-Use `dungeon init` to review/save without starting, `dungeon plan` to inspect, or
-`dungeon config --edit` to change an uncreated environment. The editor has guided
-choices and explicit flags for automation; bare `dungeon config` stays read-only.
-Explicit `init` is offline: configuration saved does not mean runtime readiness
-was checked. Run `dungeon setup` if needed, then launch normally.
-
-Commands run tools supplied by the selected image. The cached upstream base used
-in validation has Node but no Cargo, Rust compiler or pnpm. For Rust tests, select
-the [reviewed local image](images/agent/README.md) or your own toolchain image
-before creating the guest; Dungeon does not install missing tools automatically.
-
-Runtime selection uses saved setup defaults, otherwise plain containers, even if
-OpenShell is installed. Use `init --runtime container` or
-`init --runtime openshell` to be explicit. Existing bindings never switch runtime
-or service when a dependency disappears.
-
-**Live files are the default:** the selected project is writable at
-`/sandbox/project`, and guest edits reach the host immediately. Review its contents
-before launch; Dungeon is not a secret scanner. Use one binding to compare
-harnesses; concurrent live environments should use separate checkouts to avoid
-SELinux private-label conflicts.
-
-### Run and authenticate agents
-
-Switch agents within the same environment without changing the saved default:
-
-```sh
-dungeon run opencode
-dungeon run claude
-dungeon run codex
-```
-
-Authenticate **inside the guest**. OpenCode uses its `/connect` flow. The reviewed
-Claude CLI supports an explicit browser login, followed by ordinary launch:
-
-```sh
-dungeon run claude -- auth login --claudeai
-dungeon run claude
-```
-
-Open the vendor URL on your host; paste any login code into the guest terminal,
-not a chat or log. Alternatively, after `dungeon up`, `dungeon auth claude` opens
-the guest CLI for `/login`; `dungeon auth codex` starts device login. Login is
-per sandbox, survives `down`, and is lost on destruction. OpenShell named providers
-are a separate authentication option. See [authentication](docs/integrations.md#authentication).
-
-### Headless use
-
-For a new unattended binding, initialize explicitly with
-`dungeon init --yes --runtime container --agent claude` instead of interactive
-`init`. After guest authentication, pass native agent flags:
-
-```sh
-dungeon run opencode -- run --format json "Summarize this project" > result.jsonl
-dungeon run claude -- --print --output-format json -- "Summarize this project" > result.json
-dungeon run codex -- exec --json "Summarize this project" > result.jsonl
-```
-
-Bare `dungeon` requires a terminal; explicit `run` supports headless execution.
-Runtime progress goes to stderr, workload output stays on stdout, and nonzero
-exit codes propagate. The first `--` belongs to Dungeon; subsequent separators
-are passed to the agent. Agents own session selection, including native resume
-flags. See [headless examples](docs/adoption.md#4-headless-use).
-
-**Validation limit:** the current Fedora/Podman native container and SELinux gates
-pass, including live-written JavaScript. Earlier exit137 failures remain
-undiagnosed; this is not a general fix or broader-platform qualification. See
-[current evidence](docs/validation.md).
-
-### Commands to remember
+## Commands
 
 | Task | Command |
 | --- | --- |
-| Launch the saved agent / override it once | `dungeon` / `dungeon run AGENT` |
-| Create or resume without launching an agent | `dungeon up` |
-| Run an image-provided tool | `dungeon exec -- node --version` (or `cargo test` with a Rust image) |
-| Open Bash / an interactive tool | `dungeon shell` / `dungeon exec --tty -- nvim file.txt` |
-| Inspect the current environment | `dungeon status` |
-| List project bindings / all private bindings | `dungeon list` / `dungeon list -a` |
-| Inspect configuration / its path | `dungeon config` / `dungeon config --path` |
-| Review changes before first guest creation | `dungeon config --edit` |
-| Compare reviewed/host OpenCode versions | `dungeon versions --check` |
-| Stop, keeping guest files, login and sessions | `dungeon down` |
-| Delete a stopped guest, keeping its configuration | `dungeon destroy` |
+| Create an environment | `dungeon init [--engine auto\|podman\|docker] [--project PATH]... [--ssh-port N] [--image REF]` |
+| Add or remove a project | `dungeon project add PATH [--name NAME] [--copy\|--readonly]` / `project remove NAME [--delete-copy]` / `project list` |
+| Start / stop | `dungeon up` / `dungeon down` |
+| Apply project, import or image changes | `dungeon recreate` (keeps the home volume) |
+| Delete container, home volume and config | `dungeon destroy` |
+| Inspect | `dungeon status`, `dungeon list` |
+| Guest shell / command / harness | `dungeon shell`, `dungeon exec -- CMD`, `dungeon run opencode\|claude\|codex [ARGS]` |
+| Log in inside the guest | `dungeon login opencode\|claude\|codex` |
+| Rebuild the installed Dungeon CLI | `dungeon update` (from the [recorded source checkout](docs/distribution.md)) |
+| Install or update harnesses | `dungeon -d work update` or `dungeon update harness [opencode\|claude\|codex]...` |
+| Update guest system packages | `dungeon update system` (rebuilds with `--pull --no-cache`, then recreates) |
+| Copy reviewed OpenCode config | `dungeon import opencode [ENTRY...]` / `--remove` |
+| SSH / config / key | `dungeon ssh [-- ARGS]`, `dungeon ssh-config`, `dungeon key [--rotate]` |
+| VS Code Remote SSH | `dungeon code [GUEST_PATH]` |
+| Forward a guest port | `dungeon tunnel PORT [--local-port N]` |
+| Host OpenCode UI on the guest server | `dungeon attach [--port 4096]` |
 
-`run` creates/resumes as needed; `exec` and `shell` require an already Ready guest.
-`destroy` requires a stopped guest and confirmation: **guest files, login and
-sessions are lost**. Export copy-mode edits first. `list` is offline binding
-inventory, not live runtime state or agent conversation history.
+Select a dungeon with `-d NAME`, `-e NAME` or `DUNGEON_ENV` (default `default`).
+For `update`, only an explicit name selects harness updates. Use
+`dungeon -d default update` for the default dungeon. `dungeon update` always
+targets the CLI, even with `DUNGEON_ENV` set.
 
-For copy mode, choose `init --runtime openshell --project-transfer copy` before
-creation. First `up` uploads once; later launches do not sync. `dungeon export`
-reviews guest changes before applying them to the host. Explicit
-`dungeon upload --yes` refreshes the guest and **may overwrite guest edits**.
-See [transfer and recovery](docs/configuration.md).
+### User and project defaults
 
-## Configuration options
+The first choice is saved in `${XDG_CONFIG_HOME:-~/.config}/dungeon/defaults.json`.
+Edit that file to change your default or add project overrides:
 
-Use [`dungeon init`](docs/configuration.md#initialize-and-customize) to choose
-the runtime, image, project transfer mode and optional configuration imports
-before creating the sandbox. Common choices can be edited with
-`dungeon config --edit` until the guest is created. Use `dungeon config --path`
-to locate the private configuration, or `dungeon plan` to review it offline.
+```json
+{
+  "harness": "opencode",
+  "harnesses": ["codex"],
+  "projects": {
+    "/home/me/src/api": {
+      "harness": "claude",
+      "image": "localhost/my-dungeon:dev"
+    }
+  }
+}
+```
 
-See the [configuration reference](docs/configuration.md) for flags, import
-limits and SELinux options.
+Use absolute, canonical paths. The closest matching directory wins. `harness`
+selects what opens; `harnesses` adds tools to install if missing. Project lists
+add to the user list. `image` selects a Dungeon-compatible image for a **new**
+dungeon only. To try another harness once, run `dungeon --harness codex`.
+Without an existing default, that choice becomes the default. In scripts,
+`--yes` approves only the requested live mount.
 
-## Remotes and host clients
+### Projects: live, read-only or copied
 
-These connection features require an **OpenShell environment**. They let a host
-client work with guest tools/state; they do not make the host UI itself isolated.
+```sh
+dungeon -e work init --project ~/src/app            # live read/write at /workspace/app
+dungeon -e work project add ~/src/docs --readonly   # live, guest cannot write
+dungeon -e work project add ~/src/app --copy --name app-scratch
+dungeon -e work recreate                            # apply project changes (home is kept)
+dungeon -e work project list                        # /workspace/NAME  MODE  HOST_SOURCE
+```
+
+| Mode | Guest sees | Guest writes reach | Lifetime |
+| --- | --- | --- | --- |
+| live (default) | the host directory | the host directory, immediately | host directory |
+| `--readonly` | the host directory | nothing (read-only mount) | host directory |
+| `--copy` | a private copy made once at `project add` | only the copy | until `project remove NAME --delete-copy` or `destroy` |
+
+A copy is taken once into `envs/NAME/copies/PROJECT` and mounted read/write in
+place of the source. It survives `down`, `recreate` and `update system`, is never
+refreshed, and is never written back. It keeps working if the source moves or is
+deleted. Symlinks, sockets, FIFOs, devices, names with control characters and
+credential-like names (`.env*`, `*.env`, `.ssh`, `.aws`, `.gnupg`, `.npmrc`,
+`.netrc`, `auth.json`, `credentials*`, `id_rsa`/`id_ed25519`-style keys, `*.pem`,
+`*.key`) are skipped and listed. Everything else, including `.git`, is copied as is;
+this is not a secret scanner. Dungeon has no sync or export; to keep guest
+changes, copy them out of the copy directory yourself. The current-directory mapping
+only follows live projects, so from a copy's source directory `run`, `exec` and
+`shell` do not start in the copy; use `dungeon code /workspace/NAME` or `cd` in the guest.
+
+`project remove NAME` refuses a copy, because its guest changes exist nowhere
+else. `--delete-copy` removes it and deletes its data. Removing a live or read-only
+project never touches host files. A host directory can be one live project and
+any number of copies under different names.
+
+### Engine selection
+
+`init --engine auto` (default) records the first usable engine: rootless Podman,
+then Docker. `--engine podman|docker` or `DUNGEON_ENGINE` overrides it. The choice
+is saved; to switch engines, `destroy` and `init` again. Dungeon clears engine host
+overrides (`DOCKER_HOST`, `CONTAINER_HOST`) and uses Docker's `default` context, so
+only the local engine is used.
+
+### Harnesses and login
+
+The first interactive launch of each harness in each dungeon asks whether to
+sign in or skip setup. Enter skips and preserves any existing guest login.
+`--auth login` and `--auth skip` select the same actions explicitly. Without
+a terminal, launch leaves the choice pending unless a flag is set. To sign
+in later, use `dungeon login opencode`, `dungeon login claude` or
+`dungeon login codex`. These commands install the requested harness if missing
+and include it in future `dungeon -d NAME update` runs. Host credentials are not linked.
+
+`update harness` runs `npm install --global PACKAGE@latest` inside the guest with the
+prefix `~/.local`, for `@opencode/cli`, `@anthropic-ai/claude-code` and
+`@openai/codex`. The installs persist in the home volume. Login uses each vendor's own flow inside the guest:
+
+| Harness | `dungeon login` runs | `status` reports login from |
+| --- | --- | --- |
+| OpenCode | `opencode auth login --standalone` | not checked; use `/connect` or `opencode auth list` |
+| Claude Code | `claude auth login` | `claude auth status` exit code |
+| Codex | `codex login --device-auth` | `codex login status` exit code |
+
+Open the vendor URL on your host and paste any code only into the guest terminal.
+Credentials stay in the guest home. Dungeon never reads, copies or synchronizes them.
+
+**Use one dungeon per account boundary.** If several projects use the same
+account, open them in the default dungeon and sign in once. For separate work
+and personal accounts, use `dungeon -d work login claude` and
+`dungeon -d personal login claude` after setting up those dungeons.
+Each has independent credentials and session history. All projects and tools
+inside a dungeon can use that dungeon's credentials.
+
+**Remote terminal:** If your browser runs on a different machine than Dungeon,
+the browser's `localhost` points to that machine. Prefer device codes or paste
+the redirected URL directly into the guest prompt when offered.
+
+**Browser login:** Dungeon watches for a loopback listener during login and
+temporarily forwards the matching port over SSH. Use the login command in a
+terminal, then open the vendor URL on the same host. For a localhost redirect,
+wait for the forwarding message before completing sign-in.
+
+```sh
+dungeon -d work login opencode
+dungeon -d work login claude
+dungeon -d work login codex --browser   # omit --browser for device code
+```
+
+The tunnel closes when login exits. OpenCode's [OpenAI flow](https://github.com/anomalyco/opencode/blob/v2.6.3/packages/core/src/plugin/provider/openai.ts)
+uses 1455 or 1457; other providers can choose a random port. Device codes and
+paste-back flows don't need a callback tunnel.
+
+Automatic forwarding applies to Dungeon's login commands and setup, not
+`/connect` inside an existing UI. If detection is ambiguous, run
+`dungeon -d work tunnel PORT` in another terminal using the actual callback
+port, then Ctrl-C when done. If that host port is busy, stop and free it or
+use device authentication. Keep callback URLs private.
+
+### SSH, VS Code and tunnels
+
+`up` generates an ed25519 client key under
+`${XDG_CONFIG_HOME:-~/.config}/dungeon/envs/NAME/`. It installs the public key in
+the guest and pins the guest host key, which lives in the persistent home and
+stays stable across recreation. The port is published on `127.0.0.1` only.
+
+```sh
+dungeon ssh                                  # uses only Dungeon's private ssh_config
+dungeon ssh-config                           # print the Host block
+dungeon -e work key --add ~/keys/laptop.pub  # authorize another Ed25519 public key
+dungeon -e work key --clear-extra            # revoke all additional keys
+dungeon tunnel 3000                          # http://127.0.0.1:3000 -> guest 127.0.0.1:3000
+```
+
+Additional keys survive recreation and rotation of the generated key. They grant
+the same guest access, including guest logins and writable projects. Changes apply
+immediately when running, otherwise on the next `up`.
+
+For VS Code or plain `ssh dungeon-NAME`, add this line once to `~/.ssh/config`
+(Dungeon never edits it):
+
+```text
+Include ~/.config/dungeon/ssh_config
+```
+
+Then `dungeon code` opens `code --remote ssh-remote+dungeon-NAME /workspace/PROJECT`.
+VS Code installs its server in the guest home, so it persists.
 
 ### Host OpenCode UI
 
+`dungeon attach` starts `opencode serve` on guest loopback with a fresh random
+password and opens an SSH tunnel to a random host loopback port. It then runs the
+host `opencode --server URL` with that password. Leaving the UI stops the tunnel and the guest
+server. On first attach or a version mismatch, Dungeon installs `@opencode/cli@latest`
+in `${XDG_CONFIG_HOME:-~/.config}/dungeon/client` using host npm. It reuses that
+client when versions match and leaves your global OpenCode installation alone.
+Run `dungeon update harness opencode` to refresh the guest; the client follows
+on the next attach. With no host npm, Dungeon can use OpenCode on `PATH`.
+If neither is available, bare launch uses the guest CLI.
+
+### Static OpenCode configuration
+
+| Launch option | What happens |
+| --- | --- |
+| `--config follow` (default) | Interactive OpenCode launches offer to refresh changed static files after review. |
+| `--config copy` | Review and copy once. Keep that snapshot across launches. |
+| `--config renew` | Replace the snapshot after review. If previously disabled, switch to copy. |
+| `--config none` | Remove the imported snapshot. Keep guest preferences, logins and sessions. |
+
+The mode is saved per dungeon. Declining the first import disables further
+offers until `--config follow`. Approved changes recreate the container.
+For a fresh guest home, choose a new name: `dungeon -d clean --config none`.
+
 ```sh
-dungeon versions
-dungeon attach
+dungeon import opencode                 # AGENTS.md + agents/commands/skills/themes
+dungeon import opencode opencode.json   # JSON config only when named (it can embed provider keys)
+dungeon recreate                        # mount the approved snapshot read-only
 ```
 
-`attach` creates/resumes the guest, requires a matching installed host/guest
-OpenCode version, starts an authenticated guest service and opens a temporary
-loopback forward. Press Enter at the connection prompt to open the host UI.
-Normal exit/Ctrl-C cleans up the service and forward, keeping the sandbox.
-Bare `dungeon` remains the guest CLI, not host attachment. After a crash, inspect
-the sandbox and use `dungeon down` if cleanup is uncertain.
+The review lists every file. Symlinks, `node_modules`, `.git`, `auth.json`,
+environment files, key files and database files are skipped. After approval the
+bytes are copied to `envs/NAME/import/opencode` and mounted read-only at
+`~/.config/opencode/ENTRY`. The source is not mounted, and nothing is written back.
+Claude Code and Codex configuration imports are not supported.
 
-### SSH, editors and port forwarding
+**Plugins and custom tools are opt-in.** Setup warns about `plugin`, `plugins`,
+`tool` and `tools` and skips them. To include one, name every entry you want
+to keep, for example `dungeon import opencode AGENTS.md agents plugins`.
+Each import replaces the snapshot. Run `dungeon recreate` to apply it.
+To drop previously imported plugins, rerun `dungeon import opencode` without
+entry names, review the list, then recreate. Guest-installed and project-local
+extensions are separate.
 
-Run `dungeon up` first:
+### What may need guest setup
 
-| Connection | Command | Scope |
-| --- | --- | --- |
-| Native SSH configuration | `dungeon ssh-config` | Print configuration for deliberate client setup |
-| Guest terminal editor with owned cleanup | `dungeon ssh --owned -- nvim file.txt` | Linux foreground SSH; requires Neovim in the image |
-| Host VS Code | `dungeon code` | Requires VS Code/Remote SSH; may update host SSH configuration; GUI workflow needs separate validation |
-| Guest service on host loopback | `dungeon forward --port 4096 --local-port 14096` | Foreground forwarding to guest loopback; neither starts nor authenticates the service |
+- **OpenCode:** `/plugins` distinguishes server failures from client plugins.
+  [TUI plugins](https://opencode.ai/docs/cli/plugins) can run on the host;
+  server plugins need compatible guest dependencies and the
+  [OpenCode 2 plugin API](https://opencode.ai/docs/build/plugins/migrate-v1).
+- **Commands, skills, hooks and MCP:** host paths and binaries may be absent,
+  and `localhost` inside the guest refers to the guest. Check project-local
+  [Claude Code settings](https://code.claude.com/docs/en/settings) and
+  [Codex configuration](https://developers.openai.com/codex/config-basic)
+  when opening a mounted repository. They can still apply after project trust.
+- **Git and login:** host SSH agents, signing keys and keyrings are not shared.
+  Check guest authentication and Git identity before pushing or signing.
 
-Keep forwarded services authenticated. Interrupting a forward closes its host
-listener, not an independently started guest service. OpenShell also provides
-`dungeon exec --owned -- COMMAND` for bounded non-TTY process-group cleanup;
-ownership assists lifecycle, not stronger containment.
+### System packages and custom images
 
-**Remote machines and vendor desktops:** local container endpoints are Unix
-sockets, not remote Docker contexts or SSH/TCP engines. Dungeon does not provision
-remote hosts. Vendor browser/mobile/desktop connections need their own supported
-setup and validation; generic SSH is not proof of desktop containment.
-See [integration options and status](docs/integrations.md) and
-[attachment details](docs/configuration.md#remote-first-attachment).
-
-## Automation, limits and further reading
-
-- [`dungeon machine --schema 1 ...`](docs/machine.md) exposes lifecycle JSON and,
-  on OpenShell, workload-byte JSONL. Machine `init --runtime container --yes`
-  supports explicit plain-container setup. External harnesses own orchestration.
-- The [documentation index](docs/) links to security, configuration, integration
-  and validation guides.
-- [Distribution](docs/distribution.md#clean-local-uninstall) covers destructive
-  uninstall. Start with the installed binary's `dungeon uninstall --dry-run`;
-  `--binary-only` retains configuration and runtime resources.
-- Sandcastle integration is not implemented. Telltale is deferred, not part of
-  the active runtime.
+Anything installed outside `/home/dungeon` is lost on `recreate`. Use home-local
+installs (npm prefix `~/.local`, rustup, uv) for durable tools. For system
+packages, build an image `FROM localhost/dungeon-guest:VERSION-uUID-gGID` and
+select it with `init --image REF`. `update system` then pulls that reference
+instead of rebuilding.
 
 ## Development
 
 ```sh
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
+cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
-node --test npm/launcher/test/platform.test.mjs npm/test/stage-packages.test.mjs
-node --test scripts/check-release.test.mjs
-node scripts/check-release.mjs v0.3.0
+node --test npm/launcher/test/platform.test.mjs npm/test/stage-packages.test.mjs scripts/check-release.test.mjs
+node scripts/check-release.mjs
 ```
 
-Read the [architecture](docs/architecture.md), [adoption guide](docs/adoption.md)
-and [live validation runbook](docs/live-validation.md) for deeper procedures.
+The guest recipe is in [`image/`](image/). [Validation](docs/validation.md) records
+what has been exercised on real engines.
 
-Apache-2.0. Third-party runtimes, agents, images and desktop products retain their
-own licenses and service terms.
+Apache-2.0. Third-party engines, images and agents keep their own licenses and terms.

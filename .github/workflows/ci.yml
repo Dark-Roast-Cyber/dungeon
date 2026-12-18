@@ -24,8 +24,6 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      - run: node --test images/agent/verify-layout.test.cjs
-      - run: node --test scripts/probe-opencode-identity.test.cjs
 
   npm:
     runs-on: ubuntu-26.04
@@ -38,7 +36,6 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - run: node --test npm/launcher/test/platform.test.mjs npm/test/stage-packages.test.mjs scripts/check-release.test.mjs
-      - run: node --test tests/owned.test.cjs
       - run: npm pack --dry-run ./npm/launcher
       - name: Check package versions
         run: node scripts/check-release.mjs

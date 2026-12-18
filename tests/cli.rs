@@ -1,1627 +1,810 @@
-use serde_json::{Value, json};
+//! CLI behavior against a synthetic engine. These tests establish argument and
+//! state handling only; they do not establish live container behavior.
+#![cfg(target_os = "linux")]
+
 use std::fs;
-use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const ENGINE: &str = r#"#!/bin/sh
+s="$HOME/../fake"
+printf '%s\n' "$*" >> "$s/calls"
+[ -z "${DOCKER_HOST:-}${CONTAINER_HOST:-}" ] || echo leaked >> "$s/leaked"
+[ "$(basename "$0")" = docker ] && [ "$1" = --context ] && shift 2
+case "$1" in
+  info|version) [ ! -e "$s/$(basename "$0")-broken" ] ;;
+  build|pull) touch "$s/image" ;;
+  image) [ -e "$s/image" ] ;;
+  volume)
+    case "$2" in
+      inspect) [ -e "$s/volume" ] && cat "$s/volume" ;;
+      create) echo "$4" | sed 's/^dev.dungeon.env=//' > "$s/volume" ;;
+      rm) rm "$s/volume" ;;
+    esac ;;
+  container) [ -e "$s/container" ] && cat "$s/container" ;;
+  create)
+    printf '%s\n' "$@" > "$s/create-args"
+    spec=$(printf '%s\n' "$@" | sed -n 's/^dev.dungeon.spec=//p')
+    env=$(printf '%s\n' "$@" | sed -n 's/^dev.dungeon.env=//p')
+    echo "created|$env|$spec" > "$s/container" ;;
+  start) sed -i 's/^[a-z]*|/running|/' "$s/container" ;;
+  stop) sed -i 's/^[a-z]*|/exited|/' "$s/container" ;;
+  rm) rm "$s/container" ;;
+  exec)
+    case "$*" in
+      *"auth login"*|*"login --device-auth"*) [ ! -e "$s/login-failed" ] || exit 17 ;;
+      *"opencode --version"*) echo "opencode v2.6.3" ;;
+      *ssh_host_ed25519_key.pub*) echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQ9bVbVf3H8a0gq1n1k2P3d9jvX0bJkYw9fX7bH5S2c dungeon-guest" ;;
+      *"for h in opencode"*) printf 'opencode|unknown|2.5.1\nclaude|no|2.1.0\ncodex|missing|\n' ;;
+      *"command -v"*) for h in opencode claude codex; do
+          case " $* " in *" $h "*) grep -qx "$h" "$s/installed" 2>/dev/null || echo "$h" ;; esac
+        done ;;
+      *"npm install"*) for p in "$@"; do case "$p" in
+          @opencode/cli@*) echo opencode ;; @anthropic-ai/claude-code@*) echo claude ;; @openai/codex@*) echo codex ;;
+        esac; done >> "$s/installed" ;;
+      *--interactive*sh\ -c*) cat > "$s/stdin" ;;
+    esac ;;
+esac
+"#;
+
+const KEYGEN: &str = r#"#!/bin/sh
+case "$*" in
+  -lf*) echo "256 SHA256:synthetic dungeon (ED25519)"; exit 0 ;;
+esac
+while [ "$#" -gt 0 ]; do [ "$1" = -f ] && f=$2; shift; done
+echo synthetic-private > "$f"
+echo "ssh-ed25519 AAAAsynthetic dungeon" > "$f.pub"
+"#;
+
+const SSH: &str = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$FAKE/ssh-calls\"\n";
 
 struct Fixture {
-    root: tempfile::TempDir,
-    project: PathBuf,
+    _root: tempfile::TempDir,
+    root: PathBuf,
     home: PathBuf,
+    fake: PathBuf,
+    tools: PathBuf,
 }
 
 impl Fixture {
     fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let project = root.path().join("Example project");
-        let home = root.path().join("home");
-        fs::create_dir(&project).unwrap();
-        fs::create_dir(&home).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let (home, fake, tools) = (root.join("home"), root.join("fake"), root.join("tools"));
+        for d in [
+            &home,
+            &fake,
+            &tools,
+            &root.join("work/app"),
+            &root.join("work/lib"),
+        ] {
+            fs::create_dir_all(d).unwrap();
+        }
+        for tool in ["basename", "cat", "touch", "sed", "grep", "rm"] {
+            std::os::unix::fs::symlink(Path::new("/usr/bin").join(tool), tools.join(tool)).unwrap();
+        }
+        for (name, body) in [
+            ("podman", ENGINE),
+            ("docker", ENGINE),
+            ("ssh-keygen", KEYGEN),
+            ("ssh", SSH),
+        ] {
+            let path = tools.join(name);
+            fs::write(&path, body).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         Self {
+            _root: dir,
             root,
-            project,
             home,
+            fake,
+            tools,
         }
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        self.command().args(args).output().unwrap()
-    }
-
-    fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_dungeon"));
-        command
+        Command::new(env!("CARGO_BIN_EXE_dungeon"))
+            .args(args)
             .env_clear()
             .env("HOME", &self.home)
-            .env("USERPROFILE", &self.home)
-            .env("XDG_CONFIG_HOME", self.home.join("config"))
-            .env("PATH", "")
-            .current_dir(&self.project)
-            .stdin(Stdio::null());
-        command
-    }
-
-    fn config(&self) -> Value {
-        let out = self.run(&["config"]);
-        assert!(out.status.success(), "{:?}", out);
-        serde_json::from_slice(&out.stdout).unwrap()
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn offline_init_disclaims_readiness_without_probing_runtime_tools() {
-    use std::os::unix::fs::PermissionsExt;
-    for runtime in ["container", "openshell"] {
-        for custom in [false, true] {
-            let f = Fixture::new();
-            let bin = f.home.join("bin");
-            fs::create_dir(&bin).unwrap();
-            let contacted = f.home.join("native-contacted");
-            for name in [
-                "openshell",
-                "openshell-gateway",
-                "podman",
-                "docker",
-                "systemctl",
-            ] {
-                let tool = bin.join(name);
-                fs::write(
-                    &tool,
-                    format!(
-                        "#!/bin/sh\nprintf forbidden > '{}'\nexit 9\n",
-                        contacted.display()
-                    ),
-                )
-                .unwrap();
-                fs::set_permissions(tool, fs::Permissions::from_mode(0o700)).unwrap();
-            }
-            let directory = f.home.join("custom-private");
-            let mut args = vec!["init", "--yes", "--runtime", runtime, "--agent", "opencode"];
-            if custom {
-                args.extend(["--directory", directory.to_str().unwrap()]);
-            }
-            let out = f.command().env("PATH", &bin).args(args).output().unwrap();
-            assert!(out.status.success(), "{out:?}");
-            let text = String::from_utf8(out.stdout).unwrap();
-            assert!(
-                text.contains(
-                    "Configuration saved; runtime readiness not checked. No guest was started."
-                ),
-                "{text}"
-            );
-            assert!(text.contains("Next: dungeon setup if needed"), "{text}");
-            assert_eq!(text.contains("dungeon --config PATH run"), custom);
-            assert!(!text.contains("Next: dungeon plan"));
-            assert!(!contacted.exists());
-            let config = if custom {
-                directory.join("dungeon.json")
-            } else {
-                PathBuf::from(f.config()["config"].as_str().unwrap())
-            };
-            assert!(config.is_file());
-            assert!(!config.with_file_name("runtime.json").exists());
-        }
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn modern_contract_is_offline_inspectable_but_cannot_reach_the_legacy_adapter() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
-    let f = Fixture::new();
-    assert!(
-        f.run(&[
-            "init",
-            "--yes",
-            "--agent",
-            "opencode",
-            "--runtime",
-            "openshell",
-            "--project-transfer",
-            "copy"
-        ])
-        .status
-        .success()
-    );
-    let old = f.config();
-    let old_plan: Value = serde_json::from_slice(&f.run(&["plan"]).stdout).unwrap();
-    let path = PathBuf::from(old["config"].as_str().unwrap());
-    assert!(old["values"].get("openshell_contract").is_none());
-    let mut values = old["values"].clone();
-    values["openshell_contract"] = json!("dungeon-openshell-v1");
-    fs::write(&path, serde_json::to_vec_pretty(&values).unwrap()).unwrap();
-    let before = fs::read(&path).unwrap();
-    let marked_plan: Value = serde_json::from_slice(&f.run(&["plan"]).stdout).unwrap();
-    let marked_fingerprint = &marked_plan["fingerprint"];
-    assert!(marked_fingerprint.is_string());
-    assert_ne!(marked_fingerprint, &old_plan["fingerprint"]);
-    let bin = f.home.join("bin");
-    fs::create_dir(&bin).unwrap();
-    let contacted = f.home.join("native-contacted");
-    for name in ["openshell", "podman", "docker", "systemctl"] {
-        let native = bin.join(name);
-        fs::write(
-            &native,
-            format!(
-                "#!/bin/sh\nprintf forbidden > '{}'\nexit 9\n",
-                contacted.display()
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&native, fs::Permissions::from_mode(0o700)).unwrap();
-    }
-
-    let state_path = path.with_file_name("runtime.json");
-    for state in [
-        "absent",
-        "invalid",
-        "mismatched",
-        "pending",
-        "bound",
-        "dangling",
-    ] {
-        match state {
-            "absent" => {}
-            "invalid" => fs::write(&state_path, "invalid").unwrap(),
-            "mismatched" | "pending" | "bound" => {
-                fs::write(&state_path, json!({"schema":1,"id":"retained","config":if state == "mismatched" { &old_plan["fingerprint"] } else { marked_fingerprint },"observed_policy":"retained","initial_upload_pending":state == "pending"}).to_string()).unwrap();
-                fs::set_permissions(&state_path, fs::Permissions::from_mode(0o600)).unwrap();
-            }
-            "dangling" => symlink(f.home.join("absent-target"), &state_path).unwrap(),
-            _ => unreachable!(),
-        }
-        let saved_state = fs::read(&state_path).ok();
-        for args in [
-            vec!["config"],
-            vec!["plan"],
-            vec!["list", "-a"],
-            vec!["machine", "--schema", "1", "resolve"],
-        ] {
-            let out = f.command().env("PATH", &bin).args(&args).output().unwrap();
-            assert!(out.status.success(), "{state}: {args:?}: {out:?}");
-            if args == ["plan"] {
-                let plan: Value = serde_json::from_slice(&out.stdout).unwrap();
-                assert_eq!(plan["openshell_contract"], "dungeon-openshell-v1");
-                assert_ne!(plan["fingerprint"], old_plan["fingerprint"]);
-                assert!(
-                    plan["unsatisfied"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|v| v.as_str().unwrap().contains("not enabled"))
-                );
-            }
-            if args == ["list", "-a"] {
-                let list: Value = serde_json::from_slice(&out.stdout).unwrap();
-                assert_eq!(
-                    list[0]["binding"]["state"],
-                    match state {
-                        "absent" => "configured",
-                        "bound" | "pending" => "bound",
-                        _ => "invalid",
-                    }
-                );
-            }
-        }
-        #[cfg(target_os = "linux")]
-        for args in [
-            vec!["uninstall", "--dry-run"],
-            vec!["uninstall", "--yes"],
-            vec!["doctor", "--json"],
-            vec!["doctor", "--json", "--runtime", "openshell"],
-            vec!["doctor", "--json", "--runtime", "container"],
-        ] {
-            let out = f.command().env("PATH", &bin).args(&args).output().unwrap();
-            assert_eq!(out.status.code(), Some(1), "{state}: {args:?}: {out:?}");
-            if args[0] == "doctor" {
-                let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-                assert_eq!(report["read_only"], true);
-                assert!(
-                    report["checks"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|finding| finding["check"] == "openshell_contract"
-                            && finding["blocking"] == true)
-                );
-                assert!(report.get("container").is_none());
-            } else if matches!(state, "absent" | "pending" | "bound") {
-                assert!(
-                    String::from_utf8_lossy(&out.stderr)
-                        .contains("modern OpenShell contract is not enabled"),
-                    "{out:?}"
-                );
-            }
-        }
-        for args in [
-            vec!["up"],
-            vec!["create"],
-            vec!["machine", "--schema", "1", "up", "--yes"],
-            vec!["machine", "--schema", "1", "create", "--yes"],
-        ] {
-            let out = f.command().env("PATH", &bin).args(&args).output().unwrap();
-            assert_eq!(out.status.code(), Some(1), "{state}: {args:?}: {out:?}");
-            if args[0] == "machine" {
-                assert!(out.stderr.is_empty());
-                let result: Value = serde_json::from_slice(&out.stdout).unwrap();
-                assert_eq!(result["error"]["code"], "unsupported");
-                assert_eq!(result["error"]["effects"], "none");
-            } else {
-                assert!(
-                    String::from_utf8_lossy(&out.stderr)
-                        .contains("modern OpenShell contract is not enabled"),
-                    "{out:?}"
-                );
-            }
-        }
-        assert_eq!(fs::read(&path).unwrap(), before);
-        assert_eq!(fs::read(&state_path).ok(), saved_state);
-        assert!(!contacted.exists());
-        assert!(!path.with_file_name("transfer.lock").exists());
-        if state != "absent" {
-            fs::remove_file(&state_path).unwrap();
-        }
-    }
-}
-
-#[test]
-fn configured_but_uncreated_commands_explain_the_next_step_before_runtime_discovery() {
-    for runtime in ["container", "openshell"] {
-        let f = Fixture::new();
-        assert!(
-            f.run(&["init", "--yes", "--agent", "opencode", "--runtime", runtime])
-                .status
-                .success()
-        );
-        let config = f.config();
-        let path = PathBuf::from(config["config"].as_str().unwrap());
-        let before = fs::read(&path).unwrap();
-        for args in [
-            vec!["status"],
-            vec!["exec", "--", "true"],
-            vec!["start"],
-            vec!["down"],
-            vec!["shell"],
-        ] {
-            let out = f.run(&args);
-            assert_eq!(out.status.code(), Some(1), "{runtime}: {out:?}");
-            let error = String::from_utf8(out.stderr).unwrap();
-            assert!(
-                error.contains("has not been created") && error.contains("dungeon up"),
-                "{error}"
-            );
-        }
-        let state = path.with_file_name("runtime.json");
-        assert!(!state.exists());
-        fs::write(&state, "{\"synthetic_invalid_state\":true}").unwrap();
-        let out = f.run(&["status"]);
-        assert!(!out.status.success());
-        assert!(!String::from_utf8_lossy(&out.stderr).contains("has not been created"));
-        assert_eq!(fs::read(&path).unwrap(), before);
-        assert_eq!(
-            fs::read_to_string(&state).unwrap(),
-            "{\"synthetic_invalid_state\":true}"
-        );
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn closed_output_consumers_are_errors_not_panics() {
-    use std::os::fd::OwnedFd;
-    use std::os::unix::net::UnixStream;
-    for runtime in ["container", "openshell"] {
-        let f = Fixture::new();
-        assert!(
-            f.run(&["init", "--yes", "--agent", "opencode", "--runtime", runtime])
-                .status
-                .success()
-        );
-        let config = f.config();
-        let path = PathBuf::from(config["config"].as_str().unwrap());
-        let before = fs::read(&path).unwrap();
-        for args in [
-            vec!["list", "-a"],
-            vec!["config"],
-            vec!["config", "--path"],
-            vec!["plan"],
-            vec!["versions"],
-            vec![
-                "config",
-                "--edit",
-                "--yes",
-                "--image",
-                "ghcr.io/example/agent:1",
-            ],
-            vec!["machine", "--schema", "1", "resolve"],
-        ] {
-            let (writer, reader) = UnixStream::pair().unwrap();
-            drop(reader);
-            let out = f
-                .command()
-                .args(&args)
-                .stdout(Stdio::from(OwnedFd::from(writer)))
-                .stderr(Stdio::piped())
-                .output()
-                .unwrap();
-            assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
-            assert!(
-                !String::from_utf8_lossy(&out.stderr).contains("panicked"),
-                "{out:?}"
-            );
-        }
-        assert_eq!(fs::read(&path).unwrap(), before);
-        assert!(!path.with_file_name("runtime.json").exists());
-        let directory = f.home.join("unpublished");
-        let (writer, reader) = UnixStream::pair().unwrap();
-        drop(reader);
-        let out = f
-            .command()
-            .args([
-                "init",
-                "--yes",
-                "--agent",
-                "opencode",
-                "--runtime",
-                runtime,
-                "--directory",
-                directory.to_str().unwrap(),
-            ])
-            .stdout(Stdio::from(OwnedFd::from(writer)))
-            .stderr(Stdio::piped())
+            .env("FAKE", &self.fake)
+            .env("DOCKER_HOST", "tcp://remote.invalid:2375")
+            .env("CONTAINER_HOST", "ssh://remote.invalid")
+            .env("PATH", &self.tools)
+            .current_dir(self.root.join("work/app"))
+            .stdin(std::process::Stdio::null())
             .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(1), "{out:?}");
-        assert!(!String::from_utf8_lossy(&out.stderr).contains("panicked"));
+            .unwrap()
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let out = self.run(args);
         assert!(
-            !directory.exists(),
-            "failed review output must not publish configuration"
+            out.status.success(),
+            "{args:?}: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    }
+
+    fn err(&self, args: &[&str]) -> String {
+        let out = self.run(args);
+        assert!(!out.status.success(), "{args:?} unexpectedly succeeded");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.fake.join(name)).unwrap_or_default()
+    }
+
+    fn env_dir(&self) -> PathBuf {
+        self.home.join(".config/dungeon/envs/default")
+    }
+
+    fn work(&self, name: &str) -> String {
+        self.root.join("work").join(name).display().to_string()
+    }
+
+    fn init(&self) {
+        self.ok(&[
+            "init",
+            "--project",
+            &self.work("app"),
+            "--ssh-port",
+            "42999",
+        ]);
+    }
+}
+
+fn config(path: &Path) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(path.join("config.json")).unwrap()).unwrap()
+}
+
+impl Fixture {
+    fn defaults(&self) -> PathBuf {
+        self.home.join(".config/dungeon/defaults.json")
+    }
+
+    /// Engine calls since the last `take_calls`.
+    fn take_calls(&self) -> String {
+        let calls = self.read("calls");
+        let _ = fs::remove_file(self.fake.join("calls"));
+        calls
+    }
+}
+
+fn opened(calls: &str, workdir: &str, container: &str, harness: &str) -> bool {
+    let line = format!("--workdir {workdir} {container} {harness}");
+    calls
+        .lines()
+        .any(|l| l.starts_with("exec ") && l.ends_with(&line))
+}
+
+#[test]
+fn bare_dungeon_creates_starts_and_opens_the_remembered_harness_without_sharing_cwd() {
+    let f = Fixture::new();
+    assert!(f.err(&[]).contains("--harness"));
+    assert!(!f.env_dir().exists() && !f.defaults().exists());
+
+    f.ok(&["--harness", "claude"]);
+    let defaults: serde_json::Value =
+        serde_json::from_slice(&fs::read(f.defaults()).unwrap()).unwrap();
+    assert_eq!(defaults, serde_json::json!({"harness": "claude"}));
+    let cfg = config(&f.env_dir());
+    assert_eq!(cfg["harnesses"], serde_json::json!(["claude"]));
+    assert_eq!(cfg["opencode_config"], "follow");
+    let args = f.read("create-args");
+    assert_eq!(args.lines().filter(|l| l.starts_with("type=")).count(), 1);
+    assert!(!args.contains(&f.work("app")), "cwd was shared: {args}");
+    let calls = f.take_calls();
+    assert!(
+        calls
+            .contains("npm install --global --no-fund --no-audit @anthropic-ai/claude-code@latest")
+    );
+    assert!(
+        opened(&calls, "/home/dungeon", "dungeon-default", "claude"),
+        "{calls}"
+    );
+
+    f.ok(&[]);
+    let calls = f.take_calls();
+    assert!(
+        opened(&calls, "/home/dungeon", "dungeon-default", "claude"),
+        "{calls}"
+    );
+    assert!(!calls.contains("npm install"));
+    assert!(
+        !calls
+            .lines()
+            .any(|l| l.starts_with("create") || l.starts_with("rm "))
+    );
+
+    f.ok(&["shell"]);
+    f.ok(&["exec", "ls", "-d", "x"]);
+    let calls = f.take_calls();
+    assert!(calls.contains("sh -c shell=$(getent passwd"), "{calls}");
+    assert!(calls.contains("dungeon-default ls -d x"), "{calls}");
+    assert!(
+        f.err(&["--harness", "codex", "status"])
+            .contains("cannot be combined")
+    );
+}
+
+#[test]
+fn direct_login_installs_only_the_missing_harness_before_authentication() {
+    let f = Fixture::new();
+    f.init();
+    for (name, package, login) in [
+        ("claude", "@anthropic-ai/claude-code", "claude auth login"),
+        ("codex", "@openai/codex", "codex login"),
+        ("opencode", "@opencode/cli", "opencode auth login"),
+    ] {
+        f.ok(&["login", name, "--browser"]);
+        let calls = f.take_calls();
+        let install = format!("npm install --global --no-fund --no-audit {package}@latest\n");
+        assert!(
+            calls
+                .find(&install)
+                .is_some_and(|i| i < calls.find(login).unwrap()),
+            "{calls}"
         );
     }
-}
-
-#[test]
-fn machine_init_selects_plain_containers_without_contact_or_host_imports() {
-    #[cfg(target_os = "linux")]
-    let cases = [
-        ("podman", "podman", json!("disabled")),
-        ("docker", "docker", Value::Null),
-        ("auto", "podman", json!("disabled")),
-    ];
-    #[cfg(not(target_os = "linux"))]
-    let cases = [
-        ("podman", "podman", Value::Null),
-        ("docker", "docker", Value::Null),
-        ("auto", "auto", Value::Null),
-    ];
-    for (engine, saved_engine, selinux) in cases {
-        let f = Fixture::new();
-        let directory = f.home.join("machine-private");
-        let mut args = vec![
-            "machine",
-            "--schema",
-            "1",
-            "init",
-            "--yes",
-            "--runtime",
-            "container",
-            "--engine",
-            engine,
-            "--directory",
-            directory.to_str().unwrap(),
-            "--project",
-            f.project.to_str().unwrap(),
-            "--name",
-            "machine-test",
-            "--image",
-            "ghcr.io/example/agent:1",
-            "--agent",
-            "claude",
-        ];
-        if engine != "auto" {
-            args.extend(["--endpoint", "unix:///synthetic/unavailable.sock"]);
-        }
-        let out = f.run(&args);
-        assert!(out.status.success(), "{out:?}");
-        assert!(out.stderr.is_empty());
-        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(result["result"]["environment"]["runtime"], "container");
-        assert_eq!(result["result"]["policy"], "unenforced");
-        assert_eq!(result["result"]["phase"], "uncreated");
-        let values: Value =
-            serde_json::from_slice(&fs::read(directory.join("dungeon.json")).unwrap()).unwrap();
-        assert_eq!(values["container"]["engine"], saved_engine);
-        assert_eq!(values["selinux_isolation"], selinux);
-        assert_eq!(values["project_transfer"], "live");
-        assert_eq!(values["agent"], "claude");
-        assert!(values["harness"].is_null());
-        assert!(!directory.join("runtime.json").exists());
-        assert!(!directory.join("harness").exists());
-    }
-}
-
-#[test]
-fn machine_init_keeps_legacy_defaults_and_refuses_conflicts_before_writes() {
-    for extra in [
-        vec![],
-        vec!["--runtime", "openshell"],
-        vec!["--runtime", "container", "--project-transfer", "copy"],
-        vec!["--runtime", "container", "--gateway", "local"],
-        vec!["--runtime", "openshell", "--engine", "docker"],
-        vec![
-            "--runtime",
-            "container",
-            "--endpoint",
-            "unix:///synthetic.sock",
-        ],
-        vec!["--runtime", "auto"],
-    ] {
-        let f = Fixture::new();
-        let directory = f.home.join("machine-private");
-        let mut args = vec![
-            "machine",
-            "--schema",
-            "1",
-            "init",
-            "--yes",
-            "--directory",
-            directory.to_str().unwrap(),
-            "--project",
-            f.project.to_str().unwrap(),
-            "--name",
-            "machine-test",
-            "--image",
-            "ghcr.io/example/agent:1",
-        ];
-        args.extend_from_slice(&extra);
-        let out = f.run(&args);
-        assert!(out.stderr.is_empty());
-        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
-        if extra.is_empty() || extra == ["--runtime", "openshell"] {
-            assert!(out.status.success(), "{out:?}");
-            assert_eq!(result["result"]["environment"]["runtime"], "openshell");
-            assert_eq!(result["result"]["environment"]["project_transfer"], "copy");
-            let saved: Value =
-                serde_json::from_slice(&fs::read(directory.join("dungeon.json")).unwrap()).unwrap();
-            assert!(saved["container"].is_null());
-            assert_eq!(saved["gateway"], "dungeon-local");
-        } else {
-            assert_eq!(out.status.code(), Some(1), "{extra:?}: {out:?}");
-            assert_eq!(result["ok"], false);
-            assert!(!directory.exists());
-        }
-    }
-    let f = Fixture::new();
-    let directory = f.home.join("unapproved");
-    let out = f.run(&[
-        "machine",
-        "--schema",
-        "1",
-        "init",
-        "--runtime",
-        "container",
-        "--directory",
-        directory.to_str().unwrap(),
-        "--project",
-        f.project.to_str().unwrap(),
-        "--name",
-        "machine-test",
-        "--image",
-        "ghcr.io/example/agent:1",
-    ]);
-    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(result["error"]["code"], "approval_required");
-    assert_eq!(result["error"]["effects"], "none");
-    assert!(!directory.exists());
-}
-
-#[test]
-fn configuration_mutation_options_require_explicit_edit_and_conflict_with_path() {
-    let f = Fixture::new();
-    for args in [
-        vec!["config", "--yes"],
-        vec!["config", "--image", "ghcr.io/example/agent:1"],
-        vec!["config", "--path", "--edit"],
-        vec!["config", "--edit", "--harness-config", "automatic"],
-    ] {
-        assert!(!f.run(&args).status.success(), "{args:?}");
-        assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
-    }
-}
-
-#[test]
-fn default_init_binds_current_project_and_offline_commands_do_not_need_openshell() {
-    let f = Fixture::new();
-    // Repository content cannot change the selected transfer, image or provider.
-    fs::write(f.project.join("dungeon.json"), json!({"project_transfer":"copy","image":"localhost/untrusted:1","providers":["untrusted"]}).to_string()).unwrap();
-    let out = f.run(&["init", "--yes", "--agent", "opencode"]);
-    assert!(out.status.success(), "{:?}", out);
-    let config = f.config();
-    let values = &config["values"];
-    assert_eq!(
-        values["project"],
-        f.project.canonicalize().unwrap().to_str().unwrap()
-    );
-    assert_eq!(values["gateway"], "dungeon-local");
-    assert_eq!(values["workspace"], "default");
-    assert_eq!(values["agent"], "opencode");
-    assert!(values["harness"].is_null());
-    assert_eq!(values["providers"], json!([]));
-    assert_eq!(
-        values["image"],
-        "ghcr.io/nvidia/openshell-community/sandboxes/base:latest"
-    );
-    assert_eq!(config["project_transfer"], "live");
-    assert_eq!(values["project_transfer"], "live");
-    assert!(values["name"].as_str().unwrap().len() <= 19);
-    let path = PathBuf::from(config["config"].as_str().unwrap());
+    f.ok(&["login", "codex"]);
+    assert!(!f.take_calls().contains("npm install"));
+    f.ok(&["-d", "default", "update"]);
+    let calls = f.take_calls();
     assert!(
-        path.starts_with(
-            f.home
-                .canonicalize()
-                .unwrap()
-                .join("config/dungeon/projects")
-        )
+        calls.contains("@openai/codex@latest")
+            && calls.contains("@anthropic-ai/claude-code@latest")
     );
-    let out = f.run(&["config", "--path"]);
-    assert!(out.status.success());
+}
+
+#[test]
+fn auth_setup_is_per_harness_and_a_failed_login_does_not_launch_or_mark_setup() {
+    let f = Fixture::new();
+    f.ok(&["--harness", "claude", "--auth", "skip"]);
+    assert!(!f.take_calls().contains("claude auth login"));
+    fs::write(f.fake.join("login-failed"), "").unwrap();
+    let failed = f.run(&["--harness", "codex", "--auth", "login"]);
+    assert_eq!(failed.status.code(), Some(17));
+    let calls = f.take_calls();
+    assert!(calls.contains("codex login --device-auth"));
+    assert!(!opened(&calls, "/home/dungeon", "dungeon-default", "codex"));
     assert_eq!(
-        String::from_utf8(out.stdout).unwrap().trim_end(),
-        path.to_str().unwrap()
+        config(&f.env_dir())["auth_setup"],
+        serde_json::json!(["claude"])
     );
-    let before = fs::read(&path).unwrap();
-    let policy = fs::read(path.parent().unwrap().join("policy.json")).unwrap();
-    let out = f.run(&["plan"]);
-    assert!(out.status.success(), "{:?}", out);
-    let plan: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(plan["environment"]["config"], config["config"]);
-    assert!(!path.parent().unwrap().join("runtime.json").exists());
+    fs::remove_file(f.fake.join("login-failed")).unwrap();
+    f.ok(&["login", "codex"]);
+    assert_eq!(
+        config(&f.env_dir())["auth_setup"],
+        serde_json::json!(["claude", "codex"])
+    );
+}
+
+#[test]
+fn dungeon_path_mounts_only_after_approval_and_reuses_matching_projects() {
+    let f = Fixture::new();
     assert!(
-        !f.run(&["init", "--yes", "--agent", "codex"])
+        f.err(&["--harness", "claude", &f.work("lib")])
+            .contains("--yes")
+    );
+    assert!(!f.defaults().exists() && !f.env_dir().exists());
+    f.ok(&["--harness", "codex"]);
+    let lib = f.work("lib");
+    let refused = f.err(&[&lib]);
+    assert!(refused.contains("--yes"), "{refused}");
+    assert!(
+        refused.contains("recreates container dungeon-default, stopping its shells"),
+        "{refused}"
+    );
+    assert_eq!(config(&f.env_dir())["projects"], serde_json::json!([]));
+    f.take_calls();
+
+    f.ok(&[&lib, "--yes"]);
+    let calls = f.take_calls();
+    assert_eq!(
+        calls.lines().filter(|l| *l == "rm dungeon-default").count(),
+        1
+    );
+    assert!(f.read("create-args").contains("dst=/workspace/lib"));
+    assert!(
+        opened(&calls, "/workspace/lib", "dungeon-default", "codex"),
+        "{calls}"
+    );
+
+    fs::create_dir(f.root.join("work/lib/sub")).unwrap();
+    f.ok(&[&format!("{lib}/sub/../sub")]);
+    let calls = f.take_calls();
+    assert!(!calls.lines().any(|l| l.starts_with("rm ")));
+    assert!(
+        opened(&calls, "/workspace/lib/sub", "dungeon-default", "codex"),
+        "{calls}"
+    );
+
+    // The synthetic engine models one container, so the named dungeon gets its own fixture.
+    // A read-only project is reused; -e and -d select the same dungeon; --harness overrides once.
+    let g = Fixture::new();
+    g.ok(&["--harness", "codex"]);
+    g.ok(&["destroy", "--yes"]);
+    g.ok(&["-e", "work", "init", "--ssh-port", "42996"]);
+    g.ok(&["-e", "work", "project", "add", &g.work("app"), "--readonly"]);
+    g.take_calls();
+    g.ok(&["-d", "work", &g.work("app"), "--harness", "claude"]);
+    let calls = g.take_calls();
+    assert!(
+        opened(&calls, "/workspace/app", "dungeon-work", "claude"),
+        "{calls}"
+    );
+    let defaults = fs::read_to_string(g.defaults()).unwrap();
+    assert!(defaults.contains("codex") && !defaults.contains("claude"));
+}
+
+#[test]
+fn defaults_pick_image_and_harnesses_and_named_update_refreshes_them() {
+    let f = Fixture::new();
+    let lib = f.work("lib");
+    let write = |image: &str| {
+        let text = serde_json::json!({
+            "image": image,
+            "harnesses": ["codex"],
+            "projects": { lib.clone(): { "harness": "claude" } }
+        });
+        fs::create_dir_all(f.defaults().parent().unwrap()).unwrap();
+        fs::write(f.defaults(), text.to_string()).unwrap();
+    };
+    write("localhost/custom:1");
+    f.ok(&["-d", "work", &lib, "--yes"]);
+    let work = f.home.join(".config/dungeon/envs/work");
+    assert_eq!(config(&work)["image"], "localhost/custom:1");
+    let calls = f.take_calls();
+    assert!(calls.contains("pull localhost/custom:1"));
+    assert!(calls.contains("@anthropic-ai/claude-code@latest @openai/codex@latest"));
+    assert!(
+        opened(&calls, "/workspace/lib", "dungeon-work", "claude"),
+        "{calls}"
+    );
+
+    write("localhost/other:2");
+    assert!(
+        f.ok(&["-d", "work", &lib])
+            .contains("keeps localhost/custom:1")
+    );
+    assert_eq!(config(&work)["image"], "localhost/custom:1");
+    f.take_calls();
+
+    for flag in ["-d", "-e"] {
+        f.ok(&[flag, "work", "update"]);
+        assert!(
+            f.take_calls()
+                .contains("npm install --global --no-fund --no-audit @anthropic-ai/claude-code@latest @openai/codex@latest")
+        );
+    }
+    let status = f.ok(&["-d", "work", "status"]);
+    assert!(
+        status.contains("`dungeon -d work login claude`"),
+        "{status}"
+    );
+    assert!(
+        status.contains("`dungeon -d work update harness codex`"),
+        "{status}"
+    );
+}
+
+#[test]
+fn attach_installs_and_reuses_a_private_stable_client_over_an_old_path_binary() {
+    let f = Fixture::new();
+    f.init();
+    for (name, script) in [
+        ("opencode", "#!/bin/sh\necho v2.5.1\n"),
+        (
+            "npm",
+            r#"#!/bin/sh
+set -eu
+test "$PWD" = "$HOME/.config/dungeon/client"
+test "$4" = "$PWD"
+test "$7" = "@opencode/cli@latest"
+echo install >> "$FAKE/client-installs"
+/usr/bin/mkdir -p bin
+printf '#!/bin/sh\necho opencode v2.6.3\n' > bin/opencode
+/usr/bin/chmod +x bin/opencode
+"#,
+        ),
+    ] {
+        let path = f.tools.join(name);
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // The fake SSH process exits instead of forwarding a real server.
+    for args in [&["--harness", "opencode"][..], &["attach"]] {
+        let error = f.err(args);
+        assert!(error.contains("SSH tunnel exited"), "{error}");
+        assert!(!error.contains("differ"), "{error}");
+    }
+    assert_eq!(f.read("client-installs"), "install\n");
+    assert_eq!(
+        fs::read_to_string(f.tools.join("opencode")).unwrap(),
+        "#!/bin/sh\necho v2.5.1\n"
+    );
+}
+
+#[test]
+fn opencode_config_modes_are_persisted_and_applied_with_one_recreate() {
+    let f = Fixture::new();
+    f.init();
+    let source = f.home.join(".config/opencode");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("AGENTS.md"), "synthetic").unwrap();
+    f.ok(&["import", "opencode", "--yes"]);
+    assert_eq!(config(&f.env_dir())["opencode_config"], "copy");
+    f.ok(&["up"]);
+    f.take_calls();
+
+    // Declined (non-interactive) copy changes nothing.
+    assert!(
+        !f.run(&["--harness", "claude", "--config", "copy"])
             .status
             .success()
     );
-    assert_eq!(fs::read(&path).unwrap(), before);
-    assert_eq!(
-        fs::read(path.parent().unwrap().join("policy.json")).unwrap(),
-        policy
-    );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        assert_eq!(
-            fs::metadata(path.parent().unwrap())
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o700
-        );
-    }
-}
+    assert_eq!(config(&f.env_dir())["opencode_config"], "copy");
 
-#[test]
-fn explicit_copy_stays_available_for_new_bindings() {
-    let f = Fixture::new();
-    let out = f.run(&[
-        "init",
-        "--yes",
-        "--agent",
+    f.ok(&[
+        "--harness",
         "claude",
-        "--project-transfer",
-        "copy",
+        "--config",
+        "none",
+        &f.work("lib"),
+        "--yes",
     ]);
-    assert!(out.status.success(), "{out:?}");
-    assert_eq!(f.config()["project_transfer"], "copy");
-    assert!(f.config()["values"]["project_transfer"].is_null());
-}
-
-#[test]
-fn every_runtime_and_harness_uses_the_same_image_default_and_accepts_pins() {
-    for runtime in ["container", "openshell"] {
-        for agent in ["opencode", "claude", "codex"] {
-            for image in [
-                None,
-                Some("ghcr.io/example/agent:Release-X"),
-                Some(
-                    "ghcr.io/example/agent@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                ),
-            ] {
-                let f = Fixture::new();
-                let mut args = vec!["init", "--yes", "--runtime", runtime, "--agent", agent];
-                if let Some(image) = image {
-                    args.extend(["--image", image]);
-                }
-                let out = f.run(&args);
-                assert!(out.status.success(), "{out:?}");
-                assert_eq!(
-                    f.config()["values"]["image"],
-                    image.unwrap_or("ghcr.io/nvidia/openshell-community/sandboxes/base:latest")
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn installed_openshell_does_not_override_plain_new_project_defaults() {
-    let f = Fixture::new();
-    let tools = f.root.path().join("tools");
-    fs::create_dir(&tools).unwrap();
-    fs::write(
-        tools.join("openshell"),
-        "synthetic executable is not configuration authority",
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(tools.join("openshell"), fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    let out = f
-        .command()
-        .env("PATH", &tools)
-        .args(["init", "--yes", "--agent", "opencode"])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    assert!(f.config()["values"]["container"].is_object());
-}
-
-#[test]
-fn saved_openshell_defaults_are_authoritative_without_an_installed_cli() {
-    let f = Fixture::new();
-    let directory = f.home.join("config/dungeon");
-    fs::create_dir_all(&directory).unwrap();
-    let path = directory.join("container-defaults.json");
-    fs::write(
-        &path,
-        json!({"runtime":"openshell","container":null,"image":"ghcr.io/example/agent:1"})
-            .to_string(),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    }
-    assert!(
-        f.run(&["init", "--yes", "--agent", "codex"])
-            .status
-            .success()
-    );
-    let values = &f.config()["values"];
-    assert!(values["container"].is_null());
-    assert_eq!(values["image"], "ghcr.io/example/agent:1");
-    #[cfg(target_os = "linux")]
-    {
-        let report: Value = serde_json::from_slice(&f.run(&["doctor", "--json"]).stdout).unwrap();
-        assert!(report.get("supported_openshell").is_some());
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn setup_defaults_cannot_be_loaded_from_the_selected_project_or_an_alias() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
-    for alias in [false, true] {
-        let f = Fixture::new();
-        let source = f.project.join("config");
-        fs::create_dir_all(source.join("dungeon")).unwrap();
-        let prefs = source.join("dungeon/container-defaults.json");
-        fs::write(&prefs, json!({"runtime":"openshell","container":null,"image":"ghcr.io/untrusted/agent:latest"}).to_string()).unwrap();
-        fs::set_permissions(&prefs, fs::Permissions::from_mode(0o600)).unwrap();
-        let config_root = if alias {
-            let config = f.home.join("alias");
-            fs::create_dir(&config).unwrap();
-            symlink(source.join("dungeon"), config.join("dungeon")).unwrap();
-            config
-        } else {
-            source
-        };
-        let out = f
-            .command()
-            .current_dir(&f.home)
-            .env("XDG_CONFIG_HOME", &config_root)
-            .args([
-                "init",
-                "--yes",
-                "--agent",
-                "codex",
-                "--project",
-                f.project.to_str().unwrap(),
-                "--directory",
-                f.home.join("private").to_str().unwrap(),
-            ])
-            .output()
-            .unwrap();
-        assert!(!out.status.success(), "{out:?}");
-        assert!(
-            String::from_utf8_lossy(&out.stderr).contains("defaults must be outside the project"),
-            "{out:?}"
-        );
-        assert!(!config_root.join("dungeon/projects").exists());
-    }
-}
-
-#[test]
-fn versions_is_read_only_and_uses_the_reviewed_image_pin() {
-    let f = Fixture::new();
-    let out = f.run(&["versions"]);
-    assert!(out.status.success(), "{out:?}");
-    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(report["reviewed_guest_opencode"], "2.2.7");
+    let calls = f.take_calls();
     assert_eq!(
-        report["reviewed_local_image"],
-        "localhost/dungeon-agent:0.0.3-opencode-2.2.7"
+        calls.lines().filter(|l| l.starts_with("rm ")).count(),
+        1,
+        "{calls}"
     );
-    assert!(report["registry_stable"].is_null());
-    assert_eq!(report["reviewed_update_available"], false);
-    assert!(report["selected_project_image"].is_null());
-    assert_eq!(report["selected_image_agent_version"], "unverified");
-    assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
+    assert!(!f.env_dir().join("import/opencode").exists());
+    let cfg = config(&f.env_dir());
+    assert_eq!(cfg["opencode_config"], "none");
+    assert_eq!(cfg["opencode_import"], serde_json::json!([]));
+    assert!(!f.read("create-args").contains(".config/opencode"));
+
+    // Follow is non-interactive here, so it never prompts or changes the snapshot.
+    f.ok(&["--harness", "opencode", "--config", "follow"]);
+    assert_eq!(config(&f.env_dir())["opencode_config"], "follow");
+    assert!(!f.take_calls().lines().any(|l| l.starts_with("rm ")));
+    f.ok(&["import", "opencode", "--remove"]);
+    assert_eq!(config(&f.env_dir())["opencode_config"], "none");
+}
+
+#[test]
+fn engine_auto_prefers_podman_then_docker_and_override_is_explicit() {
+    let f = Fixture::new();
+    f.init();
+    assert_eq!(config(&f.env_dir())["engine"], "podman");
+
+    fs::write(f.fake.join("podman-broken"), "").unwrap();
+    f.ok(&["-e", "second", "init", "--ssh-port", "42998"]);
+    let second = f.home.join(".config/dungeon/envs/second");
+    assert_eq!(config(&second)["engine"], "docker");
     assert!(
-        f.run(&["init", "--yes", "--agent", "codex"])
-            .status
-            .success()
+        f.err(&["-e", "third", "init", "--engine", "podman"])
+            .contains("podman is not usable")
     );
-    let bound: serde_json::Value = serde_json::from_slice(&f.run(&["versions"]).stdout).unwrap();
-    assert_eq!(
-        bound["selected_project_image"],
-        report["default_container_image"]
+    assert!(
+        f.read("calls")
+            .lines()
+            .any(|l| l.starts_with("--context default version"))
     );
 }
 
 #[test]
-fn attach_requires_terminal_before_starting_a_sandbox() {
+fn up_creates_a_loopback_guest_with_persistent_home_and_pinned_host_key() {
     let f = Fixture::new();
-    assert!(
-        f.run(&["init", "--yes", "--agent", "opencode"])
-            .status
-            .success()
-    );
-    let result = f.run(&["attach"]);
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("requires a terminal"));
-    let selected = f.config()["config"].as_str().unwrap().to_owned();
-    assert!(
-        !PathBuf::from(selected)
-            .with_file_name("runtime.json")
-            .exists()
-    );
-}
-
-#[test]
-fn missing_binding_and_unapproved_init_leave_private_storage_empty() {
-    let f = Fixture::new();
-    for args in [
-        vec!["plan"],
-        vec!["config"],
-        vec!["config", "--path"],
-        vec!["init"],
-        vec!["init", "--yes"],
-        vec!["init", "--agent", "codex"],
-        vec![],
-        vec!["run", "claude"],
-        vec!["run"],
-        vec!["up"],
-        vec!["create"],
-        vec!["attach"],
+    f.init();
+    f.ok(&["up"]);
+    let args = f.read("create-args");
+    let lines: Vec<&str> = args.lines().collect();
+    for expected in [
+        "127.0.0.1:42999:2222",
+        "type=volume,src=dungeon-default-home,dst=/home/dungeon",
+        "--userns=keep-id",
+        "--cap-drop=ALL",
+        "label=disable",
+        "dev.dungeon.env=default",
     ] {
-        let out = f.run(&args);
-        assert!(!out.status.success(), "{args:?}");
-        assert!(
-            String::from_utf8_lossy(&out.stderr).contains("dungeon init"),
-            "{:?}",
-            out
-        );
-        assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
+        assert!(lines.contains(&expected), "missing {expected}: {args}");
     }
+    assert!(
+        lines.contains(&format!("type=bind,src={},dst=/workspace/app", f.work("app")).as_str())
+    );
+    assert_eq!(lines.iter().filter(|l| l.starts_with("type=")).count(), 2);
+    assert!(!args.contains(".sock") && !args.contains(&f.home.display().to_string()));
+    assert!(f.read("calls").contains("--build-arg DUNGEON_UID="));
+    assert_eq!(f.read("stdin"), "ssh-ed25519 AAAAsynthetic dungeon\n");
+    let known = fs::read_to_string(f.env_dir().join("known_hosts")).unwrap();
+    assert!(known.starts_with("[127.0.0.1]:42999 ssh-ed25519 AAAAC3"));
+    let ssh_config = fs::read_to_string(f.env_dir().join("ssh_config")).unwrap();
+    assert!(
+        ssh_config.contains("HostName 127.0.0.1")
+            && ssh_config.contains("StrictHostKeyChecking yes")
+    );
+    assert!(
+        f.read("leaked").is_empty(),
+        "engine overrides leaked to the engine client"
+    );
+    let mode = fs::metadata(f.env_dir()).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
 }
 
 #[test]
-fn init_overrides_are_explicit_and_custom_directories_are_not_adopted() {
+fn added_projects_need_recreate_which_keeps_the_home_volume() {
     let f = Fixture::new();
-    let private = f.root.path().join("private");
-    let selected_project = f.root.path().join("other-project");
-    fs::create_dir(&selected_project).unwrap();
-    let out = f.run(&[
+    f.init();
+    f.ok(&["up"]);
+    f.ok(&["project", "add", &f.work("lib")]);
+    assert!(f.err(&["up"]).contains("dungeon recreate"));
+    f.ok(&["recreate"]);
+    let calls = f.read("calls");
+    assert!(calls.lines().any(|l| l == "rm dungeon-default"));
+    assert!(!calls.contains("volume rm"));
+    assert!(f.read("create-args").contains("dst=/workspace/lib"));
+    f.ok(&["project", "remove", "lib"]);
+    assert!(f.ok(&["status"]).contains("configuration changed"));
+}
+
+#[test]
+fn named_env_copy_is_isolated_persistent_and_removed_only_explicitly() {
+    let f = Fixture::new();
+    let lib = f.root.join("work/lib");
+    fs::write(lib.join("main.rs"), "original").unwrap();
+    fs::write(lib.join(".env.local"), "synthetic").unwrap();
+    fs::write(f.root.join("outside"), "synthetic").unwrap();
+    std::os::unix::fs::symlink(f.root.join("outside"), lib.join("link")).unwrap();
+    f.ok(&[
+        "-e",
+        "work",
         "init",
-        "--non-interactive",
-        "--directory",
-        private.to_str().unwrap(),
         "--project",
-        selected_project.to_str().unwrap(),
-        "--name",
-        "custom",
-        "--agent",
-        "codex",
-        "--gateway",
-        "reviewed",
-        "--workspace",
-        "team",
-        "--image",
-        "localhost/reviewed:1",
-        "--provider",
-        "first",
-        "--provider",
-        "second",
-        "--project-transfer",
-        "live",
+        &f.work("app"),
+        "--ssh-port",
+        "42997",
     ]);
-    assert!(out.status.success(), "{:?}", out);
-    assert!(String::from_utf8_lossy(&out.stdout).contains("WRITE the selected host project"));
-    assert!(!f.run(&["config"]).status.success());
-    let path = private.join("dungeon.json");
-    let out = f.run(&["--config", path.to_str().unwrap(), "config"]);
-    assert!(out.status.success(), "{:?}", out);
-    let config: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let values = &config["values"];
-    assert_eq!(values["name"], "custom");
-    assert_eq!(
-        values["project"],
-        selected_project.canonicalize().unwrap().to_str().unwrap()
+    assert!(
+        f.err(&[
+            "-e",
+            "work",
+            "project",
+            "add",
+            &f.work("lib"),
+            "--copy",
+            "--readonly"
+        ])
+        .contains("cannot be used with")
     );
-    assert_eq!(values["agent"], "codex");
-    assert_eq!(values["gateway"], "reviewed");
-    assert_eq!(values["workspace"], "team");
-    assert_eq!(values["image"], "localhost/reviewed:1");
-    assert_eq!(values["providers"], json!(["first", "second"]));
-    assert_eq!(values["project_transfer"], "live");
-    assert!(!private.join("runtime.json").exists());
-}
-
-#[test]
-fn invalid_initial_configuration_is_rejected_before_writing_files() {
-    let f = Fixture::new();
-    for args in [
-        vec![
-            "init",
-            "--yes",
-            "--agent",
-            "codex",
-            "--image",
-            "unqualified",
-        ],
-        vec!["init", "--yes", "--agent", "codex", "--name", "UPPER"],
-        vec![
-            "init",
-            "--yes",
-            "--agent",
-            "codex",
-            "--provider",
-            "repeat",
-            "--provider",
-            "repeat",
-        ],
-        vec!["--config", "ignored.json", "init", "--yes"],
-    ] {
-        let out = f.run(&args);
-        assert!(!out.status.success(), "{args:?}");
-        assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
-    }
-    let directory = f.project.join("private");
-    let out = f.run(&[
-        "init",
-        "--yes",
-        "--agent",
-        "codex",
-        "--directory",
-        directory.to_str().unwrap(),
+    let added = f.ok(&[
+        "-e",
+        "work",
+        "project",
+        "add",
+        &f.work("lib"),
+        "--copy",
+        "--name",
+        "scratch",
     ]);
-    assert!(!out.status.success());
-    assert!(!directory.exists());
-    let directory = f.root.path().join("absent/../Example project/private");
-    let out = f.run(&[
-        "init",
-        "--yes",
-        "--agent",
-        "codex",
-        "--directory",
-        directory.to_str().unwrap(),
+    assert!(added.contains("skipped .env.local") && added.contains("skipped link (symlink)"));
+    f.ok(&["-e", "work", "project", "add", &f.work("lib"), "--readonly"]);
+    let env_dir = f.home.join(".config/dungeon/envs/work");
+    let copy = env_dir.join("copies/scratch");
+    assert_eq!(
+        fs::read_to_string(copy.join("main.rs")).unwrap(),
+        "original"
+    );
+    assert!(!copy.join(".env.local").exists() && fs::symlink_metadata(copy.join("link")).is_err());
+
+    f.ok(&["-e", "work", "up"]);
+    let args = f.read("create-args");
+    let lines: Vec<&str> = args.lines().collect();
+    let copy_mount = format!("type=bind,src={},dst=/workspace/scratch", copy.display());
+    let ro_mount = format!(
+        "type=bind,src={},dst=/workspace/lib,readonly",
+        f.work("lib")
+    );
+    assert!(lines.contains(&copy_mount.as_str()), "{args}");
+    assert!(lines.contains(&ro_mount.as_str()), "{args}");
+    assert!(!args.contains("dst=/workspace/scratch,readonly"));
+
+    let listed = f.ok(&["-e", "work", "project", "list"]);
+    assert!(listed.contains(&format!("/workspace/scratch\tcopy\t{}", f.work("lib"))));
+    assert!(listed.contains(&format!("/workspace/lib\treadonly\t{}", f.work("lib"))));
+    assert!(
+        f.ok(&["list"])
+            .contains("work\tpodman\t127.0.0.1:42997\tapp(live) scratch(copy) lib(readonly)")
+    );
+    let status = f.ok(&["-e", "work", "status"]);
+    assert!(
+        status.contains("-> /workspace/scratch (isolated copy, read/write)"),
+        "{status}"
+    );
+    assert!(
+        status.contains("-> /workspace/lib (live, read-only)"),
+        "{status}"
+    );
+
+    // Guest writes land in the copy only; the copy survives losing its source.
+    fs::write(copy.join("main.rs"), "guest edit").unwrap();
+    assert_eq!(fs::read_to_string(lib.join("main.rs")).unwrap(), "original");
+    f.ok(&["-e", "work", "project", "remove", "lib"]);
+    fs::remove_dir_all(&lib).unwrap();
+    f.ok(&["-e", "work", "recreate"]);
+    assert!(f.read("create-args").lines().any(|l| l == copy_mount));
+    assert_eq!(
+        fs::read_to_string(copy.join("main.rs")).unwrap(),
+        "guest edit"
+    );
+
+    let refused = f.err(&["-e", "work", "project", "remove", "scratch"]);
+    assert!(refused.contains("--delete-copy"), "{refused}");
+    assert!(copy.join("main.rs").is_file());
+    assert!(
+        f.err(&["-e", "work", "project", "remove", "app", "--delete-copy"])
+            .contains("only to copied")
+    );
+    f.ok(&[
+        "-e",
+        "work",
+        "project",
+        "remove",
+        "scratch",
+        "--delete-copy",
     ]);
-    assert!(!out.status.success());
-    assert!(!f.root.path().join("absent").exists());
-    assert_eq!(fs::read_dir(&f.project).unwrap().count(), 0);
-    #[cfg(unix)]
-    {
-        let alias = f.root.path().join("alias");
-        std::os::unix::fs::symlink(&f.project, &alias).unwrap();
-        let directory = alias.join("private");
-        let out = f.run(&[
-            "init",
-            "--yes",
-            "--agent",
-            "codex",
-            "--directory",
-            directory.to_str().unwrap(),
-        ]);
-        assert!(!out.status.success());
-        assert!(!directory.exists());
-    }
+    assert!(!copy.exists());
+    assert!(
+        f.ok(&["-e", "work", "status"])
+            .contains("configuration changed")
+    );
+    assert!(
+        !f.env_dir().exists(),
+        "the default environment was never touched"
+    );
 }
 
 #[test]
-fn help_explains_the_main_workflow_and_configuration_flags() {
+fn host_home_and_foreign_containers_are_refused() {
     let f = Fixture::new();
-    let out = f.run(&["--help"]);
-    assert!(out.status.success());
-    let text = String::from_utf8(out.stdout).unwrap();
-    for command in [
-        "dungeon init",
-        "dungeon exec",
-        "dungeon config --path",
-        "dungeon machine --help",
-    ] {
-        assert!(text.contains(command), "{command}");
+    f.init();
+    let home = f.home.display().to_string();
+    assert!(f.err(&["project", "add", &home]).contains("host home"));
+    assert!(
+        f.err(&["project", "add", &f.root.display().to_string()])
+            .contains("host home")
+    );
+    fs::create_dir_all(f.home.join(".ssh")).unwrap();
+    let ssh_dir = format!("{home}/.ssh");
+    for extra in [None, Some("--copy"), Some("--readonly")] {
+        let mut args = vec!["project", "add", ssh_dir.as_str()];
+        args.extend(extra);
+        assert!(f.err(&args).contains("credential"), "{args:?}");
     }
-    let everyday = text.split_once("Everyday commands:").unwrap().1;
-    let (everyday, rest) = everyday.split_once("Setup and configuration:").unwrap();
-    let (setup, advanced) = rest.split_once("Advanced and recovery:").unwrap();
-    assert!(everyday.contains("export"));
-    assert!(everyday.contains("run"));
-    assert!(!everyday.contains("create"));
-    assert!(setup.contains("doctor"));
-    assert!(advanced.contains("create"));
-    assert!(advanced.contains("start"));
-    assert!(advanced.contains("attach"));
-    assert_eq!(f.run(&["-h"]).stdout, text.as_bytes());
-    assert_eq!(f.run(&["help"]).stdout, text.as_bytes());
-    let out = f.run(&["create", "--help"]);
-    assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("Usage: dungeon create"));
-    let out = f.run(&["init", "--help"]);
-    assert!(out.status.success());
-    let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.contains("--yes"));
-    assert!(text.contains("--non-interactive"));
-    assert!(text.contains("--project-transfer"));
-    assert!(!text.contains("[default: opencode]"));
-    assert!(text.contains("default: disabled"));
-    let out = f.run(&["run", "--help"]);
-    assert!(out.status.success());
-    let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.contains("leading native flags"));
-    assert!(text.contains("run codex exec PROMPT"));
+    assert!(
+        f.err(&["project", "add", &home, "--copy"])
+            .contains("host home")
+    );
+    assert!(!f.env_dir().join("copies").exists());
+    fs::write(f.fake.join("container"), "running|someone-else|x\n").unwrap();
+    assert!(f.err(&["down"]).contains("not owned"));
+    assert!(f.err(&["recreate"]).contains("not owned"));
+    let calls = f.read("calls");
+    assert!(
+        !calls
+            .lines()
+            .any(|l| l.starts_with("stop") || l.starts_with("rm "))
+    );
 }
 
 #[test]
-fn bare_launch_requires_a_terminal_for_every_configured_harness_without_runtime_work() {
-    for agent in ["opencode", "claude", "codex"] {
-        let f = Fixture::new();
-        assert!(f.run(&["init", "--yes", "--agent", agent]).status.success());
-        let config = f.config();
-        let path = PathBuf::from(config["config"].as_str().unwrap());
-        let before = fs::read(&path).unwrap();
-        for args in [vec![], vec!["--config", path.to_str().unwrap()]] {
-            let out = f.run(&args);
-            assert!(!out.status.success());
-            let error = String::from_utf8_lossy(&out.stderr);
-            assert!(
-                error.contains("interactive launch requires a terminal"),
-                "{error}"
-            );
-            assert!(error.contains("dungeon run"));
-            assert_eq!(fs::read(&path).unwrap(), before);
-            assert!(!path.with_file_name("runtime.json").exists());
-        }
+fn host_extensions_are_skipped_with_guidance_unless_explicitly_named() {
+    let f = Fixture::new();
+    f.init();
+    let source = f.home.join(".config/opencode");
+    for dir in ["plugin", "plugins", "tool", "tools"] {
+        fs::create_dir_all(source.join(dir)).unwrap();
+        fs::write(source.join(dir).join("host.js"), "synthetic").unwrap();
     }
+    let empty = f.err(&["import", "opencode", "--yes"]);
+    assert!(
+        empty.contains("Skipped") && empty.contains("plugins") && empty.contains("tools"),
+        "{empty}"
+    );
+    fs::write(source.join("AGENTS.md"), "instructions").unwrap();
+    let out = f.run(&["import", "opencode", "--yes"]);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Skipped"));
+    let snapshot = f.env_dir().join("import/opencode");
+    assert_eq!(fs::read_dir(&snapshot).unwrap().count(), 1);
+    assert!(snapshot.join("AGENTS.md").exists());
+    f.ok(&["import", "opencode", "AGENTS.md", "plugins", "--yes"]);
+    assert!(snapshot.join("plugins/host.js").exists());
+    assert!(!snapshot.join("tools").exists());
 }
 
-#[cfg(unix)]
-mod terminal {
-    use super::*;
-    use std::fs::File;
-    use std::io::{Read, Write};
-    use std::os::fd::{AsRawFd, FromRawFd};
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::process::CommandExt;
-    use std::process::Child;
-    use std::time::{Duration, Instant};
+#[test]
+fn opencode_import_is_a_reviewed_read_only_snapshot_without_credentials() {
+    let f = Fixture::new();
+    f.init();
+    let source = f.home.join(".config/opencode");
+    fs::create_dir_all(source.join("agents")).unwrap();
+    fs::write(source.join("AGENTS.md"), "synthetic").unwrap();
+    fs::write(source.join("agents/a.md"), "synthetic").unwrap();
+    fs::write(source.join("auth.json"), "synthetic").unwrap();
+    fs::write(source.join("opencode.json"), "{}").unwrap();
+    assert!(f.err(&["import", "opencode"]).contains("--yes"));
+    f.ok(&["import", "opencode", "--yes"]);
+    let snapshot = f.env_dir().join("import/opencode");
+    assert!(snapshot.join("agents/a.md").is_file());
+    assert!(!snapshot.join("auth.json").exists() && !snapshot.join("opencode.json").exists());
+    assert_eq!(
+        config(&f.env_dir())["opencode_import"],
+        serde_json::json!(["AGENTS.md", "agents"])
+    );
+    f.ok(&["up"]);
+    let args = f.read("create-args");
+    assert!(args.contains(&format!(
+        "type=bind,src={}/agents,dst=/home/dungeon/.config/opencode/agents,readonly",
+        snapshot.display()
+    )));
+    assert!(!args.contains(&source.display().to_string()));
+    f.ok(&["import", "opencode", "--remove"]);
+    assert!(!snapshot.exists());
+}
 
-    struct Terminal {
-        child: Child,
-        master: File,
-        text: String,
+#[test]
+fn lifecycle_updates_status_and_destroy() {
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["up"]);
+    f.ok(&["update", "harness", "claude"]);
+    assert!(
+        f.read("calls")
+            .contains("npm install --global --no-fund --no-audit @anthropic-ai/claude-code@latest")
+    );
+    let status = f.ok(&["status"]);
+    for text in [
+        "running",
+        "127.0.0.1:42999 key-only",
+        "claude: 2.1.0, not logged in: `dungeon login claude`",
+        "codex: not installed: `dungeon update harness codex`",
+        "reachable",
+    ] {
+        assert!(status.contains(text), "missing {text}: {status}");
     }
+    f.ok(&["update", "system"]);
+    assert!(f.read("calls").contains("--pull --no-cache"));
+    f.ok(&["down"]);
+    assert!(f.read("container").starts_with("exited|"));
+    assert!(f.err(&["destroy"]).contains("--yes"));
+    f.ok(&["destroy", "--yes"]);
+    assert!(f.read("container").is_empty() && f.read("volume").is_empty());
+    assert!(!f.env_dir().exists());
+}
 
-    impl Terminal {
-        fn spawn(mut command: Command, args: &[&str]) -> Self {
-            let (mut master, mut slave) = (-1, -1);
-            assert_eq!(
-                unsafe {
-                    libc::openpty(
-                        &mut master,
-                        &mut slave,
-                        std::ptr::null_mut(),
-                        std::ptr::null(),
-                        std::ptr::null(),
-                    )
-                },
-                0
-            );
-            let master = unsafe { File::from_raw_fd(master) };
-            let slave = unsafe { File::from_raw_fd(slave) };
-            assert_ne!(
-                unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) },
-                -1
-            );
-            command
-                .args(args)
-                .stdin(slave.try_clone().unwrap())
-                .stdout(slave.try_clone().unwrap())
-                .stderr(slave);
-            unsafe {
-                command.pre_exec(|| {
-                    if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-            Self {
-                child: command.spawn().unwrap(),
-                master,
-                text: String::new(),
-            }
-        }
-
-        fn drain(&mut self) {
-            let mut bytes = [0; 4096];
-            loop {
-                match self.master.read(&mut bytes) {
-                    Ok(0) => break,
-                    Ok(n) => self.text.push_str(&String::from_utf8_lossy(&bytes[..n])),
-                    Err(e)
-                        if e.kind() == std::io::ErrorKind::WouldBlock
-                            || e.raw_os_error() == Some(libc::EIO) =>
-                    {
-                        break;
-                    }
-                    Err(e) => panic!("terminal read: {e}"),
-                }
-            }
-        }
-
-        fn until(&mut self, expected: &str) {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                self.drain();
-                if self.text.contains(expected) {
-                    return;
-                }
-                assert!(
-                    self.child.try_wait().unwrap().is_none(),
-                    "exited before {expected}: {}",
-                    self.text
-                );
-                assert!(
-                    Instant::now() < deadline,
-                    "waiting for {expected}: {}",
-                    self.text
-                );
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
-
-        fn send(&mut self, text: &str) {
-            self.master.write_all(text.as_bytes()).unwrap();
-        }
-
-        fn default_configuration(&mut self, opencode: bool) {
-            self.until("Image [");
-            self.send("\n");
-            #[cfg(target_os = "linux")]
-            {
-                self.until("SELinux separation [private/disabled; default: disabled]:");
-                self.send("\n");
-            }
-            if opencode {
-                self.until("Use a reviewed copy of your OpenCode configuration?");
-                self.send("\n");
-            }
-            self.until("Save this private configuration and continue?");
-        }
-
-        fn finish(mut self, success: bool) -> String {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                self.drain();
-                if let Some(status) = self.child.try_wait().unwrap() {
-                    self.drain();
-                    assert_eq!(status.success(), success, "{}", self.text);
-                    return self.text.clone();
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "terminal child timed out: {}",
-                    self.text
-                );
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
-    }
-
-    impl Drop for Terminal {
-        fn drop(&mut self) {
-            if self.child.try_wait().unwrap().is_none() {
-                let _ = self.child.kill();
-            }
-            let _ = self.child.wait();
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn first_run_reviews_and_saves_snapshot_without_reload() {
-        for approve in [false, true] {
-            let f = Fixture::new();
-            let source = f.home.join("config/opencode/themes");
-            fs::create_dir_all(&source).unwrap();
-            fs::write(source.join("synthetic.json"), "{\"fixture\":1}").unwrap();
-            let mut terminal =
-                Terminal::spawn(f.command(), &["run", "opencode", "--", "--version"]);
-            terminal.until("Image [");
-            terminal.send("ghcr.io/example/agent:Reviewed\n");
-            terminal.until("SELinux separation [private/disabled; default: disabled]:");
-            terminal.send("\n");
-            terminal.until("Use a reviewed copy of your OpenCode configuration?");
-            assert!(terminal.text.contains("can expose credentials"));
-            terminal.send("y\n");
-            terminal.until("Save this private configuration and continue?");
-            assert!(terminal.text.contains("\"snapshot\": \""));
-            assert!(!f.home.join("config/dungeon").exists());
-            // The saved copy must be the reviewed bytes, not later source contents.
-            fs::write(source.join("synthetic.json"), "{\"fixture\":2}").unwrap();
-            terminal.send(if approve { "y\n" } else { "n\n" });
-            terminal.finish(false); // No engine is on this fixture's PATH.
-            if approve {
-                let config = f.config();
-                assert_eq!(config["values"]["image"], "ghcr.io/example/agent:Reviewed");
-                let h = &config["values"]["harness"];
-                assert_eq!(h["mode"], "copy");
-                let path = PathBuf::from(config["config"].as_str().unwrap());
-                let copied = path
-                    .parent()
-                    .unwrap()
-                    .join("harness")
-                    .join(h["snapshot"].as_str().unwrap())
-                    .join("config/themes/synthetic.json");
-                assert_eq!(fs::read_to_string(copied).unwrap(), "{\"fixture\":1}");
-                assert!(!path.with_file_name("runtime.json").exists());
-            } else {
-                assert!(!f.home.join("config/dungeon").exists());
-            }
-            assert!(!fs::read_dir(f.home.join("config")).unwrap().any(|entry| {
-                entry
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with("harness-review-")
-            }));
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn guided_editor_reviews_changes_and_preserves_config_on_cancel_or_new_binding() {
-        for action in ["save", "cancel", "concurrent"] {
-            let f = Fixture::new();
-            assert!(
-                f.run(&[
-                    "init",
-                    "--yes",
-                    "--agent",
-                    "claude",
-                    "--runtime",
-                    "openshell"
-                ])
-                .status
-                .success()
-            );
-            let path = PathBuf::from(f.config()["config"].as_str().unwrap());
-            let before = fs::read(&path).unwrap();
-            let mut terminal = Terminal::spawn(f.command(), &["config", "--edit"]);
-            terminal.until("Agent [");
-            terminal.send("codex\n");
-            terminal.until("Image [");
-            terminal.send("ghcr.io/example/agent:Editor\n");
-            terminal.until("Project access [");
-            terminal.send("copy\n");
-            terminal.until("Save this private configuration and continue?");
-            assert_eq!(fs::read(&path).unwrap(), before);
-            if action == "concurrent" {
-                fs::write(path.with_file_name("runtime.json"), "synthetic binding").unwrap();
-            }
-            terminal.send(if action == "cancel" { "n\n" } else { "y\n" });
-            terminal.finish(action == "save");
-            if action == "save" {
-                let config = f.config();
-                assert_eq!(config["values"]["agent"], "codex");
-                assert_eq!(config["values"]["image"], "ghcr.io/example/agent:Editor");
-                assert_eq!(config["project_transfer"], "copy");
-            } else {
-                assert_eq!(fs::read(&path).unwrap(), before);
-            }
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    fn selinux_fixture() -> Option<Fixture> {
-        if fs::read("/sys/fs/selinux/enforce").ok().as_deref() != Some(b"1") {
-            eprintln!("guided SELinux recovery requires an enforcing Linux host");
-            return None;
-        }
-        let f = Fixture::new();
-        let source = f.home.join("config/opencode/themes");
-        fs::create_dir_all(&source).unwrap();
-        fs::write(source.join("synthetic.json"), "{}").unwrap();
-        let out = f.run(&[
-            "init",
-            "--yes",
-            "--runtime",
-            "openshell",
-            "--agent",
-            "opencode",
-            "--harness-config",
-            "read-only",
-            "--exclude-provider-auth",
-        ]);
-        assert!(out.status.success(), "{out:?}");
-        Some(f)
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn guided_selinux_recovery_reviews_choice_and_continues_launch() {
-        for (choice, mode) in [("1", "copy"), ("2", "disabled")] {
-            let Some(f) = selinux_fixture() else { return };
-            let config = f.config();
-            let path = PathBuf::from(config["config"].as_str().unwrap());
-            let before = fs::read(&path).unwrap();
-            let mut terminal =
-                Terminal::spawn(f.command(), &["run", "opencode", "--", "--version"]);
-            terminal.until("Harness configuration [1-3;");
-            terminal.send("invalid\n");
-            terminal.until("Enter 1, 2 or 3");
-            assert_eq!(fs::read(&path).unwrap(), before);
-            terminal.send(&format!("{choice}\n"));
-            terminal.until("Approve this harness configuration selection? Type yes:");
-            assert_eq!(fs::read(&path).unwrap(), before);
-            terminal.send("yes\n");
-            // No runtime is installed in the fixture: reaching its lookup proves continuation.
-            let text = terminal.finish(false);
-            assert!(text.contains("install the OpenShell"), "{text}");
-            let selected = f.config();
-            assert_eq!(selected["values"]["harness"]["mode"], mode);
-            assert_eq!(
-                selected["values"]["harness"]["snapshot"].is_string(),
-                mode == "copy"
-            );
-            assert!(!path.with_file_name("runtime.json").exists());
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn guided_selinux_cancellation_and_concurrent_binding_preserve_config() {
-        for action in ["cancel", "reject", "bound", "concurrent"] {
-            let Some(f) = selinux_fixture() else { return };
-            let path = PathBuf::from(f.config()["config"].as_str().unwrap());
-            let before = fs::read(&path).unwrap();
-            if action == "bound" {
-                fs::write(path.with_file_name("runtime.json"), "synthetic binding").unwrap();
-            }
-            let mut terminal = Terminal::spawn(f.command(), &["run", "opencode"]);
-            if action != "bound" {
-                terminal.until("Harness configuration [1-3;");
-                if action == "cancel" {
-                    terminal.send("\n");
-                } else {
-                    terminal.send("1\n");
-                    terminal.until("Approve this harness configuration selection? Type yes:");
-                    if action == "concurrent" {
-                        fs::write(path.with_file_name("runtime.json"), "synthetic binding")
-                            .unwrap();
-                    }
-                    terminal.send(if action == "reject" { "no\n" } else { "yes\n" });
-                }
-            }
-            let text = terminal.finish(false);
-            assert_eq!(fs::read(&path).unwrap(), before, "{action}: {text}");
-            assert!(!path.with_file_name("harness").exists());
-            if action == "bound" {
-                assert!(text.contains("runtime state"));
-                assert!(!text.contains("Harness configuration [1-3;"));
-            }
-        }
-    }
-
-    #[test]
-    fn setup_wizard_reviews_runtime_and_preserves_image_case_before_approval() {
-        for runtime in ["1", "OpenShell"] {
-            let f = Fixture::new();
-            let mut terminal = Terminal::spawn(f.command(), &["setup"]);
-            terminal.until("Runtime [container/openshell;");
-            terminal.send("invalid\n");
-            terminal.until("Enter 1 or 2");
-            terminal.send(&format!("{runtime}\n"));
-            terminal.until("Image [");
-            terminal.send("ghcr.io/example/agent:Release-X\n");
-            terminal.until("Apply this setup?");
-            assert!(
-                terminal
-                    .text
-                    .contains("\"image\": \"ghcr.io/example/agent:Release-X\"")
-            );
-            assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
-            terminal.send("n\n");
-            terminal.finish(false);
-            assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
-        }
-    }
-
-    #[test]
-    fn cancelling_setup_selection_creates_nothing() {
-        for input in ["\x03", "\x04"] {
-            let f = Fixture::new();
-            let mut terminal = Terminal::spawn(f.command(), &["setup"]);
-            terminal.until("Runtime [container/openshell;");
-            terminal.send(input);
-            terminal.finish(false);
-            assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
-        }
-    }
-
-    #[test]
-    fn implicit_and_explicit_initialization_share_every_configuration_default() {
-        for agent in ["opencode", "claude", "codex"] {
-            let f = Fixture::new();
-            let mut terminal = Terminal::spawn(f.command(), &["run", agent]);
-            terminal.default_configuration(agent == "opencode");
-            terminal.send("y\n");
-            terminal.finish(false);
-            let implicit = f.config();
-            let home = f.root.path().join("explicit-home");
-            fs::create_dir(&home).unwrap();
-            let explicit_command = || {
-                let mut command = f.command();
-                command
-                    .env("HOME", &home)
-                    .env("USERPROFILE", &home)
-                    .env("XDG_CONFIG_HOME", home.join("config"));
-                command
-            };
-            let out = explicit_command()
-                .args(["init", "--yes", "--agent", agent])
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{out:?}");
-            let out = explicit_command().arg("config").output().unwrap();
-            assert!(out.status.success(), "{out:?}");
-            let explicit: Value = serde_json::from_slice(&out.stdout).unwrap();
-            assert_eq!(implicit["values"], explicit["values"]);
-            assert_eq!(
-                fs::read(implicit["policy"].as_str().unwrap()).unwrap(),
-                fs::read(explicit["policy"].as_str().unwrap()).unwrap()
-            );
-        }
-    }
-
-    #[test]
-    fn initial_choice_has_no_default_and_persists_only_after_scope_approval() {
-        for (input, agent) in [("1", "opencode"), ("claude", "claude"), ("3", "codex")] {
-            let f = Fixture::new();
-            let mut terminal = Terminal::spawn(f.command(), &["init"]);
-            terminal.until("Harness [1-3 or name; no default]:");
-            terminal.send("\ninvalid\n");
-            terminal.until("Enter 1, 2 or 3");
-            assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
-            terminal.send(&format!("{input}\n"));
-            terminal.default_configuration(agent == "opencode");
-            assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
-            terminal.send("y\n");
-            terminal.finish(true);
-            let config = f.config();
-            assert_eq!(config["values"]["agent"], agent);
-            assert!(config["values"]["harness"].is_null());
-            let text = Terminal::spawn(f.command(), &[]).finish(false);
-            assert!(!text.contains("Choose this project's harness"));
-            assert!(text.contains("install Podman or Docker CE"), "{text}");
-        }
-    }
-
-    #[test]
-    fn implicit_initialization_uses_the_same_choice_and_never_skips_scope_approval() {
-        for args in [vec![], vec!["up"], vec!["create"], vec!["run"]] {
-            let f = Fixture::new();
-            let mut terminal = Terminal::spawn(f.command(), &args);
-            terminal.until("Harness [1-3 or name; no default]:");
-            terminal.send("claude\n");
-            terminal.default_configuration(false);
-            terminal.send("y\n");
-            terminal.finish(false);
-            assert_eq!(f.config()["values"]["agent"], "claude");
-        }
-        for args in [
-            vec!["run", "opencode"],
-            vec!["run", "codex"],
-            vec!["attach"],
-        ] {
-            let f = Fixture::new();
-            let mut terminal = Terminal::spawn(f.command(), &args);
-            terminal.default_configuration(args == ["run", "opencode"] || args == ["attach"]);
-            assert!(!terminal.text.contains("Choose this project's harness"));
-            terminal.send("n\n");
-            terminal.finish(false);
-            assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
-        }
-    }
-
-    #[test]
-    fn cancelling_choice_or_scope_creates_no_binding() {
-        for (select, cancel) in [
-            (false, "\x03"),
-            (false, "\x04"),
-            (true, "n\n"),
-            (true, "\x03"),
-        ] {
-            let f = Fixture::new();
-            let mut terminal = Terminal::spawn(f.command(), &["init"]);
-            terminal.until("Harness [1-3 or name; no default]:");
-            if select {
-                terminal.send("codex\n");
-                terminal.default_configuration(false);
-            }
-            terminal.send(cancel);
-            terminal.finish(false);
-            assert_eq!(fs::read_dir(&f.home).unwrap().count(), 0);
-        }
-    }
-
-    #[test]
-    fn bare_and_run_share_guest_launch_and_overrides_do_not_change_the_default() {
-        for agent in ["opencode", "claude", "codex"] {
-            let f = Fixture::new();
-            assert!(
-                f.run(&[
-                    "init",
-                    "--yes",
-                    "--agent",
-                    agent,
-                    "--project-transfer",
-                    "copy"
-                ])
-                .status
-                .success()
-            );
-            let config = f.config();
-            let path = PathBuf::from(config["config"].as_str().unwrap());
-            let before = fs::read(&path).unwrap();
-            let plan: Value = serde_json::from_slice(&f.run(&["plan"]).stdout).unwrap();
-            let policy: Value =
-                serde_json::from_slice(&fs::read(path.with_file_name("policy.json")).unwrap())
-                    .unwrap();
-            fs::write(f.home.join("remote.json"), json!({"id":"synthetic-id", "name":config["values"]["name"], "workspace":"default", "phase":"Ready", "policy_source":"sandbox", "labels":{"agentarchaeology.ai/dungeon-config":plan["fingerprint"]}, "policy":policy}).to_string()).unwrap();
-            let bin = f.home.join("bin");
-            fs::create_dir(&bin).unwrap();
-            let stub = bin.join("openshell");
-            fs::write(&stub, r#"#!/bin/sh
-if test "$1" = --version; then echo 'openshell 0.0.116'; exit 0; fi
-shift 4
-printf '%s\n' "$*" >> "$HOME/calls"
-case "$1:$2" in
- sandbox:create) echo Ready > "$HOME/phase"; echo '{}';;
- sandbox:get) test -e "$HOME/phase" || exit 7; sed "s/\"phase\":\"Ready\"/\"phase\":\"$(cat "$HOME/phase")\"/" "$HOME/remote.json";;
- sandbox:upload|sandbox:download) exit 0;;
- sandbox:stop) echo Stopped > "$HOME/phase";;
-  sandbox:start) echo Ready > "$HOME/phase"; echo 'Started sandbox';;
-  sandbox:exec) while test "$1" != --; do shift; done; shift; printf 'guest-launch:%s\n' "$*"; if test "${2:-}" = fail-fixture; then printf 'guest diagnostic\n' >&2; exit 23; fi;;
- *) exit 93;;
-esac
-"#).unwrap();
-            fs::set_permissions(stub, fs::Permissions::from_mode(0o700)).unwrap();
-            let command = || {
-                let mut command = f.command();
-                command.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
-                command
-            };
-            let out = command()
-                .args(["run", agent, "--", "fail-fixture"])
-                .output()
-                .unwrap();
-            assert_eq!(out.status.code(), Some(23), "{out:?}");
-            assert_eq!(
-                out.stdout,
-                format!("guest-launch:{agent} fail-fixture\n").as_bytes()
-            );
-            assert!(String::from_utf8_lossy(&out.stderr).contains("Created"));
-            for stopped in [false, true] {
-                if stopped {
-                    assert!(command().arg("down").output().unwrap().status.success());
-                }
-                let out = command()
-                    .args(["run", agent, "--", "fail-fixture"])
-                    .output()
-                    .unwrap();
-                assert_eq!(out.status.code(), Some(23), "{out:?}");
-                assert_eq!(
-                    out.stdout,
-                    format!("guest-launch:{agent} fail-fixture\n").as_bytes()
-                );
-                assert!(String::from_utf8_lossy(&out.stderr).contains("guest diagnostic"));
-            }
-            let text = Terminal::spawn(command(), &[]).finish(true);
-            assert!(text.contains(&format!("guest-launch:{agent}")), "{text}");
-            assert!(!text.contains("Choose this project's harness"));
-            for args in [vec!["run"], vec!["run", agent]] {
-                let text = Terminal::spawn(command(), &args).finish(true);
-                assert!(text.contains(&format!("guest-launch:{agent}")), "{text}");
-            }
-            let out = command().args(["run", "--", "--version"]).output().unwrap();
-            assert!(out.status.success(), "{out:?}");
-            assert!(
-                String::from_utf8_lossy(&out.stdout)
-                    .contains(&format!("guest-launch:{agent} --version"))
-            );
-            let out = command()
-                .args(["run", "codex", "--version"])
-                .output()
-                .unwrap();
-            assert!(out.status.success());
-            assert!(String::from_utf8_lossy(&out.stdout).contains("guest-launch:codex --version"));
-            for (arguments, expected) in [
-                (
-                    vec!["run", agent, "--", "--version"],
-                    format!("{agent} --version"),
-                ),
-                (
-                    vec!["run", "claude", "--", "-p", "two words"],
-                    "claude -p two words".into(),
-                ),
-                (
-                    vec!["run", "codex", "--", "exec", "--", "--version"],
-                    "codex exec -- --version".into(),
-                ),
-            ] {
-                let out = command().args(arguments).output().unwrap();
-                assert!(out.status.success(), "{out:?}");
-                assert_eq!(
-                    String::from_utf8(out.stdout).unwrap().trim(),
-                    format!("guest-launch:{expected}")
-                );
-            }
-            assert!(command().arg("down").output().unwrap().status.success());
-            let text = Terminal::spawn(command(), &[]).finish(true);
-            assert!(text.contains(&format!("guest-launch:{agent}")), "{text}");
-            assert_eq!(fs::read(path).unwrap(), before);
-            let calls = fs::read_to_string(f.home.join("calls")).unwrap();
-            assert_eq!(
-                calls
-                    .lines()
-                    .filter(|line| line.starts_with("sandbox create "))
-                    .count(),
-                1
-            );
-            assert_eq!(
-                calls
-                    .lines()
-                    .filter(|line| line.starts_with("sandbox upload "))
-                    .count(),
-                1
-            );
-            assert_eq!(
-                calls
-                    .lines()
-                    .filter(|line| line.starts_with("sandbox start "))
-                    .count(),
-                2
-            );
-            assert!(!calls.contains(" serve"));
-        }
-    }
+#[test]
+fn ssh_commands_use_only_the_private_config() {
+    let f = Fixture::new();
+    f.init();
+    assert!(f.err(&["ssh"]).contains("dungeon up"));
+    f.ok(&["up"]);
+    f.ok(&["ssh", "--", "uname", "-a"]);
+    f.ok(&["tunnel", "8080", "--local-port", "18080"]);
+    let calls = f.read("ssh-calls");
+    let config = f.env_dir().join("ssh_config").display().to_string();
+    assert!(calls.contains(&format!("-F {config} dungeon-default uname -a")));
+    assert!(calls.contains("-L 127.0.0.1:18080:127.0.0.1:8080"));
+    let printed = f.ok(&["ssh-config"]);
+    assert!(printed.contains("Host dungeon-default") && printed.contains("Include"));
 }

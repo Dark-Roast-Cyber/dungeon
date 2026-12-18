@@ -1,0 +1,35 @@
+# Dungeon guest image, built locally by `dungeon up` and `dungeon update system`.
+# The guest user has the host user's UID/GID so live project files keep their
+# ownership. Harnesses are installed later into the persistent home volume.
+FROM docker.io/library/debian:trixie-slim
+
+ARG DUNGEON_UID=1000
+ARG DUNGEON_GID=1000
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+       bash ca-certificates curl git less nodejs npm openssh-client openssh-server \
+       procps ripgrep tar unzip xz-utils \
+    && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_*
+
+RUN groupadd --non-unique --gid "$DUNGEON_GID" dungeon \
+    && useradd --non-unique --uid "$DUNGEON_UID" --gid "$DUNGEON_GID" \
+       --home-dir /home/dungeon --create-home --shell /bin/bash dungeon \
+    && usermod --password '*' dungeon \
+    && mkdir -p /workspace /run/sshd /etc/dungeon \
+    && install -d -o dungeon -g dungeon -m 0700 \
+       /home/dungeon/.dungeon /home/dungeon/.config /home/dungeon/.config/opencode \
+       /home/dungeon/.local /home/dungeon/.local/bin /home/dungeon/.local/share \
+       /home/dungeon/.local/state /home/dungeon/.cache
+
+COPY sshd_config /etc/dungeon/sshd_config
+COPY entrypoint /usr/local/bin/dungeon-entrypoint
+RUN chmod 0644 /etc/dungeon/sshd_config && chmod 0755 /usr/local/bin/dungeon-entrypoint
+
+ENV HOME=/home/dungeon \
+    PATH=/home/dungeon/.local/bin:/usr/local/bin:/usr/bin:/bin \
+    npm_config_prefix=/home/dungeon/.local
+USER dungeon
+WORKDIR /home/dungeon
+EXPOSE 2222
+ENTRYPOINT ["/usr/local/bin/dungeon-entrypoint"]

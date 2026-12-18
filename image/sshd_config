@@ -1,0 +1,25 @@
+# Key-only sshd running as the unprivileged guest user. The engine publishes
+# port 2222 on host 127.0.0.1 only; Dungeon installs the authorized public keys.
+Port 2222
+HostKey /home/dungeon/.dungeon/sshd/ssh_host_ed25519_key
+PidFile none
+AuthorizedKeysFile /home/dungeon/.dungeon/authorized_keys
+AllowUsers dungeon
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+PermitRootLogin no
+UsePAM no
+StrictModes yes
+AllowAgentForwarding no
+AllowStreamLocalForwarding no
+AllowTcpForwarding local
+PermitOpen localhost:* 127.0.0.1:* [::1]:*
+GatewayPorts no
+PermitTunnel no
+X11Forwarding no
+PermitUserEnvironment no
+PrintMotd no
+SetEnv PATH=/home/dungeon/.local/bin:/usr/local/bin:/usr/bin:/bin npm_config_prefix=/home/dungeon/.local
+Subsystem sftp internal-sftp

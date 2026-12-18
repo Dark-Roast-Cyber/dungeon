@@ -1,0 +1,13 @@
+#!/bin/sh
+# Keep the guest SSH host key in the persistent home so recreation does not
+# change it, then run key-only sshd in the foreground as the guest user.
+set -eu
+(
+    umask 077
+    keys="$HOME/.dungeon/sshd"
+    mkdir -p "$keys"
+    [ -s "$keys/ssh_host_ed25519_key" ] ||
+        ssh-keygen -q -t ed25519 -N '' -C dungeon-guest -f "$keys/ssh_host_ed25519_key"
+    touch "$HOME/.dungeon/authorized_keys"
+)
+exec /usr/sbin/sshd -D -e -f /etc/dungeon/sshd_config
