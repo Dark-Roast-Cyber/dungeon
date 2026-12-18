@@ -231,10 +231,12 @@ const PROBE: &str = r#"for h in opencode claude codex; do
   echo "$h|$a|$v"
 done"#;
 
+#[cfg(unix)]
 const SERVE: &str = r#"umask 077
 pid="$HOME/.dungeon/opencode-serve.pid"
 echo $$ > "$pid"
 exec opencode serve --hostname 127.0.0.1 --port "$1""#;
+#[cfg(unix)]
 const STOP_SERVE: &str = r#"pid="$HOME/.dungeon/opencode-serve.pid"
 [ -s "$pid" ] || exit 0
 kill "$(cat "$pid")" 2>/dev/null || true

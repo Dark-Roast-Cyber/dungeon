@@ -548,6 +548,7 @@ impl<'a> Guest<'a> {
     }
 
     /// Start a detached guest process with selected variables from Dungeon's environment.
+    #[cfg(unix)]
     pub(crate) fn spawn_detached(
         &self,
         script: &str,
