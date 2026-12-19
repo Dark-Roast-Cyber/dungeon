@@ -31,3 +31,9 @@ been exercised live.
 Daemons, backend traits, remote engines, credential synchronization, host-home
 sharing, engine sockets in the guest, agent orchestration. Telltale and Sandcastle
 integration remain separate projects.
+
+## Later
+
+Alternative containment backends (OpenShell, a Docker VM, KVM) may return once
+Dungeon can support its features through them nearly invisibly to users. Until
+then, rootless Podman or Docker guests are the only backend.

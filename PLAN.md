@@ -34,7 +34,6 @@ while keeping:
   A shared profile would give every participating guest that account's access.
 
 - Docker CE live run; real vendor login across `recreate`; VS Code GUI check.
-- Decide the version number for the first redesign release (currently still 0.3.0).
 - Decide whether removing the machine JSON interface affects external harnesses
   such as Switchboard. It was removed as out of scope for this redesign.
 - `cli.json` preference seeding was dropped. OpenCode preferences are guest-owned

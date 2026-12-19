@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 Redesign: OpenShell is replaced by direct rootless Podman or Docker guests.
 Breaking change: OpenShell-era configurations and guests are neither read nor migrated.
