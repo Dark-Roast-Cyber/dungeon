@@ -61,9 +61,11 @@ The npm package is a launcher for the native binary and implements no behavior.
 `auth_setup` names harnesses whose setup was skipped or whose login command
 succeeded. It does not record credentials or indicate current login status.
 
-`mode` is `live` (default when absent), `readonly` or `copy`. For a copy, `path`
+`mode` is `live` (default when absent), `readonly`, `copy` or `data`. For a copy, `path`
 records the original source for display only; the mount source is
-`envs/NAME/copies/NAME`. A missing copy stops `up` with a message and is never recopied.
+`envs/NAME/copies/NAME`. A `data` entry mounts `path` read-only at `/data/NAME`
+instead of `/workspace/NAME` and is never mapped to the working directory. It uses
+the same name space as projects, so guest names stay unique. A missing copy stops `up` with a message and is never recopied.
 
 Older OpenShell-era configurations (`dungeon/projects/...`, schema 2) are neither
 read nor migrated. Remove old guests with the engine or with the previous release.

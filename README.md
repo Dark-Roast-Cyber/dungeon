@@ -47,6 +47,14 @@ read-only reference or an independent working copy, add the project explicitly:
 | Live | `dungeon ~/src/app` | Straight to the host |
 | Read-only | `dungeon project add ~/src/docs --readonly` | Guest writes are blocked |
 | One-time copy | `dungeon project add ~/src/app --copy --name scratch` | Only to `/workspace/scratch` in the dungeon |
+| Host data | `dungeon project add ~/.local/share/notes-app --data` | Read-only at `/data/notes-app` |
+
+Use `--data` for folders an app writes that the agent should read, such as
+meeting notes. It may be one app's directory inside `~/.config`,
+`~/.local/share`, `~/.cache` or `~/Library`, but never the whole location or a
+credential store such as `~/.ssh` or `~/.config/gh`. The agent can read
+everything in it, so tell it where to look, for example in your project's
+`AGENTS.md`.
 
 After `project add`, run `dungeon recreate` to apply changes. This stops running
 processes but keeps the guest home and project copies. Copies never sync back.

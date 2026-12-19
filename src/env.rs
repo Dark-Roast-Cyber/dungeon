@@ -11,6 +11,7 @@ use std::path::{Component, Path, PathBuf};
 pub(crate) const SCHEMA: u32 = 3;
 pub(crate) const GUEST_HOME: &str = "/home/dungeon";
 pub(crate) const GUEST_WORKSPACE: &str = "/workspace";
+pub(crate) const GUEST_DATA: &str = "/data";
 
 /// How a project reaches the guest.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +24,9 @@ pub(crate) enum Mode {
     Readonly,
     /// A one-time private copy, read/write; `path` records the original source.
     Copy,
+    /// A host data directory, read-only at `/data/NAME`. Not a workspace: it is
+    /// never a working directory, and it may be an app's own data directory.
+    Data,
 }
 
 impl Mode {
@@ -31,6 +35,7 @@ impl Mode {
             Mode::Live => "live, read/write",
             Mode::Readonly => "live, read-only",
             Mode::Copy => "isolated copy, read/write",
+            Mode::Data => "host data, read-only",
         }
     }
 
@@ -39,6 +44,7 @@ impl Mode {
             Mode::Live => "live",
             Mode::Readonly => "readonly",
             Mode::Copy => "copy",
+            Mode::Data => "data",
         }
     }
 }
@@ -366,7 +372,7 @@ impl Env {
         let mut names = std::collections::BTreeSet::new();
         for project in &self.config.projects {
             validate_project_name(&project.name)?;
-            check_project_path(&project.path)?;
+            check_path(&project.path, project.mode)?;
             if !names.insert(&project.name) {
                 return Err(Error::new(format!(
                     "duplicate guest project name {:?}",
@@ -381,7 +387,12 @@ impl Env {
     }
 
     pub(crate) fn guest_path(project: &Project) -> String {
-        format!("{GUEST_WORKSPACE}/{}", project.name)
+        match project.mode {
+            Mode::Data => format!("{GUEST_DATA}/{}", project.name),
+            Mode::Live | Mode::Readonly | Mode::Copy => {
+                format!("{GUEST_WORKSPACE}/{}", project.name)
+            }
+        }
     }
 
     /// Where a copied project's private, guest-writable bytes live.
@@ -393,18 +404,19 @@ impl Env {
     pub(crate) fn mount_source(&self, project: &Project) -> PathBuf {
         match project.mode {
             Mode::Copy => self.copy_dir(project),
-            Mode::Live | Mode::Readonly => project.path.clone(),
+            Mode::Live | Mode::Readonly | Mode::Data => project.path.clone(),
         }
     }
 
     /// The guest path of a host directory inside the most specific live or
-    /// read-only project. A copy's source is not the copy, so it never maps.
+    /// read-only project. A copy's source is not the copy, so it never maps,
+    /// and data directories are not workspaces.
     pub(crate) fn mapped(&self, dir: &Path) -> Option<String> {
         let project = self
             .config
             .projects
             .iter()
-            .filter(|p| p.mode != Mode::Copy && dir.starts_with(&p.path))
+            .filter(|p| matches!(p.mode, Mode::Live | Mode::Readonly) && dir.starts_with(&p.path))
             .max_by_key(|p| p.path.components().count())?;
         let mut path = Self::guest_path(project);
         for component in dir.strip_prefix(&project.path).ok()?.components() {
@@ -422,8 +434,9 @@ impl Env {
         if let Some(path) = self.mapped(cwd) {
             return path;
         }
-        match self.config.projects.as_slice() {
-            [only] => Self::guest_path(only),
+        let mut workspaces = self.config.projects.iter().filter(|p| p.mode != Mode::Data);
+        match (workspaces.next(), workspaces.next()) {
+            (Some(only), None) => Self::guest_path(only),
             _ => GUEST_HOME.into(),
         }
     }
@@ -439,18 +452,20 @@ impl Env {
         if !path.is_dir() {
             return Err(Error::new(format!("{} is not a directory", path.display())));
         }
-        check_project_path(&path)?;
-        // One live mount per host directory; copies of it may coexist under other names.
+        check_path(&path, mode)?;
+        // One mount per host directory; copies of it may coexist under other names.
         if mode != Mode::Copy
-            && self
+            && let Some(existing) = self
                 .config
                 .projects
                 .iter()
-                .any(|p| p.path == path && p.mode != Mode::Copy)
+                .find(|p| p.path == path && p.mode != Mode::Copy)
         {
             return Err(Error::new(format!(
-                "{} is already a live project",
-                path.display()
+                "{} is already shared as {} ({})",
+                path.display(),
+                Self::guest_path(existing),
+                existing.mode.label()
             )));
         }
         let name = match name {
@@ -535,9 +550,68 @@ pub(crate) fn safe_path_text(text: &str) -> bool {
     !text.is_empty() && !text.chars().any(|c| c.is_control() || c == ',' || c == '"')
 }
 
-/// Projects are explicit live directories. Refuse the host home, its ancestors,
-/// and Dungeon's own private state so a project cannot become host-home sharing.
-pub(crate) fn check_project_path(path: &Path) -> Result<()> {
+/// Credential stores and browser profiles, relative to the host home. No
+/// mount may be one of these, sit inside one, or contain one. Not exhaustive.
+const CREDENTIALS: &[&str] = &[
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".azure",
+    ".docker",
+    ".kube",
+    ".codex",
+    ".claude",
+    ".password-store",
+    ".pki",
+    ".mozilla",
+    ".config/gh",
+    ".config/git",
+    ".config/gcloud",
+    ".config/op",
+    ".config/1Password",
+    ".config/rclone",
+    ".config/opencode",
+    ".config/github-copilot",
+    ".config/google-chrome",
+    ".config/chromium",
+    ".config/BraveSoftware",
+    ".config/microsoft-edge",
+    ".local/share/keyrings",
+    ".local/share/kwalletd",
+    ".local/share/opencode",
+    "Library/Keychains",
+    "Library/Cookies",
+    "Library/Application Support/Google",
+    "Library/Application Support/Firefox",
+    "Library/Application Support/BraveSoftware",
+    "Library/Application Support/Microsoft Edge",
+    "Library/Application Support/1Password",
+    "Library/Application Support/com.apple.TCC",
+];
+
+/// Host locations that hold many apps' configuration, state or caches. Projects
+/// may not be inside them. A data directory may be one app's directory inside
+/// them, but never one of these locations or an ancestor of one.
+const APP_LOCATIONS: &[&str] = &[
+    ".config",
+    ".local",
+    ".local/share",
+    ".local/state",
+    ".cache",
+    "Library",
+    "Library/Application Support",
+    "Library/Containers",
+    "Library/Group Containers",
+    "Library/Caches",
+    "Library/Preferences",
+];
+
+/// Check a mount source for its mode. Every mode refuses `/`, the host home and
+/// its ancestors, Dungeon's private state and credential stores. Projects also
+/// refuse host configuration, state and cache locations; data directories may
+/// be one app's directory inside them, so a meeting-notes app's folder can be
+/// shared read-only without sharing its neighbours.
+pub(crate) fn check_path(path: &Path, mode: Mode) -> Result<()> {
     let text = path.to_str().filter(|t| safe_path_text(t)).ok_or_else(|| {
         Error::new(format!(
             "{} must be UTF-8 without commas, quotes or control characters",
@@ -545,7 +619,7 @@ pub(crate) fn check_project_path(path: &Path) -> Result<()> {
         ))
     })?;
     if !path.is_absolute() || text == "/" {
-        return Err(Error::new(format!("refusing project path {text}")));
+        return Err(Error::new(format!("refusing path {text}")));
     }
     let home = home()?;
     if home.starts_with(path) {
@@ -559,13 +633,34 @@ pub(crate) fn check_project_path(path: &Path) -> Result<()> {
             "refusing {text}: it contains Dungeon's private configuration"
         )));
     }
-    for sensitive in [
-        ".ssh", ".gnupg", ".aws", ".config", ".local", ".cache", ".codex", ".claude", ".docker",
-        ".kube",
-    ] {
-        if path.starts_with(home.join(sensitive)) {
+    let config_home = config_home()?;
+    let locations = APP_LOCATIONS
+        .iter()
+        .map(|l| home.join(l))
+        .chain(std::iter::once(config_home.clone()));
+    for location in locations {
+        if mode == Mode::Data && location.starts_with(path) {
             return Err(Error::new(format!(
-                "refusing {text}: host configuration and credential directories are not projects"
+                "refusing {text}: name one app's directory inside {}, not the whole location",
+                location.display()
+            )));
+        }
+        if mode != Mode::Data && path.starts_with(&location) {
+            return Err(Error::new(format!(
+                "refusing {text}: host configuration and cache directories are not projects; \
+                 to share one app's data read-only, use `dungeon project add PATH --data`"
+            )));
+        }
+    }
+    // A relocated XDG_CONFIG_HOME holds the same credential stores as ~/.config.
+    let relocated = CREDENTIALS.iter().filter_map(|s| {
+        s.strip_prefix(".config/")
+            .map(|rest| config_home.join(rest))
+    });
+    for secret in CREDENTIALS.iter().map(|s| home.join(s)).chain(relocated) {
+        if path.starts_with(&secret) || secret.starts_with(path) {
+            return Err(Error::new(format!(
+                "refusing {text}: host credential directories are never shared"
             )));
         }
     }
@@ -706,6 +801,24 @@ mod tests {
         assert_eq!(nested.mapped(Path::new("/other")), None);
         let one = env(vec![project("/src/app", "app", Mode::Live)]);
         assert_eq!(one.guest_cwd(Path::new("/elsewhere")), "/workspace/app");
+    }
+
+    #[test]
+    fn data_directories_live_under_data_and_are_never_the_working_directory() {
+        let e = env(vec![
+            project("/src/app", "app", Mode::Live),
+            project("/notes", "notes", Mode::Data),
+        ]);
+        let notes = &e.config.projects[1];
+        assert_eq!(Env::guest_path(notes), "/data/notes");
+        assert_eq!(e.mount_source(notes), Path::new("/notes"));
+        assert_eq!(e.mapped(Path::new("/notes/today")), None);
+        assert_eq!(e.guest_cwd(Path::new("/notes")), "/workspace/app");
+        let only_data = env(vec![project("/notes", "notes", Mode::Data)]);
+        assert_eq!(only_data.guest_cwd(Path::new("/elsewhere")), GUEST_HOME);
+        let parsed: Project =
+            serde_json::from_str(r#"{"path":"/notes","name":"notes","mode":"data"}"#).unwrap();
+        assert_eq!(parsed.mode, Mode::Data);
     }
 
     #[test]

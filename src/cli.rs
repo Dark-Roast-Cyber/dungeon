@@ -79,7 +79,7 @@ enum Cmd {
         #[arg(long)]
         ssh_port: Option<u16>,
     },
-    /// Manage live project directories
+    /// Manage project and read-only data directories
     #[command(subcommand)]
     Project(ProjectCmd),
     /// Copy reviewed static harness configuration into a read-only guest snapshot
@@ -185,11 +185,15 @@ enum ProjectCmd {
         #[arg(long)]
         name: Option<String>,
         /// Copy the directory once into private storage; the guest writes only the copy
-        #[arg(long, conflicts_with = "readonly")]
+        #[arg(long, conflicts_with_all = ["readonly", "data"])]
         copy: bool,
         /// Mount the live directory read-only
-        #[arg(long)]
+        #[arg(long, conflicts_with = "data")]
         readonly: bool,
+        /// Share a host data directory read-only at /data/NAME; it may be one app's
+        /// directory inside ~/.config, ~/.local/share, ~/.cache or ~/Library
+        #[arg(long)]
+        data: bool,
     },
     /// Remove a project by guest name or host path
     Remove {
@@ -1032,10 +1036,12 @@ fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
             name,
             copy,
             readonly,
+            data,
         } => {
-            let mode = match (copy, readonly) {
-                (true, _) => Mode::Copy,
-                (_, true) => Mode::Readonly,
+            let mode = match (copy, readonly, data) {
+                (true, _, _) => Mode::Copy,
+                (_, true, _) => Mode::Readonly,
+                (_, _, true) => Mode::Data,
                 _ => Mode::Live,
             };
             let project = env.add_project(&path, name.as_deref(), mode)?.clone();
@@ -1066,6 +1072,13 @@ fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
             } else {
                 env.save()?;
             }
+            if mode == Mode::Data {
+                eprintln!(
+                    "Anything in the guest can read all of {}, including any tokens an app keeps there, \
+                     and outbound network access is unrestricted.",
+                    project.path.display()
+                );
+            }
             eprintln!(
                 "Added {} ({}) -> {}. Run {} to mount it (home is kept).",
                 project.path.display(),
@@ -1088,7 +1101,7 @@ fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
                         env.copy_dir(found).display()
                     )));
                 }
-                (Mode::Live | Mode::Readonly, true) => {
+                (Mode::Live | Mode::Readonly | Mode::Data, true) => {
                     return Err(Error::new("--delete-copy applies only to copied projects"));
                 }
                 _ => {}

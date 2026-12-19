@@ -28,16 +28,32 @@ Every guest is created with:
   projects can be shared without relabeling. Host SELinux stays enforcing; this
   is a usability tradeoff, not hardening;
 - one named home volume at `/home/dungeon`, the explicit project bind mounts (live
-  read/write, live read-only, or a private copy), and optional read-only snapshot
-  mounts. Nothing else is mounted: no host home, engine socket, SSH agent or
+  read/write, live read-only, or a private copy), explicit read-only data mounts at
+  `/data/NAME`, and optional read-only snapshot mounts. Nothing else is mounted: no host home, engine socket, SSH agent or
   credential store;
 - one published port: `127.0.0.1:PORT -> 2222`.
 
-Projects are canonicalized and must not be `/`, the host home or any of its ancestors,
-Dungeon's configuration directory, or anything under `~/.ssh`, `~/.gnupg`, `~/.aws`,
-`~/.config`, `~/.local` or `~/.cache`. Paths with commas, quotes or control characters
-are refused rather than escaped. Guest writes to live projects reach the host
-immediately. `--readonly` mounts the live directory read-only.
+Every mount source is canonicalized and must not be `/`, the host home or any of its
+ancestors, Dungeon's configuration directory, or a credential store or browser profile
+(`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gh`, `~/.local/share/keyrings`,
+`~/Library/Keychains` and others listed in `src/env.rs`), anything inside one or
+anything containing one. That list is a guard against common mistakes, not a complete
+inventory of where secrets live. Projects must also not be inside `~/.config`
+(or `XDG_CONFIG_HOME`), `~/.local`, `~/.cache` or `~/Library`. Paths with commas,
+quotes or control characters are refused rather than escaped. Guest writes to live
+projects reach the host immediately. `--readonly` mounts the live directory read-only.
+
+`project add --data` mounts a live host directory read-only at `/data/NAME`. It exists
+for data an app keeps, such as a meeting-notes folder, so it may be one app's directory
+inside those configuration, state and cache locations, but never one of the locations
+themselves (`~/.config`, `~/.local/share`, `~/Library/Application Support` and so on)
+or an ancestor of one. Choosing `--data` for a path is the explicit, per-path opt-in;
+nothing is shared automatically. Anything in the guest can read the whole directory,
+including tokens or caches the app keeps there, and egress is unrestricted, so share
+the narrowest directory that holds the data. A data directory is never the guest
+working directory. Host changes appear in the guest as they happen; the read-only
+mount blocks guest writes but, like `--readonly`, the guest can still copy the data
+into its writable home.
 
 `project add --copy` applies the same path checks, then copies the source once
 into `envs/NAME/copies/PROJECT` and mounts that copy read/write instead of the
@@ -142,4 +158,7 @@ tunnel is open can drive an agent that can execute commands and write projects.
 - `update harness` installs the latest packages from the npm registry, and `update system`
   pulls the latest `debian:trixie-slim` and packages. Nothing is pinned or attested.
 - Docker rootless, Docker userns-remap, remote engines, macOS and Windows hosts are not supported.
+  On those hosts the path checks above are written against the Linux view of the host
+  home: under WSL a Windows profile reached through `/mnt/c/Users/NAME` is not recognized
+  as a home or credential location, so do not share it until that is handled.
 - Live validation is limited to the combination recorded in [validation](docs/validation.md).

@@ -782,6 +782,84 @@ fn host_home_and_foreign_containers_are_refused() {
 }
 
 #[test]
+fn data_directories_are_read_only_under_data_and_may_be_one_apps_directory() {
+    let f = Fixture::new();
+    f.init();
+    let notes = f.home.join(".local/share/notes-app/meetings");
+    fs::create_dir_all(&notes).unwrap();
+    let notes_text = notes.display().to_string();
+    for extra in [None, Some("--readonly"), Some("--copy")] {
+        let mut args = vec!["project", "add", notes_text.as_str()];
+        args.extend(extra);
+        assert!(f.err(&args).contains("--data"), "{args:?}");
+    }
+    let added = f.ok(&[
+        "project",
+        "add",
+        &notes_text,
+        "--data",
+        "--name",
+        "meetings",
+    ]);
+    assert!(added.contains("can read all of"), "{added}");
+    assert!(added.contains("-> /data/meetings"), "{added}");
+    assert!(
+        f.err(&["project", "add", &notes_text, "--data", "--name", "again"])
+            .contains("already shared as /data/meetings (data)")
+    );
+    assert!(
+        f.err(&["project", "add", &f.work("lib"), "--data", "--readonly"])
+            .contains("cannot be used with")
+    );
+
+    // Whole app locations, credential stores and their ancestors stay refused.
+    for (dir, why) in [
+        (".local/share", "one app's directory"),
+        (".cache", "one app's directory"),
+        (".config", "private configuration"),
+        ("Library/Application Support", "one app's directory"),
+        (".config/gh/hosts", "credential"),
+        (".local/share/keyrings", "credential"),
+        ("Library/Application Support/Google/Chrome", "credential"),
+        ("Library/Application Support/Google", "credential"),
+        (".ssh", "credential"),
+    ] {
+        let path = f.home.join(dir);
+        fs::create_dir_all(&path).unwrap();
+        let refused = f.err(&["project", "add", &path.display().to_string(), "--data"]);
+        assert!(refused.contains(why), "{dir}: {refused}");
+    }
+    assert!(
+        f.err(&["project", "add", &f.home.display().to_string(), "--data"])
+            .contains("host home")
+    );
+    let dungeon = f.home.join(".config/dungeon");
+    assert!(
+        f.err(&["project", "add", &dungeon.display().to_string(), "--data"])
+            .contains("private configuration")
+    );
+
+    f.ok(&["up"]);
+    let mount = format!("type=bind,src={notes_text},dst=/data/meetings,readonly");
+    assert!(f.read("create-args").lines().any(|l| l == mount));
+    assert!(
+        f.ok(&["project", "list"])
+            .contains(&format!("/data/meetings\tdata\t{notes_text}"))
+    );
+    let status = f.ok(&["status"]);
+    assert!(
+        status.contains("-> /data/meetings (host data, read-only)"),
+        "{status}"
+    );
+    assert!(
+        f.err(&["project", "remove", "meetings", "--delete-copy"])
+            .contains("only to copied")
+    );
+    f.ok(&["project", "remove", "meetings"]);
+    assert!(f.ok(&["status"]).contains("configuration changed"));
+}
+
+#[test]
 fn host_extensions_are_skipped_with_guidance_unless_explicitly_named() {
     let f = Fixture::new();
     f.init();

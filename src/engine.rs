@@ -372,7 +372,7 @@ impl<'a> Guest<'a> {
                     project.name
                 )));
             }
-            let readonly = if project.mode == Mode::Readonly {
+            let readonly = if matches!(project.mode, Mode::Readonly | Mode::Data) {
                 ",readonly"
             } else {
                 ""
@@ -697,6 +697,9 @@ mod tests {
         let args = Guest::new(&e).create_args().unwrap();
         assert!(args.contains(&"type=bind,src=/src/lib,dst=/workspace/lib,readonly".to_string()));
         assert_ne!(live, Guest::new(&e).spec().unwrap());
+        e.config.projects[1].mode = Mode::Data;
+        let args = Guest::new(&e).create_args().unwrap();
+        assert!(args.contains(&"type=bind,src=/src/lib,dst=/data/lib,readonly".to_string()));
         e.config.projects[1].mode = Mode::Copy;
         let missing = Guest::new(&e).create_args().unwrap_err().to_string();
         assert!(missing.contains("never recopied"), "{missing}");

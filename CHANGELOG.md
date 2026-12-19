@@ -20,6 +20,10 @@ Breaking change: OpenShell-era configurations and guests are neither read nor mi
   auto-selects a usable Podman, then Docker, with `--engine` / `DUNGEON_ENGINE`.
 - A persistent home volume keeps harnesses, logins and sessions across `down`,
   `recreate` and `update system`. `destroy` deletes it.
+- `project add --data` shares a host data directory, such as one app's folder in
+  `~/.local/share` or `~/Library/Application Support`, read-only at `/data/NAME`.
+  Whole configuration locations and credential stores stay refused, and projects
+  now also refuse `~/Library`.
 - Explicit live projects (`project add/remove`) mount at `/workspace/NAME`. Host
   home, its ancestors and credential directories are refused. `project add --readonly`
   mounts read-only. `project add --copy` takes a one-time private copy (no symlinks,
