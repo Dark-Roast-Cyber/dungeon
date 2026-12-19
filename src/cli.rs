@@ -1,5 +1,5 @@
 use crate::engine::{Engine, EngineChoice, Guest, State};
-use crate::env::{Config, ConfigMode, Defaults, Env, GUEST_HOME, Harness, Mode, SCHEMA};
+use crate::env::{Client, Config, ConfigMode, Defaults, Env, GUEST_HOME, Harness, Mode, SCHEMA};
 use crate::{Error, Result, copy, import, ssh, ui};
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::{Path, PathBuf};
@@ -148,12 +148,23 @@ enum Cmd {
     Key {
         #[arg(long)]
         rotate: bool,
-        /// Authorize an additional Ed25519 public key
-        #[arg(long, conflicts_with_all = ["rotate", "clear_extra"])]
-        add: Option<PathBuf>,
+        /// Authorize an additional Ed25519 public key, for example for an SSH
+        /// GUI client; without FILE.pub, choose one from ~/.ssh
+        #[arg(
+            long,
+            value_name = "FILE.pub",
+            num_args = 0..=1,
+            conflicts_with_all = ["rotate", "clear_extra"]
+        )]
+        add: Option<Option<PathBuf>>,
         /// Revoke all additional keys, keeping Dungeon's key
         #[arg(long, conflicts_with = "rotate")]
         clear_extra: bool,
+    },
+    /// Open a session (ssh, attach) or set up an SSH client (opencode, vscode, info, key)
+    Connect {
+        #[command(subcommand)]
+        to: Option<ConnectCmd>,
     },
     /// Open VS Code Remote SSH in a guest project
     Code {
@@ -200,6 +211,59 @@ enum ProjectCmd {
     },
     /// List projects with their mode
     List,
+}
+
+#[derive(Subcommand)]
+enum ConnectCmd {
+    /// Session: SSH shell in this terminal (same as `ssh`); extra arguments go to ssh
+    Ssh {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Session: OpenCode TUI in this terminal, attached over SSH (same as `attach`)
+    Attach {
+        /// Guest server port
+        #[arg(long, default_value_t = 4096)]
+        port: u16,
+    },
+    /// Setup: print an `ssh -F` line to paste into OpenCode Desktop (nothing is registered)
+    Opencode,
+    /// Setup: open VS Code Remote SSH, or show its setup without `code` (same as `code`)
+    Vscode {
+        /// Guest path (default: the project for the current directory)
+        path: Option<String>,
+    },
+    /// Setup: show details and an optional alias for other SSH clients
+    Info,
+    /// Setup (optional): authorize your own Ed25519 key (same as `key --add`)
+    Key {
+        /// Public key file (default: choose from ~/.ssh)
+        #[arg(value_name = "FILE.pub")]
+        file: Option<PathBuf>,
+    },
+}
+
+impl From<Client> for ConnectCmd {
+    fn from(client: Client) -> Self {
+        match client {
+            Client::Opencode => ConnectCmd::Opencode,
+            Client::Attach => ConnectCmd::Attach { port: 4096 },
+            Client::Vscode => ConnectCmd::Vscode { path: None },
+            Client::Ssh => ConnectCmd::Ssh { args: vec![] },
+            Client::Info => ConnectCmd::Info,
+            Client::Key => ConnectCmd::Key { file: None },
+        }
+    }
+}
+
+/// Menu order: the preferred client from `defaults.json` first.
+fn menu_order(preferred: Option<Client>) -> Vec<Client> {
+    let mut order: Vec<Client> = Client::ALL.to_vec();
+    if let Some(first) = preferred {
+        order.retain(|c| *c != first);
+        order.insert(0, first);
+    }
+    order
 }
 
 #[derive(Subcommand)]
@@ -286,6 +350,7 @@ pub(crate) fn run() -> Result<i32> {
             ssh_port,
         } => init(&name, engine, projects, image, ssh_port),
         Cmd::List => list(),
+        Cmd::Connect { to } => connect(&name, to),
         Cmd::Project(cmd) => project(&name, cmd),
         Cmd::Import {
             harness: ImportHarness::Opencode,
@@ -461,10 +526,12 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             require_ssh(env)?;
             print!("{}", ssh::render_config(env));
             eprintln!(
-                "Written to {}. For VS Code or plain `ssh {}`, add this line to your SSH config:\n  Include {}",
+                "Written to {}. For VS Code or plain `ssh {}`, add this line to your SSH config:\n  Include {}\n\
+                 For a client that uses your own key, run {}.",
                 ssh::config_path(env).display(),
                 ssh::alias(env),
-                crate::env::root()?.join("ssh_config").display()
+                crate::env::root()?.join("ssh_config").display(),
+                hint(&env.name, "key --add")
             );
             Ok(0)
         }
@@ -473,48 +540,48 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             add,
             clear_extra,
         } => {
+            if let Some(file) = add {
+                let print_own = file.is_some();
+                let key = personal_key(env, file)?;
+                return add_personal_key(&guest, &key, print_own);
+            }
             if rotate {
                 ssh::rotate(env)?;
             } else {
                 ssh::ensure_key(env)?;
             }
-            if let Some(path) = &add {
-                ssh::add_key(env, path)?;
-            } else if clear_extra {
+            if clear_extra {
                 crate::env::write_private(&env.dir.join("extra_keys"), b"")?;
             }
-            if rotate || add.is_some() || clear_extra {
-                if guest.state()?.0 == State::Running {
-                    ssh::install_access(&guest)?;
-                    eprintln!("Updated guest SSH access.");
-                } else {
-                    eprintln!(
-                        "SSH access will be updated on the next {}.",
-                        hint(&env.name, "up")
-                    );
-                }
+            if rotate || clear_extra {
+                refresh_access(&guest, None)?;
             }
-            println!("{}", ssh::key_path(env).display());
-            if let Some(fingerprint) = ssh::fingerprint(env) {
-                println!("{fingerprint}");
-            }
+            print_own_key(env);
             Ok(0)
         }
         Cmd::Code { path } => {
             require_ssh(env)?;
-            let target = path.unwrap_or(cwd);
+            let shared = crate::env::root()?.join("ssh_config");
+            let setup = format!(
+                "VS Code needs the Remote - SSH extension and one of these (Dungeon edits neither):\n  \
+                 add `Include {shared}` to ~/.ssh/config, or\n  \
+                 set the Remote.SSH: Config File setting to {shared}\n\
+                 then connect to host {}.",
+                ssh::alias(env),
+                shared = shared.display(),
+            );
+            if !on_path("code") {
+                eprintln!(
+                    "VS Code's `code` command is not on PATH, so nothing was opened.\n{setup}"
+                );
+                return Ok(1);
+            }
             let status = std::process::Command::new("code")
                 .arg("--remote")
                 .arg(format!("ssh-remote+{}", ssh::alias(env)))
-                .arg(&target)
-                .status()
-                .map_err(|e| Error::new(format!("VS Code `code` command is required: {e}")))?;
-            eprintln!(
-                "VS Code resolves {} through your SSH config; it needs `Include {}` (see {}).",
-                ssh::alias(env),
-                crate::env::root()?.join("ssh_config").display(),
-                hint(&env.name, "ssh-config")
-            );
+                .arg(path.unwrap_or(cwd))
+                .status()?;
+            eprintln!("{setup}");
             Ok(crate::engine::exit_code(status))
         }
         Cmd::Tunnel { port, local_port } => {
@@ -535,7 +602,11 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             )
         }
         Cmd::Attach { port } => attach(&guest, port, &cwd),
-        Cmd::Init { .. } | Cmd::List | Cmd::Project(_) | Cmd::Import { .. } => unreachable!(),
+        Cmd::Init { .. }
+        | Cmd::List
+        | Cmd::Connect { .. }
+        | Cmd::Project(_)
+        | Cmd::Import { .. } => unreachable!(),
     }
 }
 
@@ -586,6 +657,10 @@ fn created(env: &Env) {
     ui::kv("SSH", format!("127.0.0.1:{}", env.config.ssh_port));
     ui::kv("Config", env.dir.display());
     ui::kv("Image", env.config.image.as_deref().unwrap_or("built in"));
+    ui::note(&format!(
+        "connect OpenCode Desktop, VS Code or SSH clients with {}",
+        ui::command(&hint(&env.name, "connect"))
+    ));
 }
 
 fn init(
@@ -595,6 +670,24 @@ fn init(
     image: Option<String>,
     ssh_port: Option<u16>,
 ) -> Result<i32> {
+    create(name, engine, projects, image, ssh_port)?;
+    eprintln!(
+        "Next: {} (or {}, then {}).",
+        ui::command(&hint(name, "")),
+        ui::command(&hint(name, "up")),
+        ui::command(&hint(name, "login HARNESS"))
+    );
+    Ok(0)
+}
+
+/// Create a dungeon's configuration and key from user defaults; no container.
+fn create(
+    name: &str,
+    engine: Option<EngineChoice>,
+    projects: Vec<PathBuf>,
+    image: Option<String>,
+    ssh_port: Option<u16>,
+) -> Result<()> {
     if exists(name)? {
         return Err(Error::new(format!("dungeon {name:?} already exists")));
     }
@@ -617,13 +710,7 @@ fn init(
             Env::guest_path(project)
         );
     }
-    eprintln!(
-        "Next: {} (or {}, then {}).",
-        ui::command(&hint(name, "")),
-        ui::command(&hint(name, "up")),
-        ui::command(&hint(name, "login HARNESS"))
-    );
-    Ok(0)
+    Ok(())
 }
 
 /// `dungeon [PATH]`: create or reuse the dungeon, mount PATH after approval,
@@ -1174,6 +1261,353 @@ fn destroy(guest: &Guest<'_>, yes: bool) -> Result<i32> {
     Ok(0)
 }
 
+/// Interactive choice among ~/.ssh Ed25519 public keys. Nothing is authorized
+/// without an explicit number; Enter or end of input cancels.
+fn choose_public_key(name: &str, authorized: &str) -> Result<ssh::PublicKey> {
+    use std::io::IsTerminal;
+    let add = hint(name, "key --add FILE.pub");
+    if !std::io::stdin().is_terminal() {
+        return Err(Error::new(format!(
+            "choosing a key requires a terminal; run {add}"
+        )));
+    }
+    let dir = crate::env::home()?.join(".ssh");
+    let keys = ssh::public_keys(&dir);
+    if keys.is_empty() {
+        return Err(Error::new(format!(
+            "no Ed25519 public key in {}; create one with `ssh-keygen -t ed25519` or run {add}",
+            dir.display()
+        )));
+    }
+    ui::section(&format!("Authorize an SSH key for dungeon {name:?}"));
+    ui::warn("The key gets the guest account: its logins, credentials and writable projects.");
+    for (i, key) in keys.iter().enumerate() {
+        let known = authorized.lines().any(|line| line == key.line);
+        eprintln!(
+            "  {}  {}  {}{}",
+            ui::command(&(i + 1).to_string()),
+            ui::clean(&key.path.display().to_string()),
+            ui::dim(&key.fingerprint),
+            if known { "  (already authorized)" } else { "" }
+        );
+    }
+    Ok(keys[choose("Authorize", keys.len(), &[])?].clone())
+}
+
+/// Read a menu answer: a number or one of `names` (any case). Invalid answers
+/// ask again; Enter or end of input cancels before anything changes.
+fn choose(label: &str, count: usize, names: &[&[&str]]) -> Result<usize> {
+    let valid = if names.is_empty() {
+        format!("1-{count}")
+    } else {
+        format!("1-{count} or a name")
+    };
+    loop {
+        ui::prompt(&format!("{label} [{valid}, Enter cancels]: "))?;
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line)? == 0 {
+            return Err(Error::new("cancelled; nothing changed"));
+        }
+        match menu_choice(line.trim(), count, names) {
+            Some(Some(index)) => return Ok(index),
+            Some(None) => return Err(Error::new("cancelled; nothing changed")),
+            None => eprintln!(
+                "{:?} is not a choice. Enter {valid}, or press Enter to cancel.",
+                ui::clean(line.trim())
+            ),
+        }
+    }
+}
+
+/// `dungeon connect`: one menu over existing handlers. Destinations that need
+/// SSH start an initialized guest with `up`, which never adds mounts or logins.
+/// Only the interactive menu may create a missing dungeon, after confirmation.
+fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
+    use std::io::IsTerminal;
+    let existed = exists(name)?;
+    let terminal = std::io::stdin().is_terminal();
+    if !existed && (to.is_some() || !terminal) {
+        return Err(Error::new(format!(
+            "dungeon {name:?} does not exist; run {} on a terminal to create it, or {}",
+            hint(name, "connect"),
+            hint(name, "init")
+        )));
+    }
+    let to = match to {
+        Some(to) => to,
+        None if !terminal => {
+            return Err(Error::new(format!(
+                "choose a destination: {} (see `dungeon connect --help`)",
+                hint(name, "connect ssh|attach|opencode|vscode|info|key")
+            )));
+        }
+        None => {
+            let cwd = std::env::current_dir().ok();
+            let preferred = Defaults::load()?.resolve(cwd.as_deref()).connect;
+            let order = menu_order(preferred);
+            ui::section(&format!("Connect to dungeon {name:?}"));
+            let mut heading = "";
+            for (i, client) in order.iter().enumerate() {
+                let group = if i == 0 && preferred == Some(*client) {
+                    "Preferred"
+                } else if client.is_session() {
+                    "Open a session now"
+                } else {
+                    "Set up an SSH client (Dungeon's key by default)"
+                };
+                if group != heading {
+                    eprintln!("{}", ui::dim(group));
+                    heading = group;
+                }
+                eprintln!(
+                    "  {}  {:<10}{}",
+                    ui::command(&(i + 1).to_string()),
+                    client.name(),
+                    client.label()
+                );
+            }
+            let names: Vec<&[&str]> = order.iter().map(|c| c.names()).collect();
+            ConnectCmd::from(order[choose("Connect", order.len(), &names)?])
+        }
+    };
+    // The personal key is picked before anything is created and kept as
+    // validated, so the file is not reopened after confirmation.
+    let mut selected = None;
+    if !existed {
+        match &to {
+            ConnectCmd::Attach { .. } => {
+                return Err(Error::new(format!(
+                    "the OpenCode TUI needs OpenCode in the guest; create the dungeon with {} instead",
+                    hint(name, "--harness opencode")
+                )));
+            }
+            ConnectCmd::Key { file: None } => selected = Some(choose_public_key(name, "")?),
+            _ => {}
+        }
+        eprintln!(
+            "\nDungeon {name:?} does not exist yet. Creating it shares no host projects,\n\
+             signs in to nothing and makes a new SSH key for it. ~/.ssh is not changed."
+        );
+        if !import::confirm(&format!("Type yes to create dungeon {name:?}: "))? {
+            return Err(Error::new("cancelled; nothing changed"));
+        }
+        create(name, None, vec![], None, None)?;
+    }
+    let env = Env::load(name)?;
+    let env = &env;
+    let guest = Guest::new(env);
+    if !matches!(to, ConnectCmd::Key { .. } | ConnectCmd::Attach { .. })
+        && guest.state()?.0 != State::Running
+    {
+        guest.up()?;
+    }
+    match to {
+        ConnectCmd::Opencode => {
+            let info = hint(&env.name, "connect info");
+            // Only the command goes to stdout, so it can be piped to a clipboard tool.
+            let Some(config) = shell_path(&ssh::config_path(env)) else {
+                eprintln!(
+                    "The SSH config path cannot be pasted as one command; use {info} for the fields."
+                );
+                return Ok(1);
+            };
+            {
+                use std::io::Write;
+                let mut out = std::io::stdout().lock();
+                writeln!(out, "ssh -F {config} {}", ssh::alias(env))?;
+                out.flush()?;
+            }
+            ui::section("OpenCode Desktop: Add SSH server");
+            eprintln!(
+                "Paste the line above into \"Host or SSH command\". Server name (optional): {}\n\
+                 It uses Dungeon's key and pinned host key for this dungeon, with no SSH agent.\n\
+                 If the client rejects -F, use {info} for the fields or an SSH config alias.",
+                ssh::alias(env)
+            );
+            Ok(0)
+        }
+        ConnectCmd::Info => {
+            client_details(env, "SSH details", &ssh::key_path(env), false);
+            eprintln!(
+                "\nOptional alias `{alias}` (Dungeon never edits ~/.ssh):\n  \
+                 add `Include {}` to ~/.ssh/config, then run `ssh {alias}`,\n  \
+                 or without it: ssh -F {} {alias}",
+                crate::env::root()?.join("ssh_config").display(),
+                shell_word(&ssh::config_path(env).display().to_string()),
+                alias = ssh::alias(env),
+            );
+            customize(env);
+            Ok(0)
+        }
+        ConnectCmd::Attach { port } => dispatch(env, Cmd::Attach { port }),
+        ConnectCmd::Vscode { path } => dispatch(env, Cmd::Code { path }),
+        ConnectCmd::Ssh { args } => dispatch(env, Cmd::Ssh { args }),
+        ConnectCmd::Key { file } => {
+            let print_own = file.is_some();
+            let key = match selected {
+                Some(key) => key,
+                None => personal_key(env, file)?,
+            };
+            add_personal_key(&guest, &key, print_own)
+        }
+    }
+}
+
+/// A validated personal key: the named file, or a choice from ~/.ssh.
+fn personal_key(env: &Env, file: Option<PathBuf>) -> Result<ssh::PublicKey> {
+    match file {
+        Some(path) => ssh::read_public_key(&path),
+        None => choose_public_key(&env.name, &ssh::extra_keys(env)?),
+    }
+}
+
+/// Store an already validated personal key and apply it: `ssh-copy-id` or the
+/// engine on a running guest, otherwise the next `up`. `print_own` keeps the
+/// script-facing stdout lines for Dungeon's own key.
+fn add_personal_key(guest: &Guest<'_>, key: &ssh::PublicKey, print_own: bool) -> Result<i32> {
+    let env = guest.env;
+    ssh::ensure_key(env)?;
+    if !ssh::authorize(env, key)? {
+        eprintln!("Key {} is already authorized.", key.fingerprint);
+    }
+    refresh_access(guest, Some(key))?;
+    if print_own {
+        print_own_key(env);
+    }
+    client_details(
+        env,
+        "Connect an SSH client with this key",
+        &key.path.with_extension(""),
+        true,
+    );
+    Ok(0)
+}
+
+/// Apply stored SSH access now on a running guest, or report the next `up`.
+fn refresh_access(guest: &Guest<'_>, added: Option<&ssh::PublicKey>) -> Result<()> {
+    if guest.state()?.0 != State::Running {
+        eprintln!(
+            "SSH access will be updated on the next {}.",
+            hint(&guest.env.name, "up")
+        );
+        return Ok(());
+    }
+    match added {
+        Some(key) if ssh::copy_id(guest, key)? => {
+            eprintln!("The running guest accepts key {}.", key.fingerprint);
+        }
+        _ => {
+            if added.is_some() && ui::verbose() {
+                eprintln!("ssh-copy-id was not used; installing through the engine.");
+            }
+            ssh::install_access(guest)?;
+            eprintln!("Updated guest SSH access.");
+        }
+    }
+    Ok(())
+}
+
+/// Dungeon's own key path and fingerprint on stdout, read by scripts.
+fn print_own_key(env: &Env) {
+    println!("{}", ssh::key_path(env).display());
+    if let Some(fingerprint) = ssh::fingerprint(env) {
+        println!("{fingerprint}");
+    }
+}
+
+/// None: ask again. Some(None): cancel. Some(Some(i)): zero-based choice.
+fn menu_choice(answer: &str, count: usize, names: &[&[&str]]) -> Option<Option<usize>> {
+    if answer.is_empty() {
+        return Some(None);
+    }
+    let named = |accepted: &&[&str]| accepted.iter().any(|n| n.eq_ignore_ascii_case(answer));
+    if let Some(index) = names.iter().position(named) {
+        return Some(Some(index));
+    }
+    match answer.parse::<usize>() {
+        Ok(n) if (1..=count).contains(&n) => Some(Some(n - 1)),
+        _ => None,
+    }
+}
+
+/// Copyable connection fields. `private` is Dungeon's generated key or, with
+/// `own`, the private key inferred from a selected `.pub`; neither is read.
+fn client_details(env: &Env, title: &str, private: &Path, own: bool) {
+    let pin = ssh::host_fingerprint(env);
+    let test = match (own, &pin) {
+        (false, _) => hint(&env.name, "connect ssh"),
+        (true, None) => format!("available after {}", hint(&env.name, "up")),
+        (true, Some(_)) => test_command(env.config.ssh_port, private, &ssh::known_hosts(env))
+            .unwrap_or_else(|| "omitted: the key path cannot be shown as a shell word".into()),
+    };
+    let key = ui::clean(&private.display().to_string());
+    ui::section(title);
+    for (label, value) in [
+        ("Host", "127.0.0.1".to_string()),
+        ("Port", env.config.ssh_port.to_string()),
+        ("User", "dungeon".to_string()),
+        (
+            "Key file",
+            if own {
+                format!("{key} (inferred from the .pub name)")
+            } else {
+                key
+            },
+        ),
+        (
+            "Host key",
+            pin.unwrap_or_else(|| format!("pinned on the next {}", hint(&env.name, "up"))),
+        ),
+        ("Test", test),
+    ] {
+        eprintln!("  {}  {value}", ui::dim(&format!("{label:<8}")));
+    }
+    if own {
+        eprintln!(
+            "Optional alias and SSH config: {}.",
+            hint(&env.name, "connect info")
+        );
+    }
+}
+
+fn customize(env: &Env) {
+    eprintln!(
+        "Optional: use your own SSH key instead with {}.",
+        hint(&env.name, "connect key")
+    );
+}
+
+/// A copyable login check that uses only the selected identity and Dungeon's
+/// pinned host key: no host SSH config, agent or other identities. None when a
+/// path is not UTF-8 or contains control characters.
+fn test_command(port: u16, identity: &Path, known_hosts: &Path) -> Option<String> {
+    Some(format!(
+        "ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none \
+         -o StrictHostKeyChecking=yes -o UserKnownHostsFile={} -p {port} -i {} dungeon@127.0.0.1",
+        shell_path(known_hosts)?,
+        shell_path(identity)?
+    ))
+}
+
+/// A path as one shell word; None when it is not UTF-8 or has control characters.
+fn shell_path(path: &Path) -> Option<String> {
+    path.to_str()
+        .filter(|text| !text.chars().any(char::is_control))
+        .map(shell_word)
+}
+
+fn shell_word(text: &str) -> String {
+    if !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-+@~".contains(c))
+    {
+        text.to_string()
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
+}
+
 fn require_ssh(env: &Env) -> Result<()> {
     if !ssh::config_path(env).exists() {
         return Err(Error::new(format!(
@@ -1264,8 +1698,8 @@ fn status(guest: &Guest<'_>) -> Result<i32> {
     if reachable {
         println!(
             "             reachable: {}, {}, {}",
+            hint(&env.name, "connect"),
             hint(&env.name, "ssh"),
-            hint(&env.name, "code"),
             hint(&env.name, "tunnel PORT")
         );
     } else {
@@ -1375,8 +1809,9 @@ fn attach(guest: &Guest<'_>, port: u16, workdir: &str) -> Result<i32> {
     let guest_version = guest_version.trim();
     if guest_version.is_empty() {
         return Err(Error::new(format!(
-            "guest OpenCode is not installed: run {}",
-            hint(&env.name, "update harness opencode")
+            "guest OpenCode is not installed: run {} (or open it with {})",
+            hint(&env.name, "update harness opencode"),
+            hint(&env.name, "--harness opencode")
         )));
     }
     let (client, host_version) = attach_client(version_number(guest_version))?;
@@ -1493,6 +1928,61 @@ fn ignore_interrupts() {
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn menu_choice_needs_an_explicit_number_and_enter_cancels() {
+        use super::{Client, menu_choice, menu_order};
+        assert_eq!(menu_choice("", 2, &[]), Some(None));
+        assert_eq!(menu_choice("1", 2, &[]), Some(Some(0)));
+        assert_eq!(menu_choice("2", 2, &[]), Some(Some(1)));
+        for retry in ["0", "3", "y", "yes", "-1", "1 2"] {
+            assert_eq!(menu_choice(retry, 2, &[]), None, "{retry}");
+        }
+        let names: [&[&str]; 2] = [&["ssh"], &["attach", "tui"]];
+        assert_eq!(menu_choice("SSH", 2, &names), Some(Some(0)));
+        assert_eq!(menu_choice("TUI", 2, &names), Some(Some(1)));
+        assert_eq!(menu_choice("code", 2, &names), None);
+        let sessions: Vec<Client> = Client::ALL.into_iter().filter(|c| c.is_session()).collect();
+        assert_eq!(
+            sessions,
+            [Client::Ssh, Client::Attach],
+            "sessions listed first"
+        );
+        assert_eq!(menu_order(None), Client::ALL);
+        assert_eq!(menu_order(None)[0], Client::Ssh, "no-setup route first");
+        let preferred = menu_order(Some(Client::Vscode));
+        assert_eq!(preferred[0], Client::Vscode);
+        assert_eq!(preferred.len(), Client::ALL.len());
+        assert_eq!(
+            super::shell_word("/home/me/.ssh/id_ed25519"),
+            "/home/me/.ssh/id_ed25519"
+        );
+        assert_eq!(
+            super::shell_word("/home/me/my key's"),
+            r"'/home/me/my key'\''s'"
+        );
+        let known = std::path::Path::new("/cfg/known_hosts");
+        let test = super::test_command(42000, std::path::Path::new("/k/my key"), known).unwrap();
+        assert_eq!(
+            test,
+            "ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none \
+             -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/cfg/known_hosts \
+             -p 42000 -i '/k/my key' dungeon@127.0.0.1"
+        );
+        assert!(super::test_command(1, std::path::Path::new("/k/a\nb"), known).is_none());
+        let config = std::path::Path::new("/home/me/my cfg/envs/w/ssh_config");
+        assert_eq!(
+            super::shell_path(config).unwrap(),
+            "'/home/me/my cfg/envs/w/ssh_config'"
+        );
+        assert!(super::shell_path(std::path::Path::new("/a/\x1b[31m")).is_none());
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let lossy = std::ffi::OsStr::from_bytes(b"/k/\xff");
+            assert!(super::test_command(1, std::path::Path::new(lossy), known).is_none());
+        }
+    }
+
     #[test]
     fn sign_in_answers_follow_the_menu_shown_for_the_harness() {
         use super::{Auth, auth_answer};

@@ -26,7 +26,7 @@ pub(crate) fn config_path(env: &Env) -> PathBuf {
     env.dir.join("ssh_config")
 }
 
-fn known_hosts(env: &Env) -> PathBuf {
+pub(crate) fn known_hosts(env: &Env) -> PathBuf {
     env.dir.join("known_hosts")
 }
 
@@ -125,9 +125,23 @@ pub(crate) fn extra_keys(env: &Env) -> Result<String> {
     }
 }
 
-pub(crate) fn add_key(env: &Env, path: &Path) -> Result<()> {
+/// A validated Ed25519 public key. `line` is `ssh-ed25519 BASE64` without the
+/// file's comment, so nothing else from the file reaches the guest.
+#[derive(Clone)]
+pub(crate) struct PublicKey {
+    pub(crate) path: PathBuf,
+    pub(crate) line: String,
+    pub(crate) fingerprint: String,
+}
+
+/// Read one `.pub` file. Only the named public key file is opened.
+pub(crate) fn read_public_key(path: &Path) -> Result<PublicKey> {
     if path.extension().is_none_or(|ext| ext != "pub") {
         return Err(Error::new("expected an Ed25519 .pub file"));
+    }
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_file() || meta.len() > 16 * 1024 {
+        return Err(Error::new("expected one Ed25519 public key"));
     }
     let text = std::fs::read_to_string(path)?;
     let line = host_key_line(&text)
@@ -135,16 +149,125 @@ pub(crate) fn add_key(env: &Env, path: &Path) -> Result<()> {
         .ok_or_else(|| Error::new("expected one Ed25519 public key"))?;
     let mut check = keygen();
     check.args(["-lf", "-"]);
-    if !capture(check, Some(line.as_bytes()), 10)?.0.success() {
-        return Err(Error::new("invalid Ed25519 public key"));
+    let (status, out) = capture(check, Some(line.as_bytes()), 10)?;
+    let fingerprint = out.split_whitespace().nth(1).map(str::to_string);
+    match fingerprint {
+        Some(fingerprint) if status.success() => Ok(PublicKey {
+            path: std::path::absolute(path)?,
+            line,
+            fingerprint,
+        }),
+        _ => Err(Error::new("invalid Ed25519 public key")),
     }
+}
+
+/// Ed25519 keys among the regular `*.pub` files directly in `dir`. Symlinks
+/// and other files are never opened.
+pub(crate) fn public_keys(dir: &Path) -> Vec<PublicKey> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut keys: Vec<PublicKey> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|entry| read_public_key(&entry.path()).ok())
+        .collect();
+    keys.sort_by(|a, b| a.path.cmp(&b.path));
+    keys
+}
+
+/// Persist an additional key for every future `up`; false if already present.
+pub(crate) fn authorize(env: &Env, key: &PublicKey) -> Result<bool> {
     let mut keys = extra_keys(env)?;
-    if !keys.lines().any(|key| key == line) {
-        keys.push_str(&line);
-        keys.push('\n');
-        write_private(&env.dir.join("extra_keys"), keys.as_bytes())?;
+    if keys.lines().any(|line| line == key.line) {
+        return Ok(false);
     }
-    Ok(())
+    keys.push_str(&key.line);
+    keys.push('\n');
+    write_private(&env.dir.join("extra_keys"), keys.as_bytes())?;
+    Ok(true)
+}
+
+const HAS_KEY: &str = r#"grep -qxF -- "$1" "$HOME/.dungeon/authorized_keys""#;
+
+/// Paths that ssh-copy-id's internal `eval` cannot misread.
+fn plain_path(path: &Path) -> bool {
+    path.to_str().is_some_and(|text| {
+        text.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-+@".contains(c))
+    })
+}
+
+fn copy_id_args(env: &Env, key_file: &Path) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = vec!["-f".into(), "-i".into(), key_file.into()];
+    for arg in ["-t", ".dungeon/authorized_keys", "-F"] {
+        args.push(arg.into());
+    }
+    args.push(config_path(env).into());
+    for option in ["BatchMode=yes", "ConnectTimeout=5"] {
+        args.extend(["-o".into(), option.into()]);
+    }
+    args.push(alias(env).into());
+    args
+}
+
+/// Usage text must offer `-t` (target file) and `-F` (pinned config).
+fn copy_id_compatible() -> bool {
+    let usage = Command::new("ssh-copy-id")
+        .arg("-h")
+        .env_remove("SSH_AUTH_SOCK")
+        .stdin(std::process::Stdio::null())
+        .output();
+    usage.is_ok_and(|out| {
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        text.contains("[-t ") && text.contains("[-F ")
+    })
+}
+
+/// Add one key to a running guest with the system `ssh-copy-id` over
+/// Dungeon's pinned config. Returns false when the caller should install
+/// through the engine instead: the presence check errored, ssh-copy-id is
+/// missing or too old, a path is not plain, or the copy failed.
+pub(crate) fn copy_id(guest: &Guest<'_>, key: &PublicKey) -> Result<bool> {
+    let env = guest.env;
+    // -f skips ssh-copy-id's own duplicate check, so check first. Only grep's
+    // "no match" (1) allows a copy; any other failure uses the engine install.
+    match guest.script(HAS_KEY, &[&key.line], None, 30) {
+        Ok((status, _)) if status.code() == Some(0) => return Ok(true),
+        Ok((status, _)) if status.code() == Some(1) => {}
+        _ => return Ok(false),
+    }
+    if !known_hosts(env).exists() || !plain_path(&config_path(env)) || !copy_id_compatible() {
+        return Ok(false);
+    }
+    let file = tempfile::Builder::new()
+        .prefix("copy-id-")
+        .suffix(".pub")
+        .tempfile_in(&env.dir)
+        .and_then(|mut file| {
+            std::io::Write::write_all(&mut file, format!("{}\n", key.line).as_bytes())?;
+            Ok(file)
+        });
+    let Ok(file) = file else {
+        return Ok(false);
+    };
+    let mut command = Command::new("ssh-copy-id");
+    command
+        .env_remove("SSH_AUTH_SOCK")
+        .args(copy_id_args(env, file.path()));
+    Ok(matches!(capture(command, None, 60), Ok((status, _)) if status.success()))
+}
+
+/// The pinned guest host key fingerprint, once `up` has run.
+pub(crate) fn host_fingerprint(env: &Env) -> Option<String> {
+    let path = known_hosts(env);
+    if !path.exists() {
+        return None;
+    }
+    let output = keygen().arg("-lf").arg(path).output().ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.split_whitespace().nth(1).map(str::to_string)
 }
 
 /// Install the client public key in the guest and pin the guest host key.
@@ -418,6 +541,42 @@ mod tests {
     }
 
     #[test]
+    fn copy_id_targets_the_dungeon_file_through_the_pinned_config_only() {
+        let env = demo_env();
+        let args: Vec<String> =
+            copy_id_args(&env, Path::new("/cfg/dungeon/envs/demo/copy-id-x.pub"))
+                .into_iter()
+                .map(|a| a.into_string().unwrap())
+                .collect();
+        assert_eq!(
+            args.join(" "),
+            "-f -i /cfg/dungeon/envs/demo/copy-id-x.pub -t .dungeon/authorized_keys \
+             -F /cfg/dungeon/envs/demo/ssh_config -o BatchMode=yes -o ConnectTimeout=5 dungeon-demo"
+        );
+        assert!(plain_path(Path::new(
+            "/home/me/.config/dungeon/envs/a-1/ssh_config"
+        )));
+        for bad in ["/home/me/my keys/x", "/a/$(x)", "/a/\"q", "/a/'q", "/a/`x`"] {
+            assert!(!plain_path(Path::new(bad)), "{bad}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn key_choices_skip_symlinks_and_files_without_exactly_one_ed25519_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let key =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQ9bVbVf3H8a0gq1n1k2P3d9jvX0bJkYw9fX7bH5S2c";
+        std::fs::write(dir.path().join("rsa.pub"), "ssh-rsa AAAAB3Nza me").unwrap();
+        std::fs::write(dir.path().join("id_ed25519"), "PRIVATE").unwrap();
+        std::fs::write(dir.path().join("two.pub"), format!("{key} a\n{key} b\n")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("id_ed25519"), dir.path().join("link.pub"))
+            .unwrap();
+        assert!(public_keys(dir.path()).is_empty());
+        assert!(public_keys(&dir.path().join("missing")).is_empty());
+    }
+
+    #[test]
     fn host_keys_are_strictly_parsed() {
         let key = "AAAAC3NzaC1lZDI1NTE5AAAAIGQ9bVbVf3H8a0gq1n1k2P3d9jvX0bJkYw9fX7bH5S2c";
         assert_eq!(
@@ -430,9 +589,8 @@ mod tests {
         assert!(host_key_line("").is_none());
     }
 
-    #[test]
-    fn config_is_loopback_key_only_and_pinned() {
-        let env = Env {
+    fn demo_env() -> Env {
+        Env {
             name: "demo".into(),
             dir: "/cfg/dungeon/envs/demo".into(),
             config: Config {
@@ -446,7 +604,12 @@ mod tests {
                 harnesses: vec![],
                 auth_setup: vec![],
             },
-        };
+        }
+    }
+
+    #[test]
+    fn config_is_loopback_key_only_and_pinned() {
+        let env = demo_env();
         let text = render_config(&env);
         for line in [
             "Host dungeon-demo",

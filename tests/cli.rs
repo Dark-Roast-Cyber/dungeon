@@ -36,6 +36,9 @@ case "$1" in
   rm) rm "$s/container" ;;
   exec)
     case "$*" in
+      *"grep -qxF"*) eval "key=\${$#}"
+        [ ! -e "$s/grep-broken" ] || exit 127
+        cat "$s/stdin" "$s/copied" 2>/dev/null | grep -qxF -- "$key" ;;
       *"auth login"*|*"login --device-auth"*) [ ! -e "$s/login-failed" ] || exit 17 ;;
       *"opencode --version"*) echo "opencode v2.6.3" ;;
       *ssh_host_ed25519_key.pub*) echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQ9bVbVf3H8a0gq1n1k2P3d9jvX0bJkYw9fX7bH5S2c dungeon-guest" ;;
@@ -63,6 +66,17 @@ echo "ssh-ed25519 AAAAsynthetic dungeon" > "$f.pub"
 "#;
 
 const SSH: &str = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$FAKE/ssh-calls\"\n";
+
+const COPY_ID: &str = r#"#!/bin/sh
+[ "$1" = -h ] && { echo "Usage: ssh-copy-id [-i [identity_file]] [-t target_path] [-F ssh_config] [[-o ssh_option] ...] [-p port] [user@]hostname"; exit 1; }
+printf '%s\n' "$*" >> "$FAKE/copy-id-calls"
+cat "$3" >> "$FAKE/copied"
+"#;
+
+const OLD_COPY_ID: &str = r#"#!/bin/sh
+[ "$1" = -h ] && { echo "Usage: ssh-copy-id [-i [identity_file]] [-p port] [[-o ssh_option] ...] [user@]hostname" >&2; exit 1; }
+printf '%s\n' "$*" >> "$FAKE/copy-id-calls"
+"#;
 
 struct Fixture {
     _root: tempfile::TempDir,
@@ -106,6 +120,12 @@ impl Fixture {
             fake,
             tools,
         }
+    }
+
+    fn tool(&self, name: &str, body: &str) {
+        let path = self.tools.join(name);
+        fs::write(&path, body).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -859,7 +879,7 @@ fn lifecycle_updates_status_and_destroy() {
         "127.0.0.1:42999 key-only",
         "claude: 2.1.0, not logged in: `dungeon login claude`",
         "codex: not installed: `dungeon update harness codex`",
-        "reachable",
+        "reachable: `dungeon connect`",
     ] {
         assert!(status.contains(text), "missing {text}: {status}");
     }
@@ -892,4 +912,241 @@ fn ssh_commands_use_only_the_private_config() {
     assert!(calls.contains("-L 127.0.0.1:18080:127.0.0.1:8080"));
     let printed = f.ok(&["ssh-config"]);
     assert!(printed.contains("Host dungeon-default") && printed.contains("Include"));
+}
+
+#[test]
+fn added_keys_persist_and_reach_a_running_guest_through_ssh_copy_id() {
+    let f = Fixture::new();
+    f.init();
+    let key = |c: char| {
+        format!(
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{}",
+            c.to_string().repeat(43)
+        )
+    };
+    let file = |name: &str, c: char| {
+        let path = f.root.join(format!("{name}.pub"));
+        fs::write(&path, format!("{} me@{name}\n", key(c))).unwrap();
+        path.display().to_string()
+    };
+    let (laptop, phone, tablet) = (file("laptop", 'A'), file("phone", 'B'), file("tablet", 'C'));
+    let rsa = f.root.join("rsa.pub");
+    fs::write(&rsa, "ssh-rsa AAAAB3NzaC1yc2E me\n").unwrap();
+    assert!(
+        f.err(&["key", "--add", &rsa.display().to_string()])
+            .contains("Ed25519")
+    );
+    assert!(f.err(&["key", "--add"]).contains("requires a terminal"));
+    assert!(!f.env_dir().join("extra_keys").exists());
+
+    let stopped = f.ok(&["key", "--add", &laptop]);
+    assert!(stopped.contains("next `dungeon up`"), "{stopped}");
+    assert!(stopped.contains(&format!(
+        "{}/laptop (inferred from the .pub name",
+        f.root.display()
+    )));
+    assert!(stopped.contains("available after `dungeon up`") && !stopped.contains("ssh -F"));
+    let relative = f.ok(&["key", "--add", "../../laptop.pub"]);
+    let absolute = format!("{}/work/app/../../laptop (inferred", f.root.display());
+    assert!(relative.contains(&absolute), "{relative}");
+    let generated = f.env_dir().join("id_ed25519").display().to_string();
+    let out = f.run(&["key", "--add", &laptop]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        stdout,
+        format!("{generated}\nSHA256:synthetic\n"),
+        "script stdout kept"
+    );
+    f.ok(&["up"]);
+    assert!(f.read("stdin").ends_with(&format!("{}\n", key('A'))));
+
+    f.tool("ssh-copy-id", COPY_ID);
+    let running = f.ok(&["key", "--add", &phone]);
+    let config = f.env_dir().join("ssh_config").display().to_string();
+    let calls = f.read("copy-id-calls");
+    assert!(calls.starts_with(&format!("-f -i {}/copy-id-", f.env_dir().display())));
+    assert!(calls.ends_with(&format!(
+        ".pub -t .dungeon/authorized_keys -F {config} -o BatchMode=yes -o ConnectTimeout=5 dungeon-default\n"
+    )));
+    assert_eq!(
+        f.read("copied"),
+        format!("{}\n", key('B')),
+        "only normalized key material"
+    );
+    assert!(
+        !f.read("stdin").contains(&key('B')),
+        "no engine rewrite needed"
+    );
+    let leftovers = fs::read_dir(f.env_dir()).unwrap().flatten();
+    assert!(
+        !leftovers
+            .into_iter()
+            .any(|e| e.file_name().to_string_lossy().starts_with("copy-id-"))
+    );
+    for expected in [
+        "127.0.0.1",
+        "42999",
+        "SHA256:synthetic",
+        "/phone (inferred from the .pub name",
+        &format!(
+            "ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=yes \
+             -o UserKnownHostsFile={}/known_hosts -p 42999 -i {}/phone dungeon@127.0.0.1",
+            f.env_dir().display(),
+            f.root.display()
+        ),
+    ] {
+        assert!(running.contains(expected), "{expected}: {running}");
+    }
+
+    assert!(
+        f.ok(&["key", "--add", &phone])
+            .contains("already authorized")
+    );
+    assert_eq!(
+        f.read("copy-id-calls").lines().count(),
+        1,
+        "no duplicate copy"
+    );
+
+    f.tool("ssh-copy-id", OLD_COPY_ID);
+    f.ok(&["key", "--add", &tablet]);
+    assert_eq!(
+        f.read("copy-id-calls").lines().count(),
+        1,
+        "incompatible ssh-copy-id unused"
+    );
+    assert!(
+        f.read("stdin").contains(&key('C')),
+        "engine install fallback"
+    );
+    f.tool("ssh-copy-id", COPY_ID);
+    fs::write(f.fake.join("grep-broken"), "").unwrap();
+    let desk = file("desk", 'D');
+    f.ok(&["key", "--add", &desk]);
+    assert_eq!(
+        f.read("copy-id-calls").lines().count(),
+        1,
+        "a failed presence check never copies"
+    );
+    assert!(
+        f.read("stdin").contains(&key('D')),
+        "engine install after a check error"
+    );
+    let extra = fs::read_to_string(f.env_dir().join("extra_keys")).unwrap();
+    let all: String = "ABCD".chars().map(|c| format!("{}\n", key(c))).collect();
+    assert_eq!(extra, all);
+
+    f.ok(&["key", "--clear-extra"]);
+    assert_eq!(f.read("stdin"), "ssh-ed25519 AAAAsynthetic dungeon\n");
+}
+
+#[test]
+fn connect_routes_to_existing_handlers_and_starts_only_initialized_guests() {
+    let f = Fixture::new();
+    f.init();
+    let help = f.ok(&["connect", "--help"]);
+    let session = help.find("Session: OpenCode TUI").unwrap();
+    let setup = help
+        .find("Setup: print an `ssh -F` line to paste into OpenCode Desktop")
+        .unwrap();
+    assert!(session < setup, "sessions are listed before setup: {help}");
+    let menu = f.err(&["connect"]);
+    assert!(
+        menu.contains("`dungeon connect ssh|attach|opencode|vscode|info|key`"),
+        "{menu}"
+    );
+    assert!(
+        f.read("container").is_empty(),
+        "no destination, no lifecycle change"
+    );
+    for args in [
+        &["-d", "ghost", "connect"][..],
+        &["-d", "ghost", "connect", "info"],
+    ] {
+        let missing = f.err(args);
+        assert!(
+            missing.contains("does not exist; run `dungeon -d ghost connect` on a terminal"),
+            "{missing}"
+        );
+    }
+    assert!(!f.home.join(".config/dungeon/envs/ghost").exists());
+
+    let info = f.ok(&["connect", "info"]);
+    assert!(
+        f.read("container").starts_with("running|"),
+        "initialized guest started"
+    );
+    let create = f.read("create-args");
+    assert_eq!(create.lines().filter(|l| l.starts_with("type=")).count(), 2);
+    assert!(!f.read("calls").contains("login"), "no implicit sign-in");
+    let config = f.env_dir().join("ssh_config").display().to_string();
+    for expected in [
+        "42999",
+        &format!("{}/id_ed25519", f.env_dir().display()),
+        "SHA256:synthetic",
+        "`dungeon connect ssh`",
+        "Include ",
+        &format!("ssh -F {config} dungeon-default"),
+        "`dungeon connect key`",
+    ] {
+        assert!(info.contains(expected), "{expected}: {info}");
+    }
+
+    f.ok(&["down"]);
+    f.ok(&["connect", "ssh", "uname", "-a"]);
+    assert!(
+        f.read("container").starts_with("running|"),
+        "stopped guest restarted"
+    );
+    assert!(
+        f.read("ssh-calls")
+            .contains(&format!("-F {config} dungeon-default uname -a"))
+    );
+
+    let missing = f.run(&["connect", "vscode"]);
+    let missing = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        missing.contains("not on PATH") && missing.contains("Remote.SSH: Config File"),
+        "{missing}"
+    );
+    assert!(f.read("code-calls").is_empty());
+    f.tool(
+        "code",
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$FAKE/code-calls\"\n",
+    );
+    f.ok(&["connect", "vscode", "/workspace/app"]);
+    assert_eq!(
+        f.read("code-calls"),
+        "--remote ssh-remote+dungeon-default /workspace/app\n"
+    );
+
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQ9bVbVf3H8a0gq1n1k2P3d9jvX0bJkYw9fX7bH5S2c";
+    let laptop = f.root.join("laptop.pub");
+    fs::write(&laptop, format!("{key} me\n")).unwrap();
+    let own = f.ok(&["connect", "key", &laptop.display().to_string()]);
+    assert!(own.contains("inferred from the .pub name"), "{own}");
+    let extra = fs::read_to_string(f.env_dir().join("extra_keys")).unwrap();
+    assert_eq!(extra, format!("{key}\n"));
+    assert!(f.err(&["connect", "key"]).contains("requires a terminal"));
+
+    let g = Fixture::new();
+    let setup = g.ok(&["-d", "work", "init", "--ssh-port", "42996"]);
+    assert!(setup.contains("`dungeon -d work connect`"), "{setup}");
+    let named = g.run(&["-d", "work", "connect", "opencode"]);
+    assert!(named.status.success());
+    let work = g.home.join(".config/dungeon/envs/work/ssh_config");
+    assert_eq!(
+        String::from_utf8_lossy(&named.stdout),
+        format!("ssh -F {} dungeon-work\n", work.display()),
+        "only the pasteable command on stdout"
+    );
+    let hints = String::from_utf8_lossy(&named.stderr);
+    for expected in [
+        "\"Host or SSH command\"",
+        "Server name (optional): dungeon-work",
+        "Dungeon's key",
+        "`dungeon -d work connect info`",
+    ] {
+        assert!(hints.contains(expected), "{expected}: {hints}");
+    }
 }

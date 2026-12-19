@@ -156,6 +156,61 @@ impl Config {
     }
 }
 
+/// A `dungeon connect` destination; also the `connect` value in `defaults.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Client {
+    Opencode,
+    Attach,
+    Vscode,
+    Ssh,
+    Info,
+    Key,
+}
+
+impl Client {
+    /// Menu order: sessions, then client setup. A preferred client moves first.
+    pub(crate) const ALL: [Client; 6] = [
+        Client::Ssh,
+        Client::Attach,
+        Client::Opencode,
+        Client::Vscode,
+        Client::Info,
+        Client::Key,
+    ];
+
+    /// Menu answers besides the number; the first is the CLI name.
+    pub(crate) fn names(self) -> &'static [&'static str] {
+        match self {
+            Client::Ssh => &["ssh"],
+            Client::Attach => &["attach", "tui"],
+            Client::Opencode => &["opencode"],
+            Client::Vscode => &["vscode"],
+            Client::Info => &["info"],
+            Client::Key => &["key"],
+        }
+    }
+
+    /// True for clients that open a live session in this terminal.
+    pub(crate) fn is_session(self) -> bool {
+        matches!(self, Client::Ssh | Client::Attach)
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        self.names()[0]
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Client::Ssh => "SSH shell in this terminal",
+            Client::Attach => "OpenCode TUI in this terminal (or type tui)",
+            Client::Opencode => "OpenCode Desktop: print a line to paste as the server",
+            Client::Vscode => "VS Code Remote SSH: open it, or show setup",
+            Client::Info => "Other SSH clients: show details and optional alias",
+            Client::Key => "Optional: authorize your own SSH key",
+        }
+    }
+}
 /// User defaults in Dungeon's private `defaults.json`. `projects` holds
 /// overrides keyed by canonical host directory; the most specific one applies
 /// to that directory and everything below it. Values are data only.
@@ -171,6 +226,9 @@ pub(crate) struct Defaults {
     /// Additional harnesses installed with it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) harnesses: Vec<Harness>,
+    /// Client listed first (marked preferred) by `dungeon connect`; never launched automatically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) connect: Option<Client>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) projects: std::collections::BTreeMap<PathBuf, Defaults>,
 }
@@ -215,6 +273,7 @@ impl Defaults {
             image: self.image.clone(),
             harness: self.harness,
             harnesses: self.harnesses.clone(),
+            connect: self.connect,
             projects: Default::default(),
         };
         let found = dir.and_then(|dir| {
@@ -226,6 +285,7 @@ impl Defaults {
         if let Some((_, project)) = found {
             resolved.image = project.image.clone().or(resolved.image);
             resolved.harness = project.harness.or(resolved.harness);
+            resolved.connect = project.connect.or(resolved.connect);
             resolved.harnesses.extend(&project.harnesses);
         }
         resolved.harnesses.sort();
@@ -649,6 +709,33 @@ mod tests {
         );
         assert_eq!(d.resolve(Some(Path::new("/srcx"))), d.resolve(None));
         assert!(serde_json::from_str::<Defaults>(r#"{"command":"x"}"#).is_err());
+    }
+
+    #[test]
+    fn preferred_connect_client_follows_project_precedence() {
+        let d: Defaults = serde_json::from_str(
+            r#"{"connect":"ssh","projects":{"/src":{"connect":"vscode"},"/src/app":{}}}"#,
+        )
+        .unwrap();
+        assert_eq!(d.resolve(None).connect, Some(Client::Ssh));
+        assert_eq!(
+            d.resolve(Some(Path::new("/src/lib"))).connect,
+            Some(Client::Vscode)
+        );
+        assert_eq!(
+            d.resolve(Some(Path::new("/src/app"))).connect,
+            Some(Client::Ssh)
+        );
+        assert!(serde_json::from_str::<Defaults>(r#"{"connect":"browser"}"#).is_err());
+        for client in Client::ALL {
+            use clap::ValueEnum;
+            let name = client.to_possible_value().unwrap();
+            assert_eq!(name.get_name(), client.name());
+            assert_eq!(
+                serde_json::to_string(&client).unwrap(),
+                format!("\"{}\"", client.name())
+            );
+        }
     }
 
     #[test]
