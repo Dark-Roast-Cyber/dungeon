@@ -15,6 +15,17 @@ Breaking change: OpenShell-era configurations and guests are neither read nor mi
   and replay their output only on failure; `dungeon --verbose ...` streams it. Colour is used
   only on a terminal without `NO_COLOR` or `TERM=dumb`. Setup offers Codex browser
   sign-in (`--auth browser`) for organisations that disable device codes.
+- `dungeon connect` offers a menu grouping terminal sessions (SSH shell, OpenCode TUI)
+  apart from SSH client setup. It accepts numbers or names. It also accepts direct
+  `connect ssh|attach|opencode|vscode|info|key` destinations that reuse existing commands
+  and start an existing stopped guest. On a terminal it can create a missing dungeon
+  after `yes`, using no projects and a generated key. `defaults.json` `connect` sets the
+  menu's first entry. `code` explains Remote SSH setup when VS Code's CLI is missing.
+  `connect opencode` prints one pasteable `ssh -F CONFIG dungeon-NAME` line on stdout
+  for OpenCode Desktop's "Host or SSH command" field.
+- `key --add` without a file offers a choice of your `~/.ssh` Ed25519 public keys.
+  It installs the key with `ssh-copy-id` on a running guest, falling back to the engine,
+  and prints connection details for SSH GUI clients such as OpenCode servers.
 
 - One Rust CLI drives the engine CLI through a single command boundary. `init`
   auto-selects a usable Podman, then Docker, with `--engine` / `DUNGEON_ENGINE`.

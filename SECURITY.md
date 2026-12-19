@@ -77,9 +77,20 @@ host shell commands. Configuration and engine output are never evaluated.
 - Each environment has its own passphrase-less ed25519 client key (file mode 0600
   under Dungeon's private directory). Anyone who can read that file can enter the
   guest. `dungeon key --rotate` replaces the key and installs it immediately when the
-  guest is running. `key --add FILE.pub` authorizes additional Ed25519 keys for
-  the same account. Rotation leaves those keys in place; `key --clear-extra`
-  removes them. Revocation affects new connections, not existing sessions.
+  guest is running. `key --add [FILE.pub]` authorizes additional Ed25519 keys for
+  the same account. Without a file it lists regular `~/.ssh/*.pub` Ed25519 keys
+  (symlinks skipped, private keys never opened) and authorizes only a numbered
+  choice. Only the normalized `ssh-ed25519 KEY` line is stored, without the comment.
+  On a running guest Dungeon first checks the guest file through the engine. It
+  appends the key with the system `ssh-copy-id -f -t .dungeon/authorized_keys -F`
+  (Dungeon's pinned config, no agent) only when that check reports the key absent,
+  the tool's help offers those options and the paths need no quoting. Any other
+  result installs it through the engine. Every `up` rewrites the file from the
+  generated and stored keys. The printed private key path is inferred from the
+  `.pub` name and never opened. The printed test command uses only that identity
+  and the pinned `known_hosts` (`-F /dev/null`, no agent). It is omitted when the
+  path cannot be shown as a shell word. Rotation leaves those keys in place;
+  `key --clear-extra` removes them. Revocation affects new connections, not existing sessions.
 - The guest host key is created in the persistent home and read through the engine
   (not over the network), then pinned in a private `known_hosts` file with
   `StrictHostKeyChecking yes`. The guest user can replace its own host key. The next `up`

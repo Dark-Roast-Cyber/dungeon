@@ -18,7 +18,8 @@ developer / VS Code / host OpenCode UI
 - `env`: private per-environment configuration, project validation and cwd mapping.
 - `engine`: engine selection, the single engine command boundary, image build,
   container create arguments, lifecycle and guest exec.
-- `ssh`: client key, host-key pinning, private `ssh_config`, `ssh` invocation.
+- `ssh`: client key, host-key pinning, private `ssh_config`, `ssh` invocation,
+  validation of additional public keys and their `ssh-copy-id` install.
 - `import`: reviewed OpenCode static-config snapshot.
 - `update`: rebuild the source-installed CLI using its installer receipt.
 - `copy`: one-time project copy (`project add --copy`), walked without following symlinks.
@@ -106,6 +107,19 @@ sshd host key in the home volume once, then execs key-only `sshd` as that user.
 At `init`, `auto` probes `podman info`, then `docker version` (each with a 20-second
 deadline) and records the first that succeeds. An explicit `--engine` or `DUNGEON_ENGINE`
 must succeed. The recorded engine is used from then on, with no fallback.
+
+## Connect
+
+`connect` is a menu over existing handlers (`attach`, `code`, `ssh`, `key --add`)
+plus printed SSH details. Except for `key` and `attach` (which runs `up` itself),
+it runs `up` when the guest is not running. `up` creates or starts the configured
+container and refuses configuration drift. It adds no mounts and performs no login.
+The menu order and names come from `env::Client`: sessions (`ssh`, `attach`) come
+first, then client setup. `defaults.json` `connect` moves one
+client to the top. Only the interactive menu creates a missing dungeon, after the
+user types `yes`. It uses the same `create` path as `init`, and nothing is created
+before cancelling the personal-key picker or choosing `attach`, which needs
+OpenCode in the guest.
 
 ## Attach
 

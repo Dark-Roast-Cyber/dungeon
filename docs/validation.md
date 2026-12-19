@@ -34,7 +34,13 @@ builds for four targets, and npm tarball assembly.
   untouched pass-through arguments (`ssh -vvv`, `run claude --verbose`);
 - a failed build that reports its step and replays the output once, without
   escape codes or carriage returns when stderr is not a terminal;
-- Codex `--auth browser`, and an import review that lists every nested file.
+- Codex `--auth browser`, and an import review that lists every nested file;
+- `key --add`: refusal of RSA keys and of the chooser without a terminal,
+  persistence while stopped, a synthetic `ssh-copy-id` given only the normalized
+  key in a removed temporary file with the pinned config and Dungeon target, no
+  duplicate copy, engine fallback for an `ssh-copy-id` without `-t`/`-F` or a
+  failed presence check, unchanged stdout for an explicit file, an isolated test
+  command, and revocation.
 
 Unit tests cover build-step parsing, size formatting, control-character
 replacement in displayed names, sign-in menu answers and the OAuth forward's
@@ -160,3 +166,133 @@ port still reported `Address already in use`.
 Not exercised live: a failing real build, BuildKit or Docker step output, the
 restyled sign-in menu with a real vendor login, tunnel failure messages while
 a vendor CLI holds the terminal, and `podman pull` of a custom image.
+
+### SSH key helper (2026-12-19)
+
+30 unit, 20 CLI and 3 install-helper tests passed. Under a pseudo-terminal with
+synthetic keys and a stub engine (no guest), `key --add` listed only regular
+Ed25519 `.pub` files with real `ssh-keygen` fingerprints. It skipped RSA keys
+and a symlink to a private key, and replaced a control character in a name.
+Enter cancelled without changes, invalid answers asked again, and a number
+stored the key without its comment. The chooser prints the selected key's
+details only, not Dungeon's own key path and fingerprint; an explicit
+`--add FILE.pub` keeps those two stdout lines for scripts.
+
+Live checks used a disposable rootless Podman guest, a pseudo-terminal,
+two synthetic keys and the system `ssh-copy-id`:
+
+- the printed SSH command logged in with the selected key and pinned host
+  key, bypassing host SSH configuration and the agent;
+- adding it again left the guest file at two lines;
+- after `recreate` the selected key still logged in;
+- after `key --clear-extra` the selected key was refused and the generated
+  key still worked;
+- with `ssh-copy-id` removed from `PATH`, the engine fallback installed a
+  second key, which logged in and was revoked by `--clear-extra`.
+
+No OpenCode, VS Code or other GUI client was tested.
+
+### Connect menu (2026-12-19)
+
+30 unit, 21 CLI and 3 install-helper tests passed. The synthetic CLI test
+covers:
+
+- refusal without a terminal and without a destination, with no lifecycle change;
+- an unknown named dungeon refused;
+- `connect info` starting an initialized guest with only its configured mount
+  and no login, then printing Dungeon's key, port, pin, `Include` line and
+  `ssh -F` fallback;
+- `connect ssh` restarting a stopped guest and running the private `ssh -F`;
+- `connect vscode` reusing `code`;
+- `connect key FILE.pub` storing the key;
+- `-d work connect opencode` printing manual details and `-d work` hints.
+
+Under a pseudo-terminal with a stub engine, Enter cancelled the menu,
+invalid answers asked again, and choice 6 opened the key picker, which also
+cancelled without changing stored keys.
+
+On a disposable rootless Podman dungeon, cancelling left the container
+absent. Choosing OpenCode Desktop started it and printed the SSH details.
+`connect info` showed the alias and config, `connect ssh id -un` returned
+`dungeon`, and the menu authorized a synthetic key. After a stop,
+`connect vscode` restarted the guest and passed the alias to a stand-in
+`code` launcher that connected over real SSH. The guest was destroyed.
+No GUI client or real OpenCode terminal UI was exercised in this run.
+
+### Connect UX pass (2026-12-19)
+
+31 unit, 21 CLI and 3 install-helper tests passed. Unit tests cover:
+
+- number and case-insensitive name answers;
+- menu order with a preferred client;
+- `defaults.json` `connect` project precedence;
+- name and serialization agreement.
+
+The CLI test covers:
+
+- a missing dungeon refused by a bare non-terminal `connect` and by a named
+  destination, creating nothing;
+- short generated-key details;
+- the `connect ssh` test hint;
+- VS Code guidance without `code` on `PATH`, which launches nothing.
+
+Under a pseudo-terminal with a copy of the synthetic engine and a scratch
+`HOME`, `-d fresh connect` on a missing dungeon behaved as follows:
+
+- choosing `key` and then cancelling the picker, choosing `attach`, and
+  answering `y` instead of `yes` each created nothing;
+- `zzz` showed invalid-choice feedback;
+- `INFO` matched case-insensitively;
+- `yes` created the dungeon from defaults, built and started it with only
+  the home volume, pinned the host key and printed the details;
+- a `defaults.json` `connect` of `opencode` listed it first as preferred.
+
+On rootless Podman, declining creation left no environment. After an invalid
+answer, `OpenCode` followed by `yes` created a guest with no shared projects
+or imported settings. `connect ssh id -un` and OpenSSH using the shared
+`ssh_config` both returned `dungeon`. The scratch home had no `~/.ssh`.
+The project preference took precedence over the user preference. With
+`code` absent, the CLI printed setup instructions. No GUI was tested,
+including VS Code's **Remote.SSH: Config File** setting.
+
+During first-run key selection, replacing a synthetic public key file at
+the creation prompt left the selected key unchanged. Creation saved the key
+without starting a container. After `up`, only the original of the two keys
+could log in. Adding the second key to the running guest enabled it, and
+`key --clear-extra` revoked both while Dungeon's generated key still worked.
+
+### Connect menu groups (2026-12-19)
+
+The menu now lists terminal sessions (`ssh`, `attach`) under "Open a session
+now" and client setup (`opencode`, `vscode`, `info`, `key`) under "Set up an
+SSH client". A preferred client appears alone under "Preferred". `tui`
+selects `attach`. `connect --help` uses the same order with "Session:" and
+"Setup:" labels.
+
+Unit and CLI tests cover:
+
+- answer matching, including `TUI` in any case;
+- session-first order;
+- the help order and the updated non-terminal hint.
+
+Under a pseudo-terminal with the synthetic engine:
+
+- an invalid answer asked again;
+- `TUI` reached the missing-dungeon `attach` refusal and created nothing;
+- `"connect": "vscode"` showed VS Code alone under "Preferred";
+- Enter cancelled.
+
+### OpenCode Desktop paste line (2026-12-19)
+
+`connect opencode` now writes exactly `ssh -F <quoted env ssh_config> dungeon-NAME`
+and a newline to stdout. Hints go to stderr. The CLI test checks that stdout
+byte for byte. A unit test checks quoting and that a path with a control
+character is refused, in which case nothing goes to stdout and the exit is 1.
+This follows a user report: `ssh -p 42022 dungeon@127.0.0.1` with the host
+agent and config failed with "Too many authentication failures". The paste line
+uses Dungeon's private config: `IdentitiesOnly`, `IdentityAgent none` and the
+pinned `known_hosts`. The installed release binary emitted just the expected
+command on stdout. OpenSSH connected as `dungeon` using that configuration.
+OpenCode's upstream Desktop SSH parser accepts `-F` and passes it to OpenSSH
+(`packages/desktop/plugins/ssh/command.js`, dev branch). The installed GUI's
+add-server flow was not tested.

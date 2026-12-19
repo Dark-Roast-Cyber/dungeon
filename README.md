@@ -58,7 +58,7 @@ processes but keeps the guest home and project copies. Copies never sync back.
 | Check status or list dungeons | `dungeon status` · `dungeon list` |
 | Choose another agent | `dungeon --harness codex` |
 | Open a shell or run a command | `dungeon shell` · `dungeon exec -- git status` |
-| Connect a client | `dungeon ssh` · `dungeon code` · `dungeon attach` |
+| Connect a client | `dungeon connect` · `dungeon ssh` · `dungeon code` · `dungeon attach` |
 | Stop or resume | `dungeon down` · `dungeon up` |
 | Update installed agents | `dungeon -d default update` |
 | Rebuild the guest system | `dungeon update system` |
@@ -103,10 +103,53 @@ inside an existing UI, use `dungeon tunnel PORT` with the actual callback port.
 <details>
 <summary><strong>Connect OpenCode, VS Code, or SSH</strong></summary>
 
-`dungeon attach` connects the host OpenCode UI to the guest server over SSH.
-With host npm, Dungeon installs its own stable client and refreshes it on a
-version mismatch. It leaves your global installation alone. Use
-`dungeon run opencode` for the guest CLI.
+Run `dungeon connect` (or `dungeon -d work connect`) for a menu. Type a number
+or a name (`tui` also selects `attach`). The menu has two groups: sessions that
+open in this terminal, and setup for SSH clients you run yourself. Choose
+**ssh** to open a shell with Dungeon's generated key. You don't need to create a
+key or edit SSH settings. Once the dungeon exists, you can use the names
+directly in scripts:
+
+```sh
+# Open a session in this terminal
+dungeon -d work connect ssh          # SSH shell (same as `ssh`)
+dungeon -d work connect attach       # OpenCode TUI attached over SSH (same as `attach`)
+# Set up an SSH client
+dungeon -d work connect opencode     # Print a line to paste into OpenCode Desktop's Add SSH server
+dungeon -d work connect vscode       # Open VS Code Remote SSH, or show its setup (same as `code`)
+dungeon -d work connect info         # Show details plus an optional ~/.ssh alias
+dungeon -d work connect key [FILE.pub]  # Optional: authorize your own Ed25519 key (same as `key --add`)
+```
+
+Choosing a client or requesting details starts the configured dungeon if
+needed. `connect key` can save a key while the guest is stopped; the next
+`up` installs it. Connecting never adds projects or signs in to a provider.
+On a terminal, the menu can create a missing dungeon after you type `yes`.
+The new dungeon has no shared projects and its own generated key. Named
+destinations refuse a missing dungeon.
+
+`connect opencode` prints only `ssh -F …/envs/work/ssh_config dungeon-work` on
+stdout, so you can pipe it to a clipboard tool, for example
+`dungeon -d work connect opencode | wl-copy`. Paste it into OpenCode Desktop's
+"Host or SSH command" field; `dungeon-work` is a suggested server name. The line
+uses Dungeon's key and pinned host key and disables your SSH agent. This avoids
+"Too many authentication failures" from a plain `ssh -p PORT dungeon@127.0.0.1`.
+Dungeon doesn't register the server. If a client won't accept `-F`, run
+`connect info`. It prints the host, port, user, key file and pinned host-key
+fingerprint, plus an optional `Include` alias.
+`connect key` shows the same fields for your own key, with the private key path
+inferred from the `.pub` name and a self-contained `ssh` test command. On a
+running guest it installs the key with `ssh-copy-id` when available, otherwise
+through the engine.
+
+Without VS Code's `code` command, `connect vscode` explains the setup instead.
+Install Remote - SSH, then add the `Include` line below or set the extension's
+**Remote.SSH: Config File** setting to `~/.config/dungeon/ssh_config`.
+
+`attach` connects the host OpenCode UI to the guest server over SSH. With host
+npm, Dungeon installs its own stable client and refreshes it on a version
+mismatch. It leaves your global installation alone. Use `dungeon run opencode`
+for the guest CLI.
 
 For VS Code Remote SSH or plain `ssh dungeon-work`, add this line to
 `~/.ssh/config` once, adjusting it if you use a custom `XDG_CONFIG_HOME`:
@@ -116,9 +159,7 @@ Include ~/.config/dungeon/ssh_config
 ```
 
 ```sh
-dungeon -d work code                     # Open VS Code Remote SSH
-dungeon -d work ssh-config               # Show connection details
-dungeon -d work key --add ~/laptop.pub   # Authorize another Ed25519 key
+dungeon -d work ssh-config               # Print the private SSH configuration
 dungeon -d work key --clear-extra        # Revoke additional keys
 dungeon -d work tunnel 3000              # Forward a guest service to localhost
 ```
@@ -165,6 +206,7 @@ Edit `${XDG_CONFIG_HOME:-~/.config}/dungeon/defaults.json`:
 {
   "harness": "opencode",
   "harnesses": ["codex"],
+  "connect": "opencode",
   "projects": {
     "/home/me/src/api": {
       "harness": "claude",
@@ -175,6 +217,8 @@ Edit `${XDG_CONFIG_HOME:-~/.config}/dungeon/defaults.json`:
 ```
 
 `harness` selects what opens. `harnesses` lists additional agents to install.
+`connect` lists that client first in the `dungeon connect` menu. It never opens
+anything by itself. Valid values: `ssh`, `opencode`, `vscode`, `attach`, `info`, `key`.
 Use absolute paths; the closest matching directory wins. A custom image applies
 only to a new dungeon and must derive from the [Dungeon guest image](image/Containerfile).
 
