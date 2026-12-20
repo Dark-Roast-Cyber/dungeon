@@ -10,20 +10,64 @@ dungeon ~/src/app       # Open a project after approving live access
 dungeon -d work         # Use a separate home, login, and SSH key
 ```
 
-**Linux preview** · [Security boundary](SECURITY.md) · [Documentation](docs/README.md) · [Agent Archaeology](https://agentarchaeology.ai/)
+**[Linux preview](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.0)** · [Security boundary](SECURITY.md) · [Documentation](docs/README.md) · [Agent Archaeology](https://agentarchaeology.ai/)
 
 ## Install
 
-You’ll need Git, Rust, an OpenSSH client, and either **rootless Podman**
-(preferred) or **Docker CE**. Install npm on the host if you want Dungeon to
-manage the local OpenCode client.
+Dungeon 0.4.0 is a [Linux engineering preview](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.0)
+(a GitHub prerelease). Guests need a Linux host with:
+
+- your normal, non-root user;
+- **rootless Podman** (preferred) or **Docker CE**;
+- an OpenSSH client (`ssh`, `ssh-keygen`);
+- optionally npm, if you want Dungeon to manage the host OpenCode client for `attach`.
+
+Only Linux hosts are supported. CI builds the macOS and Windows binaries
+and checks their versions. The Linux x64 archive requires glibc 2.39 or
+newer. On older systems, use the source build below.
+
+**Linux x64 release archive.** Paste this whole block. It stops at the first
+failure, verifies the archive against the release's separate `SHA256SUMS`,
+extracts only `dungeon` and never replaces an existing file.
 
 ```sh
-git clone --branch redesign/containers https://github.com/Dark-Roast-Cyber/dungeon.git
+(
+  set -eu
+  v=0.4.0 bin="$HOME/.local/bin"
+  a="dungeon-$v-linux-x64.tar.gz"
+  base="https://github.com/Dark-Roast-Cyber/dungeon/releases/download/v$v"
+  if [ -e "$bin/dungeon.source" ] || [ -L "$bin/dungeon.source" ]; then
+    echo "refusing: $bin/dungeon.source is a source-install receipt" >&2; exit 1
+  fi
+  mkdir -p "$bin"
+  tmp="$(mktemp -d "$bin/.dungeon-install.XXXXXXXX")"
+  trap 'rm -rf "$tmp"' EXIT
+  cd "$tmp"
+  curl -fLO "$base/$a"
+  curl -fLO "$base/SHA256SUMS"
+  awk -v f="$a" '$2 == f' SHA256SUMS | sha256sum -c -
+  tar -xzf "$a" dungeon
+  chmod 0755 dungeon
+  ln -T "$tmp/dungeon" "$bin/dungeon"
+)
+```
+
+`ln` fails if `~/.local/bin/dungeon` already exists. To upgrade, inspect and
+remove the old binary, then rerun with the new version in `v`. A
+`dungeon.source` receipt marks a source install, and `dungeon update` would
+rebuild from that checkout. Remove the receipt only if you are switching to
+archives. Archive installs update by rerunning this block, not `dungeon update`.
+
+**From source** (also needs Git and Rust):
+
+```sh
+git clone https://github.com/Dark-Roast-Cyber/dungeon.git
 cd dungeon
 ./scripts/install-local.sh
-export PATH="$HOME/.local/bin:$PATH"
 ```
+
+Then make sure `~/.local/bin` is on your `PATH`, for example
+`export PATH="$HOME/.local/bin:$PATH"`.
 
 This preview replaces OpenShell. It doesn’t migrate old configurations or
 containers. See [installation and removal](docs/distribution.md).

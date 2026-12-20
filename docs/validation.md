@@ -5,6 +5,28 @@ synthetic-engine tests check arguments and state handling. They do not establish
 live container, platform or containment behavior. OpenShell-era evidence is in git
 history at `5c68719` and does not apply to this implementation.
 
+## [0.4.0 engineering preview](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.0)
+
+The [release workflow](https://github.com/Dark-Roast-Cyber/dungeon/actions/runs/50560704667)
+passed quality checks at `4e95dca`, built and version-checked Linux x64,
+macOS arm64 and x64, and Windows x64 binaries, then published four archives
+and `SHA256SUMS`. Guest lifecycle testing here covers Linux only.
+
+On Fedora 45 x86-64 with rootless Podman 6.2.1, the Linux archive matched
+`SHA256SUMS` and GitHub's asset digest. Installed into a temporary prefix,
+`dungeon --version` reported 0.4.0. With an isolated configuration and two
+synthetic projects:
+
+- `up` published SSH on 127.0.0.1. SSH connected as `dungeon`.
+- Podman reported `RW=false` for the read-only project and `RW=true` for
+  the private copy. An edit to the copy left its source unchanged.
+- The edit and a guest home marker survived `recreate` and `down` / `up`.
+  After `destroy`, the container, home volume and environment directory were gone.
+
+Docker CE, vendor login persistence and desktop clients remain unverified.
+The archive bundles the tagged README. Its source install command names a
+retired branch; use the [current instructions](https://github.com/Dark-Roast-Cyber/dungeon#install).
+
 ## Automated checks
 
 CI runs `cargo fmt --check`, locked warnings-denied Clippy, `cargo test --locked`,
