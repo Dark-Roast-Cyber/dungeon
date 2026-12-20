@@ -23,22 +23,23 @@ been exercised live.
    Check browser callback forwarding with real providers, cancellation and
    occupied ports. Confirm temporary forwards close. Never log callback URLs.
 3. **Native remote clients ([#30](https://github.com/Dark-Roast-Cyber/dungeon/issues/30)).**
-   Validate one client at a time (VS Code Remote SSH GUI, OpenCode Desktop, real
-   OpenCode TUI attach, others only with a vendor-supported protocol). Record
-   missing prerequisites as unverified. Check VS Code server installation and
-   forwarding under the existing loopback limits.
+   [OpenCode terminal attachment and history](docs/validation.md#opencode-terminal-client-after-recreation)
+   passed. Validate a model-driven edit and test, OpenCode Desktop, and VS Code
+   Remote SSH installation and automatic forwarding under the existing loopback limits.
+   Check other clients only through vendor-supported protocols.
 4. **Guest service access ([#57](https://github.com/Dark-Roast-Cyber/dungeon/issues/57)).**
-   Choose how users reach a service the agent runs in the guest, beyond a
-   foreground `dungeon tunnel PORT`. Host loopback only, user-approved ports,
-   no daemon.
-5. **Security controls guide ([#49](https://github.com/Dark-Roast-Cyber/dungeon/issues/49)).**
-   Explain what rootless engines, dropped capabilities, `no-new-privileges`,
-   loopback SSH and `label=disable` do and don't protect, with SELinux
-   troubleshooting. Decide whether to offer an opt-in private-label mode.
-6. **Egress control ([#31](https://github.com/Dark-Roast-Cyber/dungeon/issues/31), open question).**
-   Whether to offer opt-in `offline` or `restricted` networking without a
-   policy language. A requested mode never falls back to wider access, and
-   `status` shows the effective mode.
+   Keep [foreground previews](README.md#preview-a-guest-service) user-initiated.
+   [Improve CLI guidance](https://github.com/Dark-Roast-Cyber/dungeon/issues/61)
+   for choosing a host port and handling conflicts.
+5. **Private SELinux labeling ([#49](https://github.com/Dark-Roast-Cyber/dungeon/issues/49), deferred).**
+   The controls guide and SELinux troubleshooting are in [SECURITY.md](SECURITY.md#container-settings).
+   Revisit private labels for Dungeon-owned storage only after verifying
+   persistence and engine support without changing host project labels.
+6. **Egress modes ([#31](https://github.com/Dark-Roast-Cyber/dungeon/issues/31), deferred).**
+   Open outbound stays the explicit default. `offline` waits until it fits
+   key-only loopback SSH and the setup, login and update lifecycle; `restricted`
+   waits for an enforceable engine contract without a proxy or policy language.
+   Both follow the [fail-closed option rules](docs/architecture.md#container-options).
 7. **Claude Code / Codex static imports.** Only after a per-harness audit of
    native write paths and a review against the [security boundary](SECURITY.md).
 
