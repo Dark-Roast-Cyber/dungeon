@@ -172,6 +172,16 @@ enum Cmd {
         path: Option<String>,
     },
     /// Forward a guest loopback port to host loopback over SSH (foreground)
+    #[command(
+        after_help = "Example: a service on guest 127.0.0.1:3000 in the running dungeon `work`:\n\
+                      \x20 dungeon -d work tunnel 3000 --local-port 13000\n\
+                      Then connect to 127.0.0.1:13000 on the host.\n\n\
+                      The host port defaults to the guest port. If it is in use, SSH exits;\n\
+                      choose a free --local-port. The service must listen on guest 127.0.0.1\n\
+                      (IPv4). The tunnel only requests a forward and does not check that the\n\
+                      service is ready. Press Ctrl-C to stop. Other local users can reach the\n\
+                      host port, so keep the service's own authentication."
+    )]
     Tunnel {
         /// Guest port
         port: u16,
@@ -588,7 +598,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             require_ssh(env)?;
             let local = local_port.unwrap_or(port);
             eprintln!(
-                "Forwarding http://127.0.0.1:{local} -> guest 127.0.0.1:{port}. Ctrl-C to stop."
+                "Requesting SSH forward from host 127.0.0.1:{local} to guest 127.0.0.1:{port}. Ctrl-C to stop."
             );
             ssh::ssh(
                 env,
