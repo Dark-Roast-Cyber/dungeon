@@ -93,6 +93,27 @@ uses attach when the host client is available, otherwise the guest CLI.
 `--pull --no-cache` (or pull a custom image), then recreate if a container existed.
 `destroy` removes container, volume and the env directory after confirmation.
 
+## Container options
+
+Security and network create arguments are fixed (see
+[container settings](../SECURITY.md#container-settings)). There is no SELinux label
+or network field, and `config.json` and `defaults.json` reject unknown fields.
+Private labeling ([#49](https://github.com/Dark-Roast-Cyber/dungeon/issues/49)) and
+`offline`/`restricted` networking ([#31](https://github.com/Dark-Roast-Cyber/dungeon/issues/31))
+are deferred, not implemented. A future option must fail closed:
+
+- a closed, typed field in `config.json`; absent means today's behavior;
+- shown for review before it applies, never granted by project content;
+- part of `create_args`, so the spec digest reports drift and only `recreate`
+  applies it;
+- checked against the recorded engine before create, refusing an unsupported
+  combination instead of falling back to wider access;
+- confirmed from engine inspect after create, stopping with an error when the
+  effective setting differs from the request;
+- shown in `status` as requested and effective;
+- documented as available only after live validation is recorded in
+  [validation](validation.md).
+
 ## Guest image
 
 Based on `debian:trixie-slim` with bash, git, curl, Node.js/npm, OpenSSH, ripgrep and
@@ -120,6 +141,29 @@ client to the top. Only the interactive menu creates a missing dungeon, after th
 user types `yes`. It uses the same `create` path as `init`, and nothing is created
 before cancelling the personal-key picker or choosing `attach`, which needs
 OpenCode in the guest.
+
+## Guest services
+
+[Decision for #57](https://github.com/Dark-Roast-Cyber/dungeon/issues/57):
+keep one foreground `dungeon tunnel` per TCP service. The host user chooses
+the port and starts the forward. Dungeon does not start preview forwards
+from project files or guest output. No watcher, background service, persistent approval or
+additional engine publish is needed. This also works for services bound
+only to guest IPv4 loopback. See the [preview example](../README.md#preview-a-guest-service).
+
+- The host port defaults to the guest port. On a collision SSH exits; choose
+  a free `--local-port` explicitly. Use a different host port per dungeon.
+  A startup message alone does not confirm that the service is ready.
+- The SSH connection carries TCP, including WebSockets and database connections.
+  A restart or recreation breaks active connections. Restart the forward and
+  reconnect the client. `status` gives a command hint; it tracks no listeners.
+- SSH authenticates the forward to the guest. Any local user can connect to
+  its host socket. Keep service authentication in place, treat preview content
+  as untrusted and stop the forward when done. Cookies for `127.0.0.1` can
+  span ports. Use a separate browser profile for untrusted previews.
+- [CLI guidance](https://github.com/Dark-Roast-Cyber/dungeon/issues/61) is
+  separate from editor-managed forwards and the temporary forwards used
+  by [login and attach](../SECURITY.md#credentials-and-configuration-imports).
 
 ## Attach
 

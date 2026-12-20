@@ -19,19 +19,53 @@ Docker daemon access is effectively host-root authority. Rootless Podman is pref
 
 ## Container settings
 
-Every guest is created with:
+Dungeon includes its container settings in a spec digest. If the requested
+settings change, check `dungeon status` and review the project list before
+running `dungeon recreate`.
 
-- the host user's UID/GID as the guest user (`--user`, plus `--userns=keep-id` on
-  Podman), so live project files keep their ownership. Root on the host is refused;
-- `--cap-drop=ALL`, `no-new-privileges` and `--init`;
-- `label=disable`, which removes the per-container SELinux label boundary so host
-  projects can be shared without relabeling. Host SELinux stays enforcing; this
-  is a usability tradeoff, not hardening;
-- one named home volume at `/home/dungeon`, the explicit project bind mounts (live
-  read/write, live read-only, or a private copy), and optional read-only snapshot
-  mounts. Nothing else is mounted: no host home, engine socket, SSH agent or
-  credential store;
-- one published port: `127.0.0.1:PORT -> 2222`.
+- **User mapping.** Dungeon refuses host root and sets the guest UID and GID to
+  match the host user. Rootless Podman also uses `--userns=keep-id` and runs
+  without a root daemon. The supported Docker CE configuration has a root
+  daemon; access to it gives the host user root-level authority. Neither setup
+  protects writable mounts from the agent or guarantees safety from kernel bugs.
+- **Process privileges.** `--cap-drop=ALL` drops Linux capabilities.
+  `no-new-privileges` prevents gaining privileges through setuid, setgid or
+  file capabilities on exec. Neither removes permissions the user already has.
+  `--init` reaps orphaned processes and forwards signals.
+- **SELinux.** `label=disable` disables the engine's normal SELinux confinement
+  for this guest, including container type and per-container label separation.
+  This trades isolation for usability. Dungeon leaves host enforcement unchanged
+  and does not request relabeling of bind sources. Use a disposable copy for untrusted changes, and keep secrets
+  out of everything the guest can read.
+- **Mounts.** Dungeon mounts one home volume at `/home/dungeon`, explicitly
+  selected projects and optional read-only snapshots. It shares no host home,
+  engine socket, SSH agent or credential store.
+- **Networking.** The engine publishes only `127.0.0.1:PORT -> 2222`.
+  Other local users can reach that socket; [SSH](#ssh) requires a key.
+  Dungeon places no restriction on outbound traffic.
+
+### SELinux troubleshooting
+
+1. Check `dungeon -d NAME status` for configuration drift and project mode.
+   A read-only mount rejects writes. A copy never refreshes from the source.
+2. Check numeric owners, permissions and ACLs on the path and its parents
+   (`ls -ln`, `getfacl`). Host supplementary groups may differ from the guest's.
+3. Check `getenforce` and `ls -Z`. On Podman, confirm the requested options with
+   `podman container inspect --format '{{.HostConfig.SecurityOpt}}' dungeon-NAME`.
+   This shows configuration, not proof of enforcement.
+4. If authorized, check the host audit log for a matching AVC denial at the
+   time of failure. Missing audit access leaves the cause uncertain. Share
+   only a redacted summary. Avoid changing enforcement, recursively changing
+   permissions or relabeling a project to get past a denial.
+
+**Decision ([#49](https://github.com/Dark-Roast-Cyber/dungeon/issues/49)).**
+Keep private labels off for now. `:Z` changes labels on the host, even for a
+read-only bind, and files moved in later may retain incompatible labels.
+Revisit for Dungeon-owned storage only after verifying that labels survive
+recreation without losing edits, relabeling user paths or silently falling
+back on unsupported engines.
+
+## Projects and configuration
 
 Projects are canonicalized and must not be `/`, the host home or any of its ancestors,
 Dungeon's configuration directory, or anything under `~/.ssh`, `~/.gnupg`, `~/.aws`,
@@ -149,7 +183,12 @@ tunnel is open can drive an agent that can execute commands and write projects.
 ## Remaining risks
 
 - Container escape via kernel or engine bugs is out of scope for this boundary.
-- No egress control: the agent can send project data or guest credentials anywhere reachable.
+- No egress control: the agent can send project data or guest credentials anywhere
+  reachable ([#31](https://github.com/Dark-Roast-Cyber/dungeon/issues/31)). Open
+  outbound access is the deliberate default. An `offline` mode is deferred:
+  the current published SSH path needs networking, and guest package installs
+  and online logins need outbound access. A `restricted` mode is not offered without
+  an enforceable engine contract; Dungeon adds no proxy or policy language.
 - `update harness` installs the latest packages from the npm registry, and `update system`
   pulls the latest `debian:trixie-slim` and packages. Nothing is pinned or attested.
 - Docker rootless, Docker userns-remap, remote engines, macOS and Windows hosts are not supported.

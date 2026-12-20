@@ -103,6 +103,7 @@ processes but keeps the guest home and project copies. Copies never sync back.
 | Choose another agent | `dungeon --harness codex` |
 | Open a shell or run a command | `dungeon shell` · `dungeon exec -- git status` |
 | Connect a client | `dungeon connect` · `dungeon ssh` · `dungeon code` · `dungeon attach` |
+| [Preview a guest service](#preview-a-guest-service) | `dungeon tunnel 3000` in another terminal |
 | Stop or resume | `dungeon down` · `dungeon up` |
 | Update installed agents | `dungeon -d default update` |
 | Rebuild the guest system | `dungeon update system` |
@@ -113,6 +114,24 @@ Run `dungeon --help` for the full command list.
 
 > **Before deleting:** `dungeon destroy` removes the container, guest home,
 > logins, sessions, configuration, and project copies. Live host directories remain.
+
+### Preview a guest service
+
+For a web app listening on `127.0.0.1:3000` in the running dungeon named
+`work`, open another host terminal:
+
+```sh
+dungeon -d work tunnel 3000 --local-port 13000
+```
+
+Open <http://127.0.0.1:13000> on the host. Keep that terminal open and
+press Ctrl-C to stop forwarding. Omit `--local-port` to use the guest port
+on the host too. If it's busy, pick a free host port. Each simultaneous
+preview needs its own host port. If the service listens only on `::1`,
+configure it to listen on `127.0.0.1` in the guest.
+
+Other local users can connect to the forwarded port. Keep application
+authentication enabled. See [how forwarding works](docs/architecture.md#guest-services).
 
 ## Setup and troubleshooting
 
@@ -205,7 +224,6 @@ Include ~/.config/dungeon/ssh_config
 ```sh
 dungeon -d work ssh-config               # Print the private SSH configuration
 dungeon -d work key --clear-extra        # Revoke additional keys
-dungeon -d work tunnel 3000              # Forward a guest service to localhost
 ```
 
 SSH is key-only and listens on host loopback. Additional keys grant access

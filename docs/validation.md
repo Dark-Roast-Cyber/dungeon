@@ -27,6 +27,41 @@ Docker CE, vendor login persistence and desktop clients remain unverified.
 The archive bundles the tagged README. Its source install command names a
 retired branch; use the [current instructions](https://github.com/Dark-Roast-Cyber/dungeon#install).
 
+### OpenCode terminal client after recreation
+
+On 2026-12-20 UTC, the 0.4.0 Linux archive ran against rootless Podman 6.2.1.
+The guest and host both ran OpenCode 2.6.5. The private host client was
+preinstalled at `client/bin/opencode` with a wrapper to isolate its home and
+XDG directories. This exercised version reuse, skipping installation and
+refresh by Dungeon. The only project was a synthetic live mount.
+The local guest image ID began with `e17420341643`; SELinux was enforcing.
+Podman reported `no-new-privileges` and `label=disable` in `SecurityOpt`.
+
+- `dungeon attach` opened the real TUI in `/workspace/project`. In shell mode,
+  a user-entered command verified the fixture and wrote a marker visible on
+  the host. The first client exited with `/exit`.
+- After `recreate`, the guest still reported 2.6.5. A new attachment opened
+  the prior session via `/sessions`, showing the original command and output.
+  Two Ctrl-C presses exited the client.
+- Both exits returned zero. The guest server PID file and `opencode` process
+  were absent after each exit. After `destroy`, the environment directory,
+  container and volume were absent.
+
+This covers the terminal connection and session history only. No model
+request, provider login or desktop client was exercised. The model-driven
+edit/test and client-specific checks in [#30](https://github.com/Dark-Roast-Cyber/dungeon/issues/30)
+remain open.
+
+### Guest preview and SELinux observations
+
+On the same host, the published CLI forwarded a disposable web app from
+guest `127.0.0.1:3000` to host `127.0.0.1:13000`. An HTTP request returned
+the expected marker. A second forward to that host port failed with status
+255 and the original still worked. After Ctrl-C the connection was refused.
+The engine published only SSH. In a fresh guest, PID 1's SELinux type was
+`container_runtime_t` while the host reported `Enforcing`. This observation
+is specific to this host and policy.
+
 ## Automated checks
 
 CI runs `cargo fmt --check`, locked warnings-denied Clippy, `cargo test --locked`,
