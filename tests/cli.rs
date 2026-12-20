@@ -57,6 +57,9 @@ esac
 "#;
 
 const KEYGEN: &str = r#"#!/bin/sh
+if [ "$1" = -lf ] && [ "$2" = - ]; then
+    cat >/dev/null || exit 1
+fi
 case "$*" in
   -lf*) echo "256 SHA256:synthetic dungeon (ED25519)"; exit 0 ;;
 esac
