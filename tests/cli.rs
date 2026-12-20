@@ -907,12 +907,23 @@ fn ssh_commands_use_only_the_private_config() {
     f.ok(&["ssh", "-vvv", "true"]);
     f.ok(&["run", "claude", "--verbose"]);
     assert!(f.read("calls").contains("dungeon-default claude --verbose"));
-    f.ok(&["tunnel", "8080", "--local-port", "18080"]);
+    let help = f.ok(&["tunnel", "--help"]);
+    assert!(help.contains("dungeon -d work tunnel 3000 --local-port 13000"));
+    assert!(help.contains("Other local users"));
+    f.ok(&["tunnel", "3000"]);
+    let forward = f.run(&["tunnel", "8080", "--local-port", "18080"]);
+    assert!(forward.status.success() && forward.stdout.is_empty());
+    let message = String::from_utf8_lossy(&forward.stderr);
+    assert!(message.contains("Requesting SSH forward"));
+    assert!(message.contains("127.0.0.1:18080") && message.contains("127.0.0.1:8080"));
+    assert!(!message.contains("http://"));
     let calls = f.read("ssh-calls");
     let config = f.env_dir().join("ssh_config").display().to_string();
     assert!(calls.contains(&format!("-F {config} dungeon-default uname -a")));
     assert!(calls.contains(&format!("-F {config} dungeon-default -vvv true")));
-    assert!(calls.contains("-L 127.0.0.1:18080:127.0.0.1:8080"));
+    assert!(calls.contains("-L 127.0.0.1:3000:127.0.0.1:3000"));
+    let forward = "-N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:8080";
+    assert!(calls.contains(&format!("-F {config} dungeon-default {forward}")));
     let printed = f.ok(&["ssh-config"]);
     assert!(printed.contains("Host dungeon-default") && printed.contains("Include"));
 }

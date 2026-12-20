@@ -14,6 +14,10 @@ VS Code Remote SSH setup, port tunnels, OpenCode attach, harness and system upda
 and status with login guidance. See [validation](docs/validation.md) for what has
 been exercised live.
 
+[Guest previews](README.md#preview-a-guest-service) use a foreground command.
+On `main`, `dungeon tunnel --help` includes a worked example and guidance
+for host port conflicts ([#61](https://github.com/Dark-Roast-Cyber/dungeon/issues/61)).
+
 ## Next
 
 1. **Docker CE live validation.** Run the same lifecycle on standard Docker CE
@@ -27,20 +31,16 @@ been exercised live.
    passed. Validate a model-driven edit and test, OpenCode Desktop, and VS Code
    Remote SSH installation and automatic forwarding under the existing loopback limits.
    Check other clients only through vendor-supported protocols.
-4. **Guest service access ([#57](https://github.com/Dark-Roast-Cyber/dungeon/issues/57)).**
-   Keep [foreground previews](README.md#preview-a-guest-service) user-initiated.
-   [Improve CLI guidance](https://github.com/Dark-Roast-Cyber/dungeon/issues/61)
-   for choosing a host port and handling conflicts.
-5. **Private SELinux labeling ([#49](https://github.com/Dark-Roast-Cyber/dungeon/issues/49), deferred).**
+4. **Private SELinux labeling ([#49](https://github.com/Dark-Roast-Cyber/dungeon/issues/49), deferred).**
    The controls guide and SELinux troubleshooting are in [SECURITY.md](SECURITY.md#container-settings).
    Revisit private labels for Dungeon-owned storage only after verifying
    persistence and engine support without changing host project labels.
-6. **Egress modes ([#31](https://github.com/Dark-Roast-Cyber/dungeon/issues/31), deferred).**
+5. **Egress modes ([#31](https://github.com/Dark-Roast-Cyber/dungeon/issues/31), deferred).**
    Open outbound stays the explicit default. `offline` waits until it fits
    key-only loopback SSH and the setup, login and update lifecycle; `restricted`
    waits for an enforceable engine contract without a proxy or policy language.
    Both follow the [fail-closed option rules](docs/architecture.md#container-options).
-7. **Claude Code / Codex static imports.** Only after a per-harness audit of
+6. **Claude Code / Codex static imports.** Only after a per-harness audit of
    native write paths and a review against the [security boundary](SECURITY.md).
 
 New options follow [#19](https://github.com/Dark-Roast-Cyber/dungeon/issues/19):
