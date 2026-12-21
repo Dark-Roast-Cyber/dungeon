@@ -915,14 +915,14 @@ fn ssh_commands_use_only_the_private_config() {
     assert!(forward.status.success() && forward.stdout.is_empty());
     let message = String::from_utf8_lossy(&forward.stderr);
     assert!(message.contains("Requesting SSH forward"));
-    assert!(message.contains("127.0.0.1:18080") && message.contains("127.0.0.1:8080"));
+    assert!(message.contains("127.0.0.1:18080") && message.contains("localhost:8080"));
     assert!(!message.contains("http://"));
     let calls = f.read("ssh-calls");
     let config = f.env_dir().join("ssh_config").display().to_string();
     assert!(calls.contains(&format!("-F {config} dungeon-default uname -a")));
     assert!(calls.contains(&format!("-F {config} dungeon-default -vvv true")));
-    assert!(calls.contains("-L 127.0.0.1:3000:127.0.0.1:3000"));
-    let forward = "-N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:8080";
+    assert!(calls.contains("-L 127.0.0.1:3000:localhost:3000"));
+    let forward = "-N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:localhost:8080";
     assert!(calls.contains(&format!("-F {config} dungeon-default {forward}")));
     let printed = f.ok(&["ssh-config"]);
     assert!(printed.contains("Host dungeon-default") && printed.contains("Include"));
