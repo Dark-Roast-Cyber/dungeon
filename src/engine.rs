@@ -12,6 +12,10 @@ use std::time::{Duration, Instant};
 pub(crate) const LABEL_ENV: &str = "dev.dungeon.env";
 pub(crate) const LABEL_SPEC: &str = "dev.dungeon.spec";
 const GUEST_SSH_PORT: u16 = 2222;
+/// Process and thread cap per guest, so a runaway build or fork loop in the
+/// guest cannot exhaust the host's process table. Generous enough for parallel
+/// compilers and test runners.
+const PIDS_LIMIT: u32 = 4096;
 const CONTAINERFILE: &str = include_str!("../image/Containerfile");
 const SSHD_CONFIG: &str = include_str!("../image/sshd_config");
 const ENTRYPOINT: &str = include_str!("../image/entrypoint");
@@ -352,6 +356,7 @@ impl<'a> Guest<'a> {
         }
         args.extend([
             "--init".into(),
+            format!("--pids-limit={PIDS_LIMIT}"),
             "--cap-drop=ALL".into(),
             "--security-opt".into(),
             "no-new-privileges".into(),
@@ -385,6 +390,9 @@ impl<'a> Guest<'a> {
                     Env::guest_path(project)
                 ),
             ]);
+            if project.mode == Mode::Live {
+                args.extend(git_guard(&source, &Env::guest_path(project))?);
+            }
         }
         let snapshot = crate::import::snapshot_dir(env);
         for entry in &env.config.opencode_import {
@@ -606,6 +614,71 @@ pub(crate) fn exit_code(status: ExitStatus) -> i32 {
     1
 }
 
+/// Extra mounts that stop a live project's guest from planting code that host
+/// Git runs: `.git/config` (for example `core.fsmonitor`, `core.hooksPath`)
+/// and `.git/hooks` are mounted read-only. `.git` itself becomes a mount point
+/// so the guest cannot rename it away and put a new one in its place. A `.git`
+/// file (worktree or submodule checkout) is mounted read-only so it cannot be
+/// pointed at a guest-written directory. The checks refuse symlinks, which
+/// would otherwise mount their host targets. `.git/hooks` is created empty when
+/// missing, as `git init` would, so the guest cannot add one.
+fn git_guard(project: &std::path::Path, dst: &str) -> Result<Vec<String>> {
+    use std::fs;
+    let git = project.join(".git");
+    let Ok(meta) = fs::symlink_metadata(&git) else {
+        return Ok(Vec::new());
+    };
+    let mount = |src: &std::path::Path, dst: String, readonly: bool| -> Result<[String; 2]> {
+        let suffix = if readonly { ",readonly" } else { "" };
+        Ok([
+            "--mount".into(),
+            format!("type=bind,src={},dst={dst}{suffix}", path_text(src)?),
+        ])
+    };
+    let refuse = |what: &std::path::Path, why: &str| {
+        Error::new(format!(
+            "refusing to mount {}: {why}. Live projects keep Git configuration and hooks read-only in the guest",
+            what.display()
+        ))
+    };
+    if meta.file_type().is_symlink() {
+        return Err(refuse(&git, "it is a symlink"));
+    }
+    if meta.is_file() {
+        return Ok(mount(&git, format!("{dst}/.git"), true)?.to_vec());
+    }
+    if !meta.is_dir() {
+        return Err(refuse(&git, "it is not a file or directory"));
+    }
+    let mut args = mount(&git, format!("{dst}/.git"), false)?.to_vec();
+    let config = git.join("config");
+    match fs::symlink_metadata(&config) {
+        Ok(m) if m.is_file() => args.extend(mount(&config, format!("{dst}/.git/config"), true)?),
+        Ok(_) => return Err(refuse(&config, "it is not a regular file")),
+        Err(_) => return Err(refuse(&config, "the repository has no config file")),
+    }
+    let worktree = git.join("config.worktree");
+    if let Ok(m) = fs::symlink_metadata(&worktree) {
+        if !m.is_file() {
+            return Err(refuse(&worktree, "it is not a regular file"));
+        }
+        args.extend(mount(
+            &worktree,
+            format!("{dst}/.git/config.worktree"),
+            true,
+        )?);
+    }
+    let hooks = git.join("hooks");
+    match fs::symlink_metadata(&hooks) {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => return Err(refuse(&hooks, "it is not a directory")),
+        Err(_) => fs::create_dir(&hooks)
+            .map_err(|e| Error::new(format!("create {}: {e}", hooks.display())))?,
+    }
+    args.extend(mount(&hooks, format!("{dst}/.git/hooks"), true)?);
+    Ok(args)
+}
+
 fn path_text(path: &std::path::Path) -> Result<&str> {
     path.to_str()
         .filter(|t| crate::env::safe_path_text(t))
@@ -700,6 +773,88 @@ mod tests {
         e.config.projects[1].mode = Mode::Copy;
         let missing = Guest::new(&e).create_args().unwrap_err().to_string();
         assert!(missing.contains("never recopied"), "{missing}");
+    }
+
+    #[test]
+    fn create_args_cap_guest_processes() {
+        let args = Guest::new(&env(Engine::Docker)).create_args().unwrap();
+        assert!(args.contains(&format!("--pids-limit={PIDS_LIMIT}")));
+    }
+
+    fn live(path: &std::path::Path) -> Env {
+        let mut e = env(Engine::Podman);
+        e.config.projects[0].path = path.to_path_buf();
+        e
+    }
+
+    fn mounts(e: &Env) -> Vec<String> {
+        Guest::new(e)
+            .create_args()
+            .unwrap()
+            .into_iter()
+            .filter(|a| a.starts_with("type=bind"))
+            .collect()
+    }
+
+    #[test]
+    fn live_git_config_and_hooks_are_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let src = root.display().to_string();
+        // Not a repository: only the project itself is mounted.
+        assert_eq!(mounts(&live(&root)).len(), 1);
+        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git/config"), "[core]\n").unwrap();
+        let e = live(&root);
+        let before = Guest::new(&e).spec().unwrap();
+        assert!(
+            root.join(".git/hooks").is_dir(),
+            "missing hooks are created"
+        );
+        assert_eq!(
+            mounts(&e),
+            vec![
+                format!("type=bind,src={src},dst=/workspace/app"),
+                format!("type=bind,src={src}/.git,dst=/workspace/app/.git"),
+                format!("type=bind,src={src}/.git/config,dst=/workspace/app/.git/config,readonly"),
+                format!("type=bind,src={src}/.git/hooks,dst=/workspace/app/.git/hooks,readonly"),
+            ]
+        );
+        std::fs::write(root.join(".git/config.worktree"), "").unwrap();
+        assert!(mounts(&e).contains(&format!(
+            "type=bind,src={src}/.git/config.worktree,dst=/workspace/app/.git/config.worktree,readonly"
+        )));
+        assert_ne!(before, Guest::new(&e).spec().unwrap());
+        // Read-only and copied projects need no guard.
+        let mut ro = live(&root);
+        ro.config.projects[0].mode = Mode::Readonly;
+        assert_eq!(mounts(&ro).len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_git_guard_refuses_symlinks_and_missing_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        let err = |e: &Env| Guest::new(e).create_args().unwrap_err().to_string();
+        assert!(err(&live(&root)).contains("no config file"));
+        std::os::unix::fs::symlink("/etc/hostname", root.join(".git/config")).unwrap();
+        assert!(err(&live(&root)).contains("not a regular file"));
+        std::fs::remove_file(root.join(".git/config")).unwrap();
+        std::fs::write(root.join(".git/config"), "").unwrap();
+        std::os::unix::fs::symlink("/tmp", root.join(".git/hooks")).unwrap();
+        assert!(err(&live(&root)).contains("not a directory"));
+        std::fs::remove_dir_all(root.join(".git")).unwrap();
+        std::os::unix::fs::symlink("/tmp", root.join(".git")).unwrap();
+        assert!(err(&live(&root)).contains("symlink"));
+        // A gitfile (worktree checkout) is mounted read-only as a whole.
+        std::fs::remove_file(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git"), "gitdir: /elsewhere\n").unwrap();
+        let src = root.display().to_string();
+        assert!(mounts(&live(&root)).contains(&format!(
+            "type=bind,src={src}/.git,dst=/workspace/app/.git,readonly"
+        )));
     }
 
     #[test]
