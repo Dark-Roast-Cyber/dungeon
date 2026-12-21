@@ -599,6 +599,7 @@ mod tests {
                 image: None,
                 ssh_port: 42030,
                 pids_limit: None,
+                git_guard: false,
                 projects: vec![],
                 opencode_import: vec![],
                 opencode_config: None,

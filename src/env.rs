@@ -125,6 +125,10 @@ pub(crate) struct Config {
     /// the engine's own default applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pids_limit: Option<u32>,
+    /// Keep live projects' `.git/config` and `.git/hooks` read-only in the guest
+    /// (`init --git-guard`). Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) git_guard: bool,
     #[serde(default)]
     pub(crate) projects: Vec<Project>,
     /// Reviewed top-level OpenCode entries mounted read-only from the private snapshot.
@@ -687,6 +691,7 @@ mod tests {
                 image: None,
                 ssh_port: 42022,
                 pids_limit: None,
+                git_guard: false,
                 projects,
                 opencode_import: vec![],
                 opencode_config: None,

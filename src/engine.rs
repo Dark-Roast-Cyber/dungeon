@@ -388,7 +388,7 @@ impl<'a> Guest<'a> {
                     Env::guest_path(project)
                 ),
             ]);
-            if project.mode == Mode::Live {
+            if project.mode == Mode::Live && env.config.git_guard {
                 args.extend(git_guard(&source, &Env::guest_path(project))?);
             }
         }
@@ -717,6 +717,7 @@ mod tests {
                 image: None,
                 ssh_port: 42022,
                 pids_limit: None,
+                git_guard: false,
                 projects: vec![Project {
                     path: "/src/app".into(),
                     name: "app".into(),
@@ -793,6 +794,7 @@ mod tests {
     fn live(path: &std::path::Path) -> Env {
         let mut e = env(Engine::Podman);
         e.config.projects[0].path = path.to_path_buf();
+        e.config.git_guard = true;
         e
     }
 
@@ -814,6 +816,14 @@ mod tests {
         assert_eq!(mounts(&live(&root)).len(), 1);
         std::fs::create_dir(root.join(".git")).unwrap();
         std::fs::write(root.join(".git/config"), "[core]\n").unwrap();
+        // The guard is opt-in: without it a repository is one plain mount.
+        let mut off = live(&root);
+        off.config.git_guard = false;
+        assert_eq!(mounts(&off).len(), 1);
+        assert!(
+            !root.join(".git/hooks").exists(),
+            "nothing created without the guard"
+        );
         let e = live(&root);
         let before = Guest::new(&e).spec().unwrap();
         assert!(

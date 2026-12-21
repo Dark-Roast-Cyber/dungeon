@@ -81,6 +81,10 @@ enum Cmd {
         /// Cap guest processes and threads (default: the engine's own default)
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(64..))]
         pids_limit: Option<u32>,
+        /// Keep live projects' .git/config and .git/hooks read-only in the guest,
+        /// for repositories you don't trust (default: off)
+        #[arg(long)]
+        git_guard: bool,
     },
     /// Manage live project directories
     #[command(subcommand)]
@@ -363,7 +367,10 @@ pub(crate) fn run() -> Result<i32> {
             image,
             ssh_port,
             pids_limit,
-        } => init(&name, engine, projects, image, ssh_port, pids_limit),
+            git_guard,
+        } => init(
+            &name, engine, projects, image, ssh_port, pids_limit, git_guard,
+        ),
         Cmd::List => list(),
         Cmd::Connect { to } => connect(&name, to),
         Cmd::Project(cmd) => project(&name, cmd),
@@ -658,6 +665,7 @@ fn new_env(
                 None => crate::env::free_ssh_port()?,
             },
             pids_limit: None,
+            git_guard: false,
             projects: vec![],
             opencode_import: vec![],
             opencode_config: Some(ConfigMode::Follow),
@@ -675,6 +683,9 @@ fn created(env: &Env) {
     if let Some(limit) = env.config.pids_limit {
         ui::kv("Processes", format!("at most {limit}"));
     }
+    if env.config.git_guard {
+        ui::kv("Git guard", "live .git/config and hooks read-only");
+    }
     ui::kv("Config", env.dir.display());
     ui::kv("Image", env.config.image.as_deref().unwrap_or("built in"));
     ui::note(&format!(
@@ -690,8 +701,11 @@ fn init(
     image: Option<String>,
     ssh_port: Option<u16>,
     pids_limit: Option<u32>,
+    git_guard: bool,
 ) -> Result<i32> {
-    create(name, engine, projects, image, ssh_port, pids_limit)?;
+    create(
+        name, engine, projects, image, ssh_port, pids_limit, git_guard,
+    )?;
     eprintln!(
         "Next: {} (or {}, then {}).",
         ui::command(&hint(name, "")),
@@ -709,6 +723,7 @@ fn create(
     image: Option<String>,
     ssh_port: Option<u16>,
     pids_limit: Option<u32>,
+    git_guard: bool,
 ) -> Result<()> {
     if exists(name)? {
         return Err(Error::new(format!("dungeon {name:?} already exists")));
@@ -720,6 +735,7 @@ fn create(
     };
     let mut env = new_env(name, engine, image, ssh_port)?;
     env.config.pids_limit = pids_limit;
+    env.config.git_guard = git_guard;
     for path in &projects {
         env.add_project(path, None, Mode::Live)?;
     }
@@ -1414,7 +1430,7 @@ fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
         if !import::confirm(&format!("Type yes to create dungeon {name:?}: "))? {
             return Err(Error::new("cancelled; nothing changed"));
         }
-        create(name, None, vec![], None, None, None)?;
+        create(name, None, vec![], None, None, None, false)?;
     }
     let env = Env::load(name)?;
     let env = &env;
