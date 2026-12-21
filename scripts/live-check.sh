@@ -61,7 +61,8 @@ pass "guest has no capabilities and no_new_privs"
 d exec -- sh -c '
     cd /workspace/app || exit 1
     git config core.fsmonitor /workspace/app/x 2>/dev/null && { echo "config writable"; exit 1; }
-    : > .git/hooks/pre-commit 2>/dev/null && { echo "hooks writable"; exit 1; }
+    # A subshell: a failed redirection on `:` would end a POSIX shell.
+    (: > .git/hooks/pre-commit) 2>/dev/null && { echo "hooks writable"; exit 1; }
     mv .git .git-moved 2>/dev/null && { echo ".git renamed"; exit 1; }
     echo guest > file && git add file &&
         git -c user.name=guest -c user.email=guest@example.invalid commit -q -m guest
