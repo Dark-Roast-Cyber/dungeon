@@ -2,16 +2,17 @@
 
 ## Unreleased
 
-- Live projects keep `.git/config`, `.git/config.worktree` and `.git/hooks`
-  read-only in the guest, and `.git` becomes its own mount point, so guest code
-  cannot plant commands that host Git runs (such as `core.fsmonitor`). Guest Git
-  can still commit, branch, merge, rebase, fetch, pull and push; changes to
-  repository configuration (`git remote add`, upstream tracking) run on the host.
+- `dungeon init --git-guard` (off by default) keeps live projects'
+  `.git/config`, `.git/config.worktree` and `.git/hooks` read-only in the guest,
+  and makes `.git` its own mount point, so guest code cannot plant commands that
+  host Git runs (such as `core.fsmonitor`). Guest Git can still commit, branch,
+  merge, rebase, fetch, pull and push; changes to repository configuration
+  (`git remote add`, upstream tracking) run on the host.
 - `dungeon init --pids-limit N` optionally caps a guest's processes. No limit
   is set by default.
 - `dungeon tunnel` connects to guest `localhost`, so services on `::1` work.
-- The Git guard changes container creation arguments for live repositories:
-  existing guests ask for `recreate`.
+- Both options are stored in `config.json` and are part of the spec digest;
+  existing guests are unchanged unless you turn one on and `recreate`.
 - Docs: where to put the SSH `Include` line, what the guest can reach on the
   network, and what `label=disable` means in practice.
 - CI: a `live-guest` job creates a real guest with rootless Podman and Docker CE

@@ -89,15 +89,24 @@ immediately. `--readonly` mounts the live directory read-only.
 
 Host Git runs commands named in a repository's configuration and hooks, for
 example `core.fsmonitor` on every `git status`, which shell prompts and editors
-run on their own. In a live project Dungeon mounts `.git/config`,
-`.git/config.worktree` (when present) and `.git/hooks` read-only and makes `.git`
-a separate mount point, so the guest cannot change them or swap `.git` for its own.
-A missing `.git/hooks` is created empty, as `git init` does. A `.git` file
-(worktree or submodule checkout) is mounted read-only. Symlinks in these places
-are refused, because a bind mount would follow them to their host targets.
+run on their own. By default the guest can write a live project's `.git`
+directory like any other file, so code running in the guest can plant a command
+that host Git later runs as you, outside the container. The default assumes you
+run agents on repositories you trust and want them to manage Git fully.
 
-Everything that does not change repository configuration works in the guest:
-commit, branch, switch, merge, rebase, cherry-pick, stash, tag, fetch, pull,
+For repositories you don't trust, create the dungeon with `dungeon init
+--git-guard` (stored as `"git_guard": true` in its `config.json`; after editing
+that file, run `dungeon recreate`). Dungeon then mounts each live repository's
+`.git/config`, `.git/config.worktree` (when present) and `.git/hooks` read-only
+and makes `.git` a separate mount point, so the guest cannot change them or swap
+`.git` for its own. A missing `.git/hooks` is created empty, as `git init` does.
+A `.git` file (worktree or submodule checkout) is mounted read-only. Symlinks in
+these places are refused, because a bind mount would follow them to their host
+targets. A repository created after the guest (`git init` on either side)
+changes the spec digest, so the next `up` asks for `recreate`.
+
+With the guard, everything that does not change repository configuration works
+in the guest: commit, branch, switch, merge, rebase, cherry-pick, stash, tag, fetch, pull,
 push, reset, `worktree add`, `gc`, and global settings (`git config --global`,
 which live in the guest home). Commands that write `.git/config` fail with
 "Resource busy" and run on the host instead: `git remote add`, a local
@@ -108,11 +117,10 @@ Guarding only the dangerous keys is not possible at the mount level. Git rewrite
 the whole `.git/config` file on every change, and many keys run commands on the
 host (`core.fsmonitor`, `core.hooksPath`, `core.sshCommand`, `core.pager`,
 `core.editor`, `diff.external`, filter drivers, `credential.helper`,
-`gpg.program`, `include.path`), so a writable file cannot be partly trusted. A repository created after the guest (`git init` on
-either side) changes the spec digest, so the next `up` asks for `recreate`.
+`gpg.program`, `include.path`), so a writable file cannot be partly trusted.
 
-This closes the direct path, not every way host tools can run project content.
-Still treat a live project as untrusted on the host:
+The guard closes the direct path, not every way host tools can run project
+content. Even with it, treat a live project as untrusted on the host:
 
 - nested repositories the guest creates (`sub/.git`), and submodule
   repositories under `.git/modules`, are not guarded;
@@ -231,6 +239,8 @@ tunnel is open can drive an agent that can execute commands and write projects.
 ## Remaining risks
 
 - Container escape via kernel or engine bugs is out of scope for this boundary.
+- Without `--git-guard`, guest code can plant commands in a live repository's
+  `.git` that host Git runs as you ([Git in live projects](#git-in-live-projects)).
 - No egress control: the agent can send project data or guest credentials anywhere
   reachable, including your local network and cloud metadata addresses ([#31](https://github.com/Dark-Roast-Cyber/dungeon/issues/31)). Open
   outbound access is the deliberate default. An `offline` mode is deferred:

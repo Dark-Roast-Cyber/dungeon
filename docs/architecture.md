@@ -100,8 +100,8 @@ Security and network create arguments are fixed (see
 or network field, and `config.json` and `defaults.json` reject unknown fields.
 Private labeling ([#49](https://github.com/Dark-Roast-Cyber/dungeon/issues/49)) and
 `offline`/`restricted` networking ([#31](https://github.com/Dark-Roast-Cyber/dungeon/issues/31))
-are deferred, not implemented. The optional `pids_limit` field (`init --pids-limit`)
-only narrows the guest. A future option that changes containment must fail closed:
+are deferred, not implemented. The optional `pids_limit` and `git_guard` fields
+(`init --pids-limit`, `init --git-guard`) only narrow the guest and are off by default. A future option that changes containment must fail closed:
 
 - a closed, typed field in `config.json`; absent means today's behavior;
 - shown for review before it applies, never granted by project content;

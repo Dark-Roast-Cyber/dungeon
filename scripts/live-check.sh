@@ -37,7 +37,7 @@ git -C "$proj" -c user.name=host -c user.email=host@example.invalid commit -q --
 
 hooks_before=$(ls -A "$proj/.git/hooks")
 
-d init --engine "$engine" --project "$proj" --pids-limit 4096
+d init --engine "$engine" --project "$proj" --pids-limit 4096 --git-guard
 d up
 
 # Effective settings, as the engine reports them.

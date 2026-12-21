@@ -83,11 +83,11 @@ containers. See [installation and removal](docs/distribution.md).
    asks before sharing a new directory. Running `dungeon` alone never shares
    the current directory automatically.
 
-**Live access lets the agent edit your host files immediately.** Dungeon keeps
-the project's `.git/config` and hooks read-only in the guest so it cannot plant
-commands for host Git, but treat the files as untrusted before running project
-scripts on the host ([details](SECURITY.md#git-in-live-projects)). For a
-read-only reference or an independent working copy, add the project explicitly:
+**Live access lets the agent edit your host files immediately,** including
+`.git`, whose configuration and hooks host Git runs. For a repository you don't
+trust, `dungeon init --git-guard` keeps those read-only in the guest
+([details](SECURITY.md#git-in-live-projects)). For a read-only reference or an
+independent working copy, add the project explicitly:
 
 | Access | Command | Where edits go |
 | --- | --- | --- |
