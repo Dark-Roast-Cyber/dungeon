@@ -606,6 +606,7 @@ fn up_creates_a_loopback_guest_with_persistent_home_and_pinned_host_key() {
     f.init();
     f.ok(&["up"]);
     let args = f.read("create-args");
+    assert!(!args.contains("--pids-limit"), "no process cap by default");
     let lines: Vec<&str> = args.lines().collect();
     for expected in [
         "127.0.0.1:42999:2222",
@@ -637,6 +638,20 @@ fn up_creates_a_loopback_guest_with_persistent_home_and_pinned_host_key() {
     );
     let mode = fs::metadata(f.env_dir()).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o700);
+}
+
+#[test]
+fn process_limit_is_opt_in_at_init() {
+    let f = Fixture::new();
+    assert!(f.err(&["init", "--pids-limit", "10"]).contains("10"));
+    f.ok(&["init", "--ssh-port", "42999", "--pids-limit", "8192"]);
+    assert_eq!(config(&f.env_dir())["pids_limit"], 8192);
+    f.ok(&["up"]);
+    assert!(
+        f.read("create-args")
+            .lines()
+            .any(|l| l == "--pids-limit=8192")
+    );
 }
 
 #[test]

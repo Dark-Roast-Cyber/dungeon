@@ -598,6 +598,7 @@ mod tests {
                 engine: Engine::Podman,
                 image: None,
                 ssh_port: 42030,
+                pids_limit: None,
                 projects: vec![],
                 opencode_import: vec![],
                 opencode_config: None,

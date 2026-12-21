@@ -12,10 +12,6 @@ use std::time::{Duration, Instant};
 pub(crate) const LABEL_ENV: &str = "dev.dungeon.env";
 pub(crate) const LABEL_SPEC: &str = "dev.dungeon.spec";
 const GUEST_SSH_PORT: u16 = 2222;
-/// Process and thread cap per guest, so a runaway build or fork loop in the
-/// guest cannot exhaust the host's process table. Generous enough for parallel
-/// compilers and test runners.
-const PIDS_LIMIT: u32 = 4096;
 const CONTAINERFILE: &str = include_str!("../image/Containerfile");
 const SSHD_CONFIG: &str = include_str!("../image/sshd_config");
 const ENTRYPOINT: &str = include_str!("../image/entrypoint");
@@ -356,7 +352,6 @@ impl<'a> Guest<'a> {
         }
         args.extend([
             "--init".into(),
-            format!("--pids-limit={PIDS_LIMIT}"),
             "--cap-drop=ALL".into(),
             "--security-opt".into(),
             "no-new-privileges".into(),
@@ -367,6 +362,9 @@ impl<'a> Guest<'a> {
             "--mount".into(),
             format!("type=volume,src={},dst={GUEST_HOME}", self.volume()),
         ]);
+        if let Some(limit) = env.config.pids_limit {
+            args.push(format!("--pids-limit={limit}"));
+        }
         for project in &env.config.projects {
             let source = env.mount_source(project);
             if project.mode == Mode::Copy && !source.is_dir() {
@@ -718,6 +716,7 @@ mod tests {
                 engine,
                 image: None,
                 ssh_port: 42022,
+                pids_limit: None,
                 projects: vec![Project {
                     path: "/src/app".into(),
                     name: "app".into(),
@@ -776,9 +775,19 @@ mod tests {
     }
 
     #[test]
-    fn create_args_cap_guest_processes() {
-        let args = Guest::new(&env(Engine::Docker)).create_args().unwrap();
-        assert!(args.contains(&format!("--pids-limit={PIDS_LIMIT}")));
+    fn process_limit_is_opt_in_and_part_of_the_spec() {
+        let mut e = env(Engine::Docker);
+        let unset = Guest::new(&e).spec().unwrap();
+        let args = Guest::new(&e).create_args().unwrap();
+        assert!(!args.iter().any(|a| a.starts_with("--pids-limit")));
+        e.config.pids_limit = Some(2048);
+        assert!(
+            Guest::new(&e)
+                .create_args()
+                .unwrap()
+                .contains(&"--pids-limit=2048".to_string())
+        );
+        assert_ne!(unset, Guest::new(&e).spec().unwrap());
     }
 
     fn live(path: &std::path::Path) -> Env {

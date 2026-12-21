@@ -121,6 +121,10 @@ pub(crate) struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) image: Option<String>,
     pub(crate) ssh_port: u16,
+    /// Optional cap on guest processes and threads (`--pids-limit`). Absent:
+    /// the engine's own default applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pids_limit: Option<u32>,
     #[serde(default)]
     pub(crate) projects: Vec<Project>,
     /// Reviewed top-level OpenCode entries mounted read-only from the private snapshot.
@@ -682,6 +686,7 @@ mod tests {
                 engine: Engine::Podman,
                 image: None,
                 ssh_port: 42022,
+                pids_limit: None,
                 projects,
                 opencode_import: vec![],
                 opencode_config: None,
