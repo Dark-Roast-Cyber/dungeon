@@ -27,6 +27,23 @@ Docker CE, vendor login persistence and desktop clients remain unverified.
 The archive bundles the tagged README. Its source install command names a
 retired branch; use the [current instructions](https://github.com/Dark-Roast-Cyber/dungeon#install).
 
+### Live-project Git guard and process limit (unreleased)
+
+On 2026-12-21 UTC, in a Linux sandbox (cgroups v1, no `/dev/net/tun`), the
+Git guard mounts were checked by hand with the same arguments Dungeon generates,
+against rootless Podman 4.9.3 (`--userns=keep-id`, `--network none`) and
+rootful Docker 29.10.1, using a public image that contains Git. In both:
+
+- writing `.git/config`, `git config`, adding a hook, renaming `.git`, removing
+  `.git/config` and renaming `.git/hooks` all failed (read-only or "Resource busy");
+- a guest commit and branch succeeded and appeared in the host repository;
+  `git push -u` pushed but could not record the upstream;
+- host `git config --get core.fsmonitor` stayed unset.
+
+Docker reported `PidsLimit` 4096. The full guest image could not be built
+there, so `scripts/live-check.sh` did not run end to end; the `live-guest` CI
+job runs it against rootless Podman and Docker CE on GitHub's Ubuntu runner.
+
 ### OpenCode terminal client after recreation
 
 On 2026-12-20 UTC, the 0.4.0 Linux archive ran against rootless Podman 6.2.1.

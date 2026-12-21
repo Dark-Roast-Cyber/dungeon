@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Live projects keep `.git/config`, `.git/config.worktree` and `.git/hooks`
+  read-only in the guest, and `.git` becomes its own mount point, so guest code
+  cannot plant commands that host Git runs (such as `core.fsmonitor`). Guest Git
+  can still commit, branch, fetch and push; configuration changes run on the host.
+- Guests get `--pids-limit=4096`.
+- `dungeon tunnel` connects to guest `localhost`, so services on `::1` work.
+- Both change container creation arguments: existing guests ask for `recreate`.
+- Docs: where to put the SSH `Include` line, what the guest can reach on the
+  network, and what `label=disable` means in practice.
+- CI: a `live-guest` job creates a real guest with rootless Podman and Docker CE
+  and checks its effective settings (`scripts/live-check.sh`).
+
 ## 0.4.0
 
 Redesign: OpenShell is replaced by direct rootless Podman or Docker guests.

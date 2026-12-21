@@ -31,18 +31,29 @@ running `dungeon recreate`.
 - **Process privileges.** `--cap-drop=ALL` drops Linux capabilities.
   `no-new-privileges` prevents gaining privileges through setuid, setgid or
   file capabilities on exec. Neither removes permissions the user already has.
-  `--init` reaps orphaned processes and forwards signals.
+  `--init` reaps orphaned processes and forwards signals. `--pids-limit=4096`
+  caps processes and threads so a runaway build or fork loop in the guest cannot
+  exhaust the host's process table. Memory and CPU are not limited: builds vary
+  too much for one default, and a fixed cap would kill ordinary work.
 - **SELinux.** `label=disable` disables the engine's normal SELinux confinement
   for this guest, including container type and per-container label separation.
-  This trades isolation for usability. Dungeon leaves host enforcement unchanged
-  and does not request relabeling of bind sources. Use a disposable copy for untrusted changes, and keep secrets
-  out of everything the guest can read.
+  This trades isolation for usability. On the Fedora host in
+  [validation](docs/validation.md#guest-preview-and-selinux-observations) the
+  guest's PID 1 ran as `container_runtime_t`, the engine's own domain, so
+  SELinux adds little beyond ordinary file permissions. A kernel or engine escape
+  lands with the host user's full rights. Dungeon leaves host enforcement
+  unchanged and does not request relabeling of bind sources. Use a disposable
+  copy for untrusted changes, and keep secrets out of everything the guest can read.
 - **Mounts.** Dungeon mounts one home volume at `/home/dungeon`, explicitly
   selected projects and optional read-only snapshots. It shares no host home,
   engine socket, SSH agent or credential store.
 - **Networking.** The engine publishes only `127.0.0.1:PORT -> 2222`.
   Other local users can reach that socket; [SSH](#ssh) requires a key.
-  Dungeon places no restriction on outbound traffic.
+  Dungeon places no restriction on outbound traffic. That includes your local
+  network, host services that listen on a non-loopback address (Docker's bridge
+  gateway, Podman's `host.containers.internal`), and a cloud instance's metadata
+  address. Exact reach depends on the engine's network mode; host services on
+  `127.0.0.1` are normally out of reach.
 
 ### SELinux troubleshooting
 
@@ -72,6 +83,33 @@ Dungeon's configuration directory, or anything under `~/.ssh`, `~/.gnupg`, `~/.a
 `~/.config`, `~/.local` or `~/.cache`. Paths with commas, quotes or control characters
 are refused rather than escaped. Guest writes to live projects reach the host
 immediately. `--readonly` mounts the live directory read-only.
+
+### Git in live projects
+
+Host Git runs commands named in a repository's configuration and hooks, for
+example `core.fsmonitor` on every `git status`, which shell prompts and editors
+run on their own. In a live project Dungeon mounts `.git/config`,
+`.git/config.worktree` (when present) and `.git/hooks` read-only and makes `.git`
+a separate mount point, so the guest cannot change them or swap `.git` for its own.
+A missing `.git/hooks` is created empty, as `git init` does. A `.git` file
+(worktree or submodule checkout) is mounted read-only. Symlinks in these places
+are refused, because a bind mount would follow them to their host targets.
+
+The guest can still commit, branch, fetch and push. Commands that write
+repository configuration, such as `git remote add` or `git config`, fail in the
+guest with "Resource busy"; run them on the host. `git push -u` pushes but cannot
+record the upstream. A repository created after the guest (`git init` on
+either side) changes the spec digest, so the next `up` asks for `recreate`.
+
+This closes the direct path, not every way host tools can run project content.
+Still treat a live project as untrusted on the host:
+
+- nested repositories the guest creates (`sub/.git`), and submodule
+  repositories under `.git/modules`, are not guarded;
+- an `include` in `.git/config` that points into the project reads a
+  guest-writable file;
+- editor tasks and workspace settings, `direnv`, package-manager scripts, Makefiles
+  and test runners execute project files when you run them on the host.
 
 `project add --copy` applies the same path checks, then copies the source once
 into `envs/NAME/copies/PROJECT` and mounts that copy read/write instead of the
@@ -184,7 +222,7 @@ tunnel is open can drive an agent that can execute commands and write projects.
 
 - Container escape via kernel or engine bugs is out of scope for this boundary.
 - No egress control: the agent can send project data or guest credentials anywhere
-  reachable ([#31](https://github.com/Dark-Roast-Cyber/dungeon/issues/31)). Open
+  reachable, including your local network and cloud metadata addresses ([#31](https://github.com/Dark-Roast-Cyber/dungeon/issues/31)). Open
   outbound access is the deliberate default. An `offline` mode is deferred:
   the current published SSH path needs networking, and guest package installs
   and online logins need outbound access. A `restricted` mode is not offered without

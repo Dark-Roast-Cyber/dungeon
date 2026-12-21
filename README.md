@@ -83,7 +83,10 @@ containers. See [installation and removal](docs/distribution.md).
    asks before sharing a new directory. Running `dungeon` alone never shares
    the current directory automatically.
 
-**Live access lets the agent edit your host files immediately.** For a
+**Live access lets the agent edit your host files immediately.** Dungeon keeps
+the project's `.git/config` and hooks read-only in the guest so it cannot plant
+commands for host Git, but treat the files as untrusted before running project
+scripts on the host ([details](SECURITY.md#git-in-live-projects)). For a
 read-only reference or an independent working copy, add the project explicitly:
 
 | Access | Command | Where edits go |
@@ -127,8 +130,8 @@ dungeon -d work tunnel 3000 --local-port 13000
 Open <http://127.0.0.1:13000> on the host. Keep that terminal open and
 press Ctrl-C to stop forwarding. Omit `--local-port` to use the guest port
 on the host too. If it's busy, pick a free host port. Each simultaneous
-preview needs its own host port. If the service listens only on `::1`,
-configure it to listen on `127.0.0.1` in the guest.
+preview needs its own host port. The guest side connects to `localhost`, so a
+service on guest `127.0.0.1` or `::1` works.
 
 Other local users can connect to the forwarded port. Keep application
 authentication enabled. See [how forwarding works](docs/architecture.md#guest-services).
@@ -214,12 +217,17 @@ npm, Dungeon installs its own stable client and refreshes it on a version
 mismatch. It leaves your global installation alone. Use `dungeon run opencode`
 for the guest CLI.
 
-For VS Code Remote SSH or plain `ssh dungeon-work`, add this line to
-`~/.ssh/config` once, adjusting it if you use a custom `XDG_CONFIG_HOME`:
+For VS Code Remote SSH or plain `ssh dungeon-work`, add this line once near the
+top of `~/.ssh/config`, before any `Host` or `Match` block, adjusting it if you
+use a custom `XDG_CONFIG_HOME`:
 
 ```text
 Include ~/.config/dungeon/ssh_config
 ```
+
+SSH keeps the first value it reads for each setting. An `Include` placed after a
+`Host *` block lets that block's settings, such as `ForwardAgent` or
+`IdentityAgent`, override Dungeon's.
 
 ```sh
 dungeon -d work ssh-config               # Print the private SSH configuration

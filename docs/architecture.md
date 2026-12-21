@@ -95,7 +95,7 @@ uses attach when the host client is available, otherwise the guest CLI.
 
 ## Container options
 
-Security and network create arguments are fixed (see
+Security, process-limit and network create arguments are fixed (see
 [container settings](../SECURITY.md#container-settings)). There is no SELinux label
 or network field, and `config.json` and `defaults.json` reject unknown fields.
 Private labeling ([#49](https://github.com/Dark-Roast-Cyber/dungeon/issues/49)) and
@@ -148,8 +148,8 @@ OpenCode in the guest.
 keep one foreground `dungeon tunnel` per TCP service. The host user chooses
 the port and starts the forward. Dungeon does not start preview forwards
 from project files or guest output. No watcher, background service, persistent approval or
-additional engine publish is needed. This also works for services bound
-only to guest IPv4 loopback. See the [preview example](../README.md#preview-a-guest-service).
+additional engine publish is needed. The guest end connects to `localhost`,
+so services bound to guest `127.0.0.1` or `::1` both work. See the [preview example](../README.md#preview-a-guest-service).
 
 - The host port defaults to the guest port. On a collision SSH exits; choose
   a free `--local-port` explicitly. Use a different host port per dungeon.
