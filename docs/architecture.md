@@ -95,12 +95,13 @@ uses attach when the host client is available, otherwise the guest CLI.
 
 ## Container options
 
-Security, process-limit and network create arguments are fixed (see
+Security and network create arguments are fixed (see
 [container settings](../SECURITY.md#container-settings)). There is no SELinux label
 or network field, and `config.json` and `defaults.json` reject unknown fields.
 Private labeling ([#49](https://github.com/Dark-Roast-Cyber/dungeon/issues/49)) and
 `offline`/`restricted` networking ([#31](https://github.com/Dark-Roast-Cyber/dungeon/issues/31))
-are deferred, not implemented. A future option must fail closed:
+are deferred, not implemented. The optional `pids_limit` field (`init --pids-limit`)
+only narrows the guest. A future option that changes containment must fail closed:
 
 - a closed, typed field in `config.json`; absent means today's behavior;
 - shown for review before it applies, never granted by project content;

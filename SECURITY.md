@@ -31,10 +31,11 @@ running `dungeon recreate`.
 - **Process privileges.** `--cap-drop=ALL` drops Linux capabilities.
   `no-new-privileges` prevents gaining privileges through setuid, setgid or
   file capabilities on exec. Neither removes permissions the user already has.
-  `--init` reaps orphaned processes and forwards signals. `--pids-limit=4096`
-  caps processes and threads so a runaway build or fork loop in the guest cannot
-  exhaust the host's process table. Memory and CPU are not limited: builds vary
-  too much for one default, and a fixed cap would kill ordinary work.
+  `--init` reaps orphaned processes and forwards signals. Dungeon sets no
+  resource limits by default, so the engine's own defaults apply (Podman's
+  `containers.conf` usually caps processes; Docker does not). `dungeon init
+  --pids-limit N` caps a new guest's processes and threads, so a runaway build or
+  fork loop cannot exhaust the host's process table. Memory and CPU are not limited.
 - **SELinux.** `label=disable` disables the engine's normal SELinux confinement
   for this guest, including container type and per-container label separation.
   This trades isolation for usability. On the Fedora host in
@@ -95,10 +96,19 @@ A missing `.git/hooks` is created empty, as `git init` does. A `.git` file
 (worktree or submodule checkout) is mounted read-only. Symlinks in these places
 are refused, because a bind mount would follow them to their host targets.
 
-The guest can still commit, branch, fetch and push. Commands that write
-repository configuration, such as `git remote add` or `git config`, fail in the
-guest with "Resource busy"; run them on the host. `git push -u` pushes but cannot
-record the upstream. A repository created after the guest (`git init` on
+Everything that does not change repository configuration works in the guest:
+commit, branch, switch, merge, rebase, cherry-pick, stash, tag, fetch, pull,
+push, reset, `worktree add`, `gc`, and global settings (`git config --global`,
+which live in the guest home). Commands that write `.git/config` fail with
+"Resource busy" and run on the host instead: `git remote add`, a local
+`git config`, `submodule add`, and recording an upstream (`git push -u` pushes,
+then warns). Hook installers that write `.git/hooks` or set `core.hooksPath` fail too.
+
+Guarding only the dangerous keys is not possible at the mount level. Git rewrites
+the whole `.git/config` file on every change, and many keys run commands on the
+host (`core.fsmonitor`, `core.hooksPath`, `core.sshCommand`, `core.pager`,
+`core.editor`, `diff.external`, filter drivers, `credential.helper`,
+`gpg.program`, `include.path`), so a writable file cannot be partly trusted. A repository created after the guest (`git init` on
 either side) changes the spec digest, so the next `up` asks for `recreate`.
 
 This closes the direct path, not every way host tools can run project content.
