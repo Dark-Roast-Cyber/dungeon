@@ -45,7 +45,7 @@ there, so `scripts/live-check.sh` did not run end to end in that sandbox.
 
 The `live-guest` CI job then ran it on GitHub's Ubuntu runner, against rootless
 Podman 5.7.0 (cgroups v2) and rootful Docker CE 29.4.2
-([run](https://github.com/Dark-Roast-Cyber/dungeon/actions/runs/50718635759)).
+([run](https://github.com/Dark-Roast-Cyber/dungeon/actions/runs/50917487844)).
 For each engine it built the guest image, created a guest with one synthetic
 live repository, `--pids-limit 4096` and `--git-guard`, and passed: the engine reported that limit,
 `no-new-privileges`, `label=disable` and only SSH on host loopback; the guest
