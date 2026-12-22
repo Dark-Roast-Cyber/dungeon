@@ -460,11 +460,28 @@ impl<'a> Guest<'a> {
             args.extend(self.create_args()?);
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
             self.checked(&refs, 120, "create the container")?;
+            let record = serde_json::json!({ "spec": wanted, "args": self.create_args()? });
+            crate::env::write_private(&self.record_path(), &serde_json::to_vec(&record)?)?;
         }
         if !matches!(self.state()?.0, State::Running) {
             self.checked(&["start", &self.container()], 120, "start the container")?;
         }
         crate::ssh::install_access(self)
+    }
+
+    fn record_path(&self) -> std::path::PathBuf {
+        self.env.dir.join("created.json")
+    }
+
+    /// The create arguments recorded for the container labelled `spec`, so
+    /// drift can be shown before recreation. Absent for older containers.
+    pub(crate) fn recorded_args(&self, spec: &str) -> Option<Vec<String>> {
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(self.record_path()).ok()?).ok()?;
+        if record["spec"].as_str()? != spec {
+            return None;
+        }
+        serde_json::from_value(record["args"].clone()).ok()
     }
 
     pub(crate) fn down(&self) -> Result<bool> {

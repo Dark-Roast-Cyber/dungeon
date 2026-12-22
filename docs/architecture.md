@@ -22,7 +22,7 @@ developer / VS Code / host OpenCode UI
   validation of additional public keys and their `ssh-copy-id` install.
 - `import`: reviewed OpenCode static-config snapshot.
 - `update`: rebuild the source-installed CLI using its installer receipt.
-- `copy`: one-time project copy (`project add --copy`), walked without following symlinks.
+- `copy`: safe-mode project copy (`--safe`, `project add --copy`), its hash baseline, refresh and reviewed write-back, all walked without following symlinks.
 - `ui`: stderr rendering only: headings, progress for long commands, the import review.
 - `image/`: the guest recipe (`Containerfile`, `sshd_config`, `entrypoint`),
   embedded in the binary and written to a temporary build context.
@@ -36,7 +36,8 @@ The npm package is a launcher for the native binary and implements no behavior.
 | --- | --- | --- |
 | User preferences and project overrides | `${XDG_CONFIG_HOME:-~/.config}/dungeon/defaults.json` | independent of dungeons |
 | Config (`config.json`), SSH key, `known_hosts`, `ssh_config`, import snapshot | `${XDG_CONFIG_HOME:-~/.config}/dungeon/envs/NAME/` (0700) | until `destroy` |
-| Project copies (guest-writable) | `envs/NAME/copies/PROJECT` | until `project remove --delete-copy` or `destroy` |
+| Project copies (guest-writable) | `envs/NAME/copies/PROJECT` | until `discard`, `project remove --delete-copy` or `destroy` |
+| Copy baselines (path to SHA-256 at copy time, advanced by `apply` and reopen) | `envs/NAME/baselines/PROJECT.json` | with the copy |
 | Guest home: harnesses, logins, sessions, sshd host key, VS Code server | volume `dungeon-NAME-home` at `/home/dungeon` | until `destroy` |
 | Guest system files | container `dungeon-NAME` | until `recreate` / `update system` |
 | Image | `localhost/dungeon-guest:VERSION-uUID-gGID` (or `--image`) | engine cache |
@@ -82,7 +83,9 @@ uses attach when the host client is available, otherwise the guest CLI.
 
 1. Inspect `dungeon-NAME`. A same-named container without the env label is refused.
 2. If the container exists but its `dev.dungeon.spec` digest differs from the
-   current create arguments, it stops with "run `dungeon recreate`".
+   current create arguments, it stops with "run `dungeon recreate`". Interactive
+   `dungeon` first shows the difference from `created.json`, the arguments
+   recorded at creation, and recreates after a typed `yes`.
 3. If absent: build the image if missing, create the labeled volume if missing,
    then create the container.
 4. Start the container if it is not running.
@@ -149,7 +152,9 @@ keep one foreground `dungeon tunnel` per TCP service. The host user chooses
 the port and starts the forward. Dungeon does not start preview forwards
 from project files or guest output. No watcher, background service, persistent approval or
 additional engine publish is needed. This also works for services bound
-only to guest IPv4 loopback. See the [preview example](../README.md#preview-a-guest-service).
+only to guest IPv4 loopback. A fixed guest script reads `/proc/net/tcp` and
+`tcp6` for the requested port; the forward targets `[::1]` only when the
+port has an IPv6 listener and no IPv4 one. See the [preview example](../README.md#preview-a-guest-service).
 
 - The host port defaults to the guest port. On a collision SSH exits; choose
   a free `--local-port` explicitly. Use a different host port per dungeon.

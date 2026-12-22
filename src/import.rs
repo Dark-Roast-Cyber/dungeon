@@ -58,6 +58,14 @@ fn excluded(name: &str) -> bool {
             .any(|suffix| lower.ends_with(suffix))
 }
 
+/// Editor, linter and repository state inside a selected directory is not
+/// OpenCode configuration.
+fn tooling_dir(rel: &Path) -> bool {
+    rel.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| name.starts_with('.') || name == "__pycache__")
+}
+
 #[derive(Default, Debug)]
 pub(crate) struct Selection {
     omitted_extensions: Vec<String>,
@@ -69,7 +77,11 @@ pub(crate) struct Selection {
 
 impl Selection {
     fn warn_extensions(&self, env: &Env) {
-        ui::omitted(OMITTED, &self.omitted_extensions, &opt_in(env));
+        ui::omitted(
+            OMITTED,
+            &self.omitted_extensions,
+            &opt_in(env, &self.omitted_extensions),
+        );
     }
 
     fn walk(&mut self, root: &Path, rel: &Path, depth: usize) -> Result<()> {
@@ -84,6 +96,9 @@ impl Selection {
             self.skipped.push(format!("{shown} (excluded name)"));
         } else if meta.file_type().is_symlink() {
             self.skipped.push(format!("{shown} (symlink)"));
+        } else if meta.is_dir() && depth > 0 && tooling_dir(rel) {
+            self.skipped
+                .push(format!("{shown} (hidden or cache directory)"));
         } else if meta.is_dir() {
             if depth >= MAX_DEPTH {
                 return Err(Error::new(format!(
@@ -286,9 +301,14 @@ pub(crate) fn refresh(env: &mut Env) -> Result<bool> {
 }
 
 /// Review, approve and publish a new snapshot. Takes effect on `dungeon recreate`.
-pub(crate) fn import(env: &mut Env, requested: &[String], yes: bool) -> Result<()> {
+pub(crate) fn import(env: &mut Env, requested: &[String], yes: bool, add: bool) -> Result<()> {
     let source = source_dir()?;
-    let selection = select(&source, requested)?;
+    let requested = if add {
+        merged(&source, &env.config.opencode_import, requested)?
+    } else {
+        requested.to_vec()
+    };
+    let selection = select(&source, &requested)?;
     if !publish(
         env,
         &source,
@@ -301,11 +321,35 @@ pub(crate) fn import(env: &mut Env, requested: &[String], yes: bool) -> Result<(
     Ok(())
 }
 
-fn opt_in(env: &Env) -> String {
+/// `--add`: the current snapshot's entries that still exist on the host (the
+/// defaults when there is no snapshot), followed by the new ones.
+fn merged(source: &Path, current: &[String], added: &[String]) -> Result<Vec<String>> {
+    let mut entries = if current.is_empty() {
+        select(source, &[])?.entries
+    } else {
+        current
+            .iter()
+            .filter(|e| fs::symlink_metadata(source.join(e)).is_ok())
+            .cloned()
+            .collect()
+    };
+    for entry in added {
+        validate_entry(entry)?;
+        if !entries.contains(entry) {
+            entries.push(entry.clone());
+        }
+    }
+    Ok(entries)
+}
+
+fn opt_in(env: &Env, names: &[String]) -> String {
     format!(
         "Plugins and tools may depend on unavailable host paths or packages.\n\
-         To opt in, name all entries to keep. This replaces the snapshot.\n  {}",
-        ui::command(&crate::cli::hint(&env.name, "import opencode ENTRY..."))
+         To opt in, add them to the reviewed entries:\n  {}",
+        ui::command(&crate::cli::hint(
+            &env.name,
+            &format!("import opencode --add {}", names.join(" "))
+        ))
     )
 }
 
@@ -349,7 +393,12 @@ fn publish(
         entries: &selection.entries,
         files: &selection.files,
         skipped: &selection.skipped,
-        omitted: (OMITTED, &selection.omitted_extensions, &opt_in(env)),
+        listed: EXTENSIONS,
+        omitted: (
+            OMITTED,
+            &selection.omitted_extensions,
+            &opt_in(env, &selection.omitted_extensions),
+        ),
         notes: &[approval, "Log in inside the guest."],
         warnings: &warnings,
     });
@@ -401,6 +450,11 @@ mod tests {
         fs::write(root.join("agents/auth.json"), "synthetic").unwrap();
         fs::write(root.join("agents/local.env"), "synthetic").unwrap();
         fs::write(root.join("agents/state.sqlite"), "synthetic").unwrap();
+        fs::write(root.join("agents/.hidden.md"), "kept").unwrap();
+        for dir in ["agents/.ruff_cache/0.1", "agents/nested/__pycache__"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join("cached"), "synthetic").unwrap();
+        }
         fs::create_dir_all(root.join("plugins/node_modules/x")).unwrap();
         fs::write(root.join("plugins/p.ts"), "export {}").unwrap();
         std::os::unix::fs::symlink("/etc/hostname", root.join("plugins/link")).unwrap();
@@ -422,13 +476,20 @@ mod tests {
             .collect();
         assert_eq!(
             files,
-            ["AGENTS.md", "agents/nested/x.md", "agents/review.md"]
+            [
+                "AGENTS.md",
+                "agents/.hidden.md",
+                "agents/nested/x.md",
+                "agents/review.md"
+            ]
         );
         let skipped = s.skipped.join("\n");
         for name in [
             "agents/auth.json",
             "agents/local.env",
             "agents/state.sqlite",
+            "agents/.ruff_cache (hidden or cache directory)",
+            "agents/nested/__pycache__ (hidden or cache directory)",
         ] {
             assert!(skipped.contains(name), "{name}");
         }

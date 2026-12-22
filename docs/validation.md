@@ -353,3 +353,71 @@ command on stdout. OpenSSH connected as `dungeon` using that configuration.
 OpenCode's upstream Desktop SSH parser accepts `-F` and passes it to OpenSSH
 (`packages/desktop/plugins/ssh/command.js`, dev branch). The installed GUI's
 add-server flow was not tested.
+
+### Setup friction pass (2026-12-20)
+
+31 unit, 21 CLI and 3 install-helper tests and 11 Node tests passed, with
+formatting and warnings-denied Clippy. The synthetic CLI tests cover the
+SSH-session sign-in text, the `[::1]` tunnel target, the import follow-up
+lines without a terminal, and the note naming another dungeon that mounts
+the current directory. A unit test covers skipped hidden and cache directories.
+
+On Fedora with rootless Podman and an existing guest, a Node HTTP server
+listened only on guest `[::1]:18555`. `tunnel 18555 --local-port 28555`
+reported the `[::1]` target and a host request returned the marker. A port
+with no listener kept the `127.0.0.1` target. A real 85-file configuration
+review listed `.github`, `.opencode` and `.ruff_cache` as skipped, and
+declining changed nothing.
+
+Not exercised live: the interactive recreate prompt after `import`, the
+SSH-session sign-in text with a real provider, and a wildcard IPv6 listener.
+
+### Drift review, directory dungeons and remote Desktop setup (2026-12-21)
+
+31 unit, 21 CLI and 3 install-helper tests and 11 Node tests passed, with
+formatting and warnings-denied Clippy. The synthetic CLI tests cover the
+`created.json` record, `import --add`, the collapsed and `--verbose` review,
+the recorded directory dungeon with `-d` and `DUNGEON_ENV` precedence, and
+the `connect opencode --remote` block on stdout.
+
+On Fedora with rootless Podman and an isolated configuration directory, a
+disposable dungeon was started and a read-only project added. Under a
+pseudo-terminal, `dungeon` showed the one added mount argument and, after
+`no`, stopped with the existing `recreate` error. With `created.json`
+removed it listed the complete new arguments. `connect opencode --remote`
+with a synthetic `SSH_CONNECTION` printed the block and the pinned key line.
+The dungeon was destroyed.
+
+Not exercised: accepting the drift prompt, an SSH connection through the
+printed `ProxyJump` block, and OpenCode Desktop accepting the alias.
+
+In an existing guest with imported plugins, OpenCode 2.6.6 logged "failed to
+load plugin" for one plugin that imports an absolute host path. The other
+imported plugins logged no load failure. Their behavior was not checked.
+
+### Copy write-back and doctor (2026-12-21)
+
+32 unit, 22 CLI and 3 install-helper tests and 11 Node tests passed, with
+formatting and warnings-denied Clippy. One CLI run failed once in the
+unrelated engine auto-selection test and passed on three reruns.
+
+A unit test covers write-back with synthetic files: modified, added and
+deleted files applied; a host-changed file reported as a conflict; `.git`,
+a credential-like name and symlinks skipped; a directory replaced by a
+symlink not treated as deletions; content swapped after review refused; and
+the baseline advancing. The CLI tests cover `diff`, approval, `apply --yes`,
+a conflict exit status, baseline removal with the copy, and the safe-mode
+flow: `--safe PATH`, reopening from the directory with a host change brought
+in, `status` counts and `discard`. The interactive offer after a session was
+not exercised.
+
+`doctor` ran against two existing rootless Podman guests. It reported one
+plugin load failure in each and configuration drift in one, and made no
+engine lifecycle call in the synthetic test. Write-back was not exercised
+against a guest that had modified a mounted copy.
+
+Safe mode then ran against a disposable rootless Podman guest: a guest
+process modified, added and deleted files and planted a symlink in a mounted
+copy; `diff` listed the three changes and skipped the symlink, `apply --yes`
+wrote them, reopening brought a host edit into the copy, and `discard`
+removed it. The typed-`yes` prompts were not exercised.

@@ -80,16 +80,36 @@ children through the open descriptor, so a path swapped for a symlink during the
 copy is skipped, not followed. Symlinks, special files, names with control
 characters and credential-like names are skipped. Other content, including `.git`
 and any secrets under ordinary names, is copied; it is not a secret scanner. The
-copy is never refreshed or written back, and the source is never mounted. The
+source is never mounted. Reopening a copy brings in host changes to files the
+guest has not touched, under the same copy rules. Nothing reaches the source
+unless the host user runs `dungeon apply` or accepts the offer shown when a
+`--safe` session ends. It compares the copy with
+hashes recorded at copy time, lists added, modified and deleted files, and
+writes after a typed `yes` or `--yes`. It applies the copy rules again and also
+skips `.git`, so hooks and repository configuration never come back. A path
+the guest replaced with a symlink is not treated as a deletion. Each file is
+written through a temporary file whose hash must match the reviewed one, and
+host directories are opened without following symlinks. A file that changed
+on the host since the copy is reported as a conflict and left alone. The
+listing shows names, not contents; applied files can contain anything the
+agent wrote, including build scripts that later run on the host. The
 copy directory is guest-writable inside Dungeon's private directory; Dungeon only
-mounts it and deletes it (`project remove --delete-copy`, `destroy`) without
+mounts it and deletes it (`discard`, `project remove --delete-copy`, `destroy`) without
 following guest-created symlinks.
 
 Configuration lives under `${XDG_CONFIG_HOME:-~/.config}/dungeon/envs/NAME` with
 mode 0700. Nothing is read from project checkouts. Dungeon only acts on
 containers and volumes that carry its `dev.dungeon.env=NAME` label, and it refuses a
 same-named resource it does not own. Configuration changes are detected via a
-digest label and require an explicit `recreate`.
+digest label and require an explicit `recreate`. On a terminal, `dungeon`
+can recreate after showing the create arguments that changed and receiving
+a typed `yes`. Dungeon records those arguments in the private environment
+directory at creation. For a container created before that record existed
+it shows the complete new arguments instead.
+
+`defaults.json` may name the dungeon that commands without `-d` use in a
+directory. Dungeon writes that entry only when the host user names a dungeon
+and a path together. This includes `destroy`, which still needs `--yes`.
 
 ## Engine boundary
 
@@ -133,6 +153,10 @@ host shell commands. Configuration and engine output are never evaluated.
 - Dungeon's SSH commands use `ssh -F` with a private configuration
   (`IdentitiesOnly`, `IdentityAgent none`, `ForwardAgent no`). Dungeon never
   edits `~/.ssh`. Adding `Include ~/.config/dungeon/ssh_config` is the user's choice.
+- `connect opencode --remote` only prints text: an SSH config block using
+  `ProxyJump` through the host's own SSH server, and the pinned guest host key.
+  It publishes no port and copies no private key. Access from the other
+  computer depends on host SSH and on a key the user authorizes with `key --add`.
 
 ## Credentials and configuration imports
 
@@ -151,10 +175,14 @@ not parse the login terminal stream or log redirect URLs.
 - Anything running in the guest, including the agent, can read the guest's
   credentials and everything in mounted projects.
 - `dungeon import opencode` copies only allowlisted static entries after explicit
-  approval. It skips symlinks, `node_modules`, `.git`, `auth.json`, environment
-  files, key/certificate files and database files. JSON config files that may embed
+  approval. It skips symlinks, `node_modules`, hidden directories such as `.git`,
+  `__pycache__`, `auth.json`, environment files, key/certificate files and
+  database files. Hidden files under other names are still copied. JSON config files that may embed
   provider keys are copied only when named explicitly. The snapshot is not a secret
-  scanner. Review the listing. Plugins and custom tool directories require
+  scanner. Review the listing. It names every plugin, tool and other
+  non-document file. Markdown, JSON, YAML and text files in other entries are
+  counted per directory unless `--verbose` is given, and they can still carry
+  instructions or secrets. Plugins and custom tool directories require
   explicit selection by name, even with `--yes`. They execute inside the guest.
   Instructions, skills and mounted projects may still reference executable code.
   Interactive OpenCode launch can propose updating the snapshot when the static

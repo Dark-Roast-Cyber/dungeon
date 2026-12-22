@@ -41,6 +41,8 @@ case "$1" in
         cat "$s/stdin" "$s/copied" 2>/dev/null | grep -qxF -- "$key" ;;
       *"auth login"*|*"login --device-auth"*) [ ! -e "$s/login-failed" ] || exit 17 ;;
       *"opencode --version"*) echo "opencode v2.6.3" ;;
+      */proc/net/tcp6*) [ ! -e "$s/v6-only" ] || echo 6 ;;
+      *"failed to load plugin"*) [ ! -e "$s/plugin-failed" ] || echo /home/dungeon/.config/opencode/plugins/host.js ;;
       *ssh_host_ed25519_key.pub*) echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQ9bVbVf3H8a0gq1n1k2P3d9jvX0bJkYw9fX7bH5S2c dungeon-guest" ;;
       *"for h in opencode"*) printf 'opencode|unknown|2.5.1\nclaude|no|2.1.0\ncodex|missing|\n' ;;
       *"command -v"*) for h in opencode claude codex; do
@@ -132,15 +134,20 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        self.run_in(args, "work/app", &[])
+    }
+
+    fn run_in(&self, args: &[&str], cwd: &str, vars: &[(&str, &str)]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_dungeon"))
             .args(args)
             .env_clear()
+            .envs(vars.iter().copied())
             .env("HOME", &self.home)
             .env("FAKE", &self.fake)
             .env("DOCKER_HOST", "tcp://remote.invalid:2375")
             .env("CONTAINER_HOST", "ssh://remote.invalid")
             .env("PATH", &self.tools)
-            .current_dir(self.root.join("work/app"))
+            .current_dir(self.root.join(cwd))
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap()
@@ -253,6 +260,17 @@ fn bare_dungeon_creates_starts_and_opens_the_remembered_harness_without_sharing_
             .any(|l| l.starts_with("create") || l.starts_with("rm "))
     );
 
+    f.ok(&["-d", "work", "init", "--project", &f.work("app")]);
+    let hinted = f.ok(&[]);
+    assert!(
+        hinted.contains("not mounted in dungeon \"default\"")
+            && hinted.contains("`dungeon -d work`"),
+        "{hinted}"
+    );
+    let elsewhere = f.run_in(&[], "work/lib", &[]);
+    assert!(!String::from_utf8_lossy(&elsewhere.stderr).contains("not mounted"));
+    f.take_calls();
+
     f.ok(&["shell"]);
     f.ok(&["exec", "ls", "-d", "x"]);
     let calls = f.take_calls();
@@ -262,6 +280,33 @@ fn bare_dungeon_creates_starts_and_opens_the_remembered_harness_without_sharing_
         f.err(&["--harness", "codex", "status"])
             .contains("cannot be combined")
     );
+
+    // Naming the path once records the directory's dungeon in defaults.json.
+    let f = Fixture::new();
+    let app = f.work("app");
+    let named = f.ok(&["-d", "work", "--harness", "claude", "--yes", &app]);
+    assert!(named.contains("now selects dungeon \"work\""), "{named}");
+    let defaults: serde_json::Value =
+        serde_json::from_slice(&fs::read(f.defaults()).unwrap()).unwrap();
+    assert_eq!(defaults["projects"][&app]["dungeon"], "work");
+    f.take_calls();
+    let again = f.ok(&[]);
+    assert!(!again.contains("now selects") && !again.contains("not mounted"));
+    let calls = f.take_calls();
+    assert!(
+        opened(&calls, "/workspace/app", "dungeon-work", "claude"),
+        "{calls}"
+    );
+    assert!(f.ok(&["status"]).contains("Environment  work"));
+    // Other directories and DUNGEON_ENV still select as before.
+    for (cwd, vars) in [
+        ("work/lib", vec![]),
+        ("work/app", vec![("DUNGEON_ENV", "default")]),
+    ] {
+        let other = f.run_in(&["status"], cwd, &vars);
+        assert!(!other.status.success());
+        assert!(!String::from_utf8_lossy(&other.stdout).contains("Environment  work"));
+    }
 }
 
 #[test]
@@ -283,8 +328,24 @@ fn direct_login_installs_only_the_missing_harness_before_authentication() {
             "{calls}"
         );
     }
-    f.ok(&["login", "codex"]);
+    let device = f.ok(&["login", "codex"]);
+    assert!(device.contains("in any browser"), "{device}");
     assert!(!f.take_calls().contains("npm install"));
+    let local = f.ok(&["login", "claude"]);
+    assert!(local.contains("sign-in URL on your host"), "{local}");
+    let remote = f.run_in(
+        &["login", "claude"],
+        "work/app",
+        &[("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22")],
+    );
+    let remote = String::from_utf8_lossy(&remote.stderr);
+    assert!(
+        remote.contains("paste the full redirected URL")
+            && remote.contains("ssh -N -L PORT:localhost:PORT")
+            && !remote.contains("sign-in URL on your host"),
+        "{remote}"
+    );
+    f.take_calls();
     f.ok(&["-d", "default", "update"]);
     let calls = f.take_calls();
     assert!(
@@ -606,6 +667,20 @@ fn up_creates_a_loopback_guest_with_persistent_home_and_pinned_host_key() {
     f.init();
     f.ok(&["up"]);
     let args = f.read("create-args");
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(f.env_dir().join("created.json")).unwrap()).unwrap();
+    assert!(
+        f.read("container")
+            .trim()
+            .ends_with(record["spec"].as_str().unwrap())
+    );
+    assert!(
+        record["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a == "--cap-drop=ALL")
+    );
     let lines: Vec<&str> = args.lines().collect();
     for expected in [
         "127.0.0.1:42999:2222",
@@ -736,6 +811,50 @@ fn named_env_copy_is_isolated_persistent_and_removed_only_explicitly() {
     // Guest writes land in the copy only; the copy survives losing its source.
     fs::write(copy.join("main.rs"), "guest edit").unwrap();
     assert_eq!(fs::read_to_string(lib.join("main.rs")).unwrap(), "original");
+
+    // Reviewed write-back: diff changes nothing and apply needs approval.
+    fs::write(copy.join("new.rs"), "guest file").unwrap();
+    fs::write(copy.join(".npmrc"), "guest").unwrap();
+    let diff = f.run(&["-e", "work", "diff", "scratch"]);
+    assert_eq!(
+        String::from_utf8_lossy(&diff.stdout),
+        "M\tmain.rs\nA\tnew.rs\n"
+    );
+    assert!(String::from_utf8_lossy(&diff.stderr).contains(".npmrc (credential name)"));
+    assert_eq!(fs::read_to_string(lib.join("main.rs")).unwrap(), "original");
+    assert!(f.err(&["-e", "work", "apply", "scratch"]).contains("--yes"));
+    assert!(!lib.join("new.rs").exists());
+    let applied = f.ok(&["-e", "work", "apply", "scratch", "--yes"]);
+    assert!(
+        applied.contains("Wrote 2 file(s) and deleted 0"),
+        "{applied}"
+    );
+    assert_eq!(
+        fs::read_to_string(lib.join("main.rs")).unwrap(),
+        "guest edit"
+    );
+    assert!(lib.join("new.rs").is_file() && !lib.join(".npmrc").exists());
+    let diff = f.run(&["-e", "work", "diff", "scratch"]);
+    assert!(diff.status.success() && diff.stdout.is_empty());
+    fs::write(lib.join("main.rs"), "host edit").unwrap();
+    fs::write(copy.join("main.rs"), "second guest edit").unwrap();
+    let conflict = f.run(&["-e", "work", "apply", "scratch", "--yes"]);
+    assert!(!conflict.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&conflict.stdout),
+        "C\tmain.rs\t(changed on the host)\n"
+    );
+    assert_eq!(
+        fs::read_to_string(lib.join("main.rs")).unwrap(),
+        "host edit"
+    );
+    assert!(
+        f.err(&["-e", "work", "diff", "app"])
+            .contains("only safe copies")
+    );
+    fs::write(copy.join("main.rs"), "guest edit").unwrap();
+    assert!(env_dir.join("baselines/scratch.json").is_file());
+
     f.ok(&["-e", "work", "project", "remove", "lib"]);
     fs::remove_dir_all(&lib).unwrap();
     f.ok(&["-e", "work", "recreate"]);
@@ -746,7 +865,10 @@ fn named_env_copy_is_isolated_persistent_and_removed_only_explicitly() {
     );
 
     let refused = f.err(&["-e", "work", "project", "remove", "scratch"]);
-    assert!(refused.contains("--delete-copy"), "{refused}");
+    assert!(
+        refused.contains("`dungeon -d work discard scratch`"),
+        "{refused}"
+    );
     assert!(copy.join("main.rs").is_file());
     assert!(
         f.err(&["-e", "work", "project", "remove", "app", "--delete-copy"])
@@ -760,7 +882,7 @@ fn named_env_copy_is_isolated_persistent_and_removed_only_explicitly() {
         "scratch",
         "--delete-copy",
     ]);
-    assert!(!copy.exists());
+    assert!(!copy.exists() && !env_dir.join("baselines/scratch.json").exists());
     assert!(
         f.ok(&["-e", "work", "status"])
             .contains("configuration changed")
@@ -769,6 +891,76 @@ fn named_env_copy_is_isolated_persistent_and_removed_only_explicitly() {
         !f.env_dir().exists(),
         "the default environment was never touched"
     );
+}
+
+#[test]
+fn safe_mode_opens_a_copy_refreshes_it_and_writes_back_only_on_request() {
+    let f = Fixture::new();
+    let lib = f.work("lib");
+    let host = f.root.join("work/lib");
+    fs::write(host.join("main.rs"), "original").unwrap();
+    fs::write(host.join("notes.md"), "v1").unwrap();
+    assert!(
+        f.err(&["--harness", "codex", "--safe", &lib])
+            .contains("--yes")
+    );
+    assert!(!f.env_dir().exists());
+
+    let first = f.ok(&["--harness", "codex", "--safe", &lib, "--yes"]);
+    let copy = f.env_dir().join("copies/lib");
+    assert!(first.contains("nothing to write back"), "{first}");
+    assert!(
+        f.read("create-args")
+            .contains(&format!("src={},dst=/workspace/lib", copy.display()))
+    );
+    assert!(opened(
+        &f.take_calls(),
+        "/workspace/lib",
+        "dungeon-default",
+        "codex"
+    ));
+
+    // The guest edits one file; the host edits another. Reopening from the
+    // directory needs no flag, takes the host edit and writes nothing back.
+    fs::write(copy.join("main.rs"), "guest edit").unwrap();
+    fs::write(host.join("notes.md"), "v2").unwrap();
+    let again = f.run_in(&[], "work/lib", &[]);
+    let again = String::from_utf8_lossy(&again.stderr).into_owned();
+    assert!(
+        again.contains("took 1 updated and 0 removed")
+            && again.contains("Write them with `dungeon apply lib`"),
+        "{again}"
+    );
+    assert_eq!(fs::read_to_string(copy.join("notes.md")).unwrap(), "v2");
+    assert_eq!(
+        fs::read_to_string(host.join("main.rs")).unwrap(),
+        "original"
+    );
+    let calls = f.take_calls();
+    assert!(opened(&calls, "/workspace/lib", "dungeon-default", "codex"));
+    assert!(!calls.lines().any(|l| l.starts_with("rm ")), "{calls}");
+    assert!(f.err(&[&lib, "--yes"]).contains("is a safe copy"));
+
+    let diff = f.run_in(&["diff"], "work/lib", &[]);
+    assert_eq!(String::from_utf8_lossy(&diff.stdout), "M\tmain.rs\n");
+    assert!(f.ok(&["status"]).contains("1 change(s) to review"));
+    f.ok(&["apply", "--yes"]);
+    assert_eq!(
+        fs::read_to_string(host.join("main.rs")).unwrap(),
+        "guest edit"
+    );
+    assert!(f.ok(&["status"]).contains("nothing to apply"));
+
+    fs::write(copy.join("main.rs"), "unsaved").unwrap();
+    assert!(f.err(&["discard"]).contains("--yes"));
+    let discarded = f.ok(&["discard", "--yes"]);
+    assert!(discarded.contains("1 change(s) in lib"), "{discarded}");
+    assert!(!copy.exists());
+    assert_eq!(
+        fs::read_to_string(host.join("main.rs")).unwrap(),
+        "guest edit"
+    );
+    assert!(f.err(&["diff"]).contains("no safe copies"));
 }
 
 #[test]
@@ -828,6 +1020,20 @@ fn host_extensions_are_skipped_with_guidance_unless_explicitly_named() {
     f.ok(&["import", "opencode", "AGENTS.md", "plugins", "--yes"]);
     assert!(snapshot.join("plugins/host.js").exists());
     assert!(!snapshot.join("tools").exists());
+
+    // --add keeps the current selection; the default review names the command.
+    let hint = f.err(&["import", "opencode"]);
+    assert!(
+        hint.contains("`dungeon import opencode --add plugin plugins tool tools`"),
+        "{hint}"
+    );
+    f.ok(&["import", "opencode", "--add", "tools", "--yes"]);
+    assert_eq!(
+        config(&f.env_dir())["opencode_import"],
+        serde_json::json!(["AGENTS.md", "plugins", "tools"])
+    );
+    assert!(snapshot.join("plugins/host.js").exists() && snapshot.join("tools/host.js").exists());
+    assert!(f.err(&["import", "opencode", "--add"]).contains("ENTRIES"));
 }
 
 #[test]
@@ -844,6 +1050,21 @@ fn opencode_import_is_a_reviewed_read_only_snapshot_without_credentials() {
     fs::write(source.join("opencode.json"), "{}").unwrap();
     assert!(f.err(&["import", "opencode"]).contains("--yes"));
     let review = f.ok(&["import", "opencode", "--yes"]);
+    assert!(review.contains("next start of dungeon-default"), "{review}");
+    assert!(
+        review.contains("  agents/ (2, 18 B)\n") && review.contains("2 documents not listed"),
+        "{review}"
+    );
+    assert!(!review.contains("a.md"), "{review}");
+    fs::write(source.join("agents/run.sh"), "synthetic").unwrap();
+    let review = f.ok(&["import", "opencode", "--yes"]);
+    assert!(
+        review.contains("  agents/ (3, 27 B)\n        9 B    run.sh\n")
+            && review.contains("2 documents not listed"),
+        "{review}"
+    );
+    fs::remove_file(source.join("agents/run.sh")).unwrap();
+    let review = f.ok(&["--verbose", "import", "opencode", "--yes"]);
     assert!(
         review.contains("  agents/ (2)\n        9 B    a.md\n        9 B    nested/b?c.md\n"),
         "{review}"
@@ -862,6 +1083,12 @@ fn opencode_import_is_a_reviewed_read_only_snapshot_without_credentials() {
         snapshot.display()
     )));
     assert!(!args.contains(&source.display().to_string()));
+    let pending = f.ok(&["import", "opencode", "--yes"]);
+    assert!(
+        pending.contains("Apply this configuration with `dungeon recreate`"),
+        "{pending}"
+    );
+    assert!(!f.read("calls").lines().any(|l| l.starts_with("rm ")));
     f.ok(&["import", "opencode", "--remove"]);
     assert!(!snapshot.exists());
 }
@@ -869,8 +1096,47 @@ fn opencode_import_is_a_reviewed_read_only_snapshot_without_credentials() {
 #[test]
 fn lifecycle_updates_status_and_destroy() {
     let f = Fixture::new();
+    let fresh = f.ok(&["doctor"]);
+    assert!(
+        fresh.contains("container engine: podman") && fresh.contains("does not exist yet"),
+        "{fresh}"
+    );
+    assert!(!f.env_dir().exists());
     f.init();
+    assert!(f.ok(&["doctor"]).contains("no container yet"));
     f.ok(&["up"]);
+    let calls = f.read("calls").len();
+    let healthy = f.ok(&["doctor"]);
+    for text in [
+        "project app (live) is present",
+        "container matches the current configuration",
+        "SSH reaches the guest on 127.0.0.1:42999",
+        "No problems found.",
+    ] {
+        assert!(healthy.contains(text), "missing {text}: {healthy}");
+    }
+    let made = &f.read("calls")[calls..];
+    assert!(
+        !made
+            .lines()
+            .any(|l| ["create", "start", "stop", "rm", "build"]
+                .iter()
+                .any(|verb| l.starts_with(verb))),
+        "doctor changed something: {made}"
+    );
+    fs::write(f.fake.join("plugin-failed"), "").unwrap();
+    f.ok(&["project", "add", &f.work("lib")]);
+    let sick = f.run(&["doctor"]);
+    assert_eq!(sick.status.code(), Some(1));
+    let sick = String::from_utf8_lossy(&sick.stderr);
+    assert!(
+        sick.contains("could not load plugin host.js")
+            && sick.contains("Settings changed since it was created")
+            && sick.contains("2 problem(s) found."),
+        "{sick}"
+    );
+    fs::remove_file(f.fake.join("plugin-failed")).unwrap();
+    f.ok(&["project", "remove", "lib"]);
     f.ok(&["update", "harness", "claude"]);
     assert!(
         f.read("calls")
@@ -922,6 +1188,10 @@ fn ssh_commands_use_only_the_private_config() {
     assert!(calls.contains(&format!("-F {config} dungeon-default uname -a")));
     assert!(calls.contains(&format!("-F {config} dungeon-default -vvv true")));
     assert!(calls.contains("-L 127.0.0.1:3000:127.0.0.1:3000"));
+    fs::write(f.fake.join("v6-only"), "").unwrap();
+    let v6 = f.ok(&["tunnel", "1455"]);
+    assert!(v6.contains("guest [::1]:1455"), "{v6}");
+    assert!(f.read("ssh-calls").contains("-L 127.0.0.1:1455:[::1]:1455"));
     let forward = "-N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:8080";
     assert!(calls.contains(&format!("-F {config} dungeon-default {forward}")));
     let printed = f.ok(&["ssh-config"]);
@@ -1146,6 +1416,29 @@ fn connect_routes_to_existing_handlers_and_starts_only_initialized_guests() {
     let g = Fixture::new();
     let setup = g.ok(&["-d", "work", "init", "--ssh-port", "42996"]);
     assert!(setup.contains("`dungeon -d work connect`"), "{setup}");
+    let remote = g.run_in(
+        &["-d", "work", "connect", "opencode", "--remote"],
+        "work/app",
+        &[
+            ("USER", "synthetic"),
+            ("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22"),
+        ],
+    );
+    assert!(remote.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&remote.stdout),
+        "Host dungeon-work\n  HostName 127.0.0.1\n  Port 42996\n  User dungeon\n  \
+         ProxyJump synthetic@192.0.2.2\n  HostKeyAlias dungeon-work\n  \
+         IdentityFile ~/.ssh/id_ed25519\n  IdentitiesOnly yes\n  CheckHostIP no\n  ForwardAgent no\n"
+    );
+    let steps = String::from_utf8_lossy(&remote.stderr);
+    assert!(
+        steps.contains("dungeon-work ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQ9")
+            && steps.contains("`dungeon -d work key --add FILE.pub`"),
+        "{steps}"
+    );
+    let local = g.run(&["-d", "work", "connect", "opencode", "--remote"]);
+    assert!(String::from_utf8_lossy(&local.stdout).contains("ProxyJump USER@THIS_HOST\n"));
     let named = g.run(&["-d", "work", "connect", "opencode"]);
     assert!(named.status.success());
     let work = g.home.join(".config/dungeon/envs/work/ssh_config");

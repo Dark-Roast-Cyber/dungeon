@@ -229,6 +229,9 @@ pub(crate) struct Defaults {
     /// Client listed first (marked preferred) by `dungeon connect`; never launched automatically.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) connect: Option<Client>,
+    /// Dungeon selected without `-d` or `DUNGEON_ENV`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) dungeon: Option<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) projects: std::collections::BTreeMap<PathBuf, Defaults>,
 }
@@ -246,7 +249,10 @@ impl Defaults {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(e.into()),
         };
-        let image = |d: &Defaults| d.image.as_deref().map_or(Ok(()), validate_image);
+        let image = |d: &Defaults| {
+            d.dungeon.as_deref().map_or(Ok(()), validate_name)?;
+            d.image.as_deref().map_or(Ok(()), validate_image)
+        };
         image(&defaults)?;
         for (dir, project) in &defaults.projects {
             if !dir.is_absolute() || !project.projects.is_empty() {
@@ -274,6 +280,7 @@ impl Defaults {
             harness: self.harness,
             harnesses: self.harnesses.clone(),
             connect: self.connect,
+            dungeon: self.dungeon.clone(),
             projects: Default::default(),
         };
         let found = dir.and_then(|dir| {
@@ -286,6 +293,7 @@ impl Defaults {
             resolved.image = project.image.clone().or(resolved.image);
             resolved.harness = project.harness.or(resolved.harness);
             resolved.connect = project.connect.or(resolved.connect);
+            resolved.dungeon = project.dungeon.clone().or(resolved.dungeon);
             resolved.harnesses.extend(&project.harnesses);
         }
         resolved.harnesses.sort();
@@ -460,11 +468,22 @@ impl Env {
     /// The guest path of a host directory inside the most specific live or
     /// read-only project. A copy's source is not the copy, so it never maps.
     pub(crate) fn mapped(&self, dir: &Path) -> Option<String> {
+        Some(self.within(dir, false)?.1)
+    }
+
+    /// The safe copy made from `dir` or a directory above it, with the guest
+    /// path of `dir` inside that copy.
+    pub(crate) fn copied(&self, dir: &Path) -> Option<(Project, String)> {
+        let (project, path) = self.within(dir, true)?;
+        Some((project.clone(), path))
+    }
+
+    fn within(&self, dir: &Path, copies: bool) -> Option<(&Project, String)> {
         let project = self
             .config
             .projects
             .iter()
-            .filter(|p| p.mode != Mode::Copy && dir.starts_with(&p.path))
+            .filter(|p| (p.mode == Mode::Copy) == copies && dir.starts_with(&p.path))
             .max_by_key(|p| p.path.components().count())?;
         let mut path = Self::guest_path(project);
         for component in dir.strip_prefix(&project.path).ok()?.components() {
@@ -474,7 +493,7 @@ impl Env {
             path.push('/');
             path.push_str(part.to_str().filter(|s| safe_path_text(s))?);
         }
-        Some(path)
+        Some((project, path))
     }
 
     /// Map the host working directory into the guest; never adds a mount.

@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+- Sign-in from an SSH session explains how to finish with a browser on another
+  computer instead of telling you to open the URL on the host.
+- `tunnel` reaches a guest service that listens only on IPv6 loopback, such as
+  OpenCode's OAuth callback.
+- `import opencode` skips hidden directories and `__pycache__` inside selected
+  directories, and offers to recreate an existing guest on a terminal.
+- Bare `dungeon` names other dungeons that already mount the current directory.
+  It still opens the selected one.
+- Launch says why it installs a private OpenCode client on the host.
+- On a terminal, `dungeon` shows which container settings changed and recreates
+  after a typed `yes` instead of stopping at "run `dungeon recreate`".
+- `defaults.json` accepts `dungeon`, globally or per directory, to choose the
+  dungeon used without `-d`. `dungeon -d NAME PATH` records it for PATH.
+- `import opencode --add ENTRY...` extends the current selection.
+- The import review counts Markdown, JSON, YAML and text files per directory and
+  lists everything else. `--verbose` lists every file.
+- `connect opencode --remote` prints a `ProxyJump` SSH config block for OpenCode
+  Desktop on another computer.
+- Safe mode: `dungeon --safe PATH` opens the agent in a private copy.
+  `dungeon diff` lists what it changed, `dungeon apply` writes that to PATH
+  after a typed `yes`, and `dungeon discard` deletes the copy. `.git`,
+  credential-like names and files that also changed on the host are never
+  written. Reopening a copy brings in host changes the guest did not touch.
+- `start`, `stop` and `ls` are aliases for `up`, `down` and `list`;
+  `project add --safe` is an alias for `--copy`.
+- `dungeon doctor` checks the host and the selected dungeon without changing
+  anything, including plugins OpenCode failed to load in the guest.
+
 ## 0.4.0
 
 Redesign: OpenShell is replaced by direct rootless Podman or Docker guests.

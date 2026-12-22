@@ -118,6 +118,12 @@ fn host_key_line(text: &str) -> Option<String> {
     valid.then(|| format!("{kind} {key}"))
 }
 
+/// The pinned guest host key as `ssh-ed25519 KEY`, for another computer's `known_hosts`.
+pub(crate) fn pinned_host_key(env: &Env) -> Option<String> {
+    let text = std::fs::read_to_string(known_hosts(env)).ok()?;
+    host_key_line(text.split_once(' ')?.1)
+}
+
 pub(crate) fn extra_keys(env: &Env) -> Result<String> {
     match std::fs::read_to_string(env.dir.join("extra_keys")) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
@@ -352,6 +358,25 @@ for (const table of ["tcp", "tcp6"]) {
   }
 }
 JS"#;
+
+// Services such as OAuth callbacks may listen on `::1` only, where a forward
+// to 127.0.0.1 is refused. Prints 6 when the port has no IPv4 listener.
+const FAMILY: &str = r#"p=$(printf '%04X' "$1")
+listens() {
+  awk -v p="$p" -v a="$2" 'NR > 1 && $4 == "0A" { split($2, l, ":"); if (l[2] == p && index(a, " " l[1] " ")) f = 1 } END { exit !f }' "$1" 2>/dev/null
+}
+listens /proc/net/tcp " 0100007F 00000000 " && exit 0
+listens /proc/net/tcp6 " 00000000000000000000000001000000 00000000000000000000000000000000 " && echo 6
+exit 0"#;
+
+/// Guest loopback address for a manual forward: `[::1]` only when the port
+/// has an IPv6 listener and no IPv4 one.
+pub(crate) fn loopback_target(guest: &Guest<'_>, port: u16) -> &'static str {
+    match guest.script(FAMILY, &[&port.to_string()], None, 15) {
+        Ok((status, out)) if status.success() && out.trim() == "6" => "[::1]",
+        _ => "127.0.0.1",
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 struct Callback {

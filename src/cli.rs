@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
     version,
     about = "Persistent Podman/Docker development guests for coding agents",
     after_help = "Start: `dungeon` opens your harness in the default dungeon (created on first use).\n\
-                  `dungeon PATH` opens it in PATH, mounting PATH live after you approve."
+                  `dungeon PATH` opens it in PATH, mounting PATH live after you approve.\n\
+                  `dungeon --safe PATH` opens a private copy instead; `dungeon diff` shows what\n\
+                  changed and `dungeon apply` writes it to PATH."
 )]
 struct Cli {
     /// Dungeon name [env: DUNGEON_ENV] [default: default]
@@ -38,9 +40,13 @@ struct Cli {
     /// or skip setup without changing guest credentials
     #[arg(long, value_enum)]
     auth: Option<Auth>,
-    /// Approve mounting PATH as a new live project without prompting
+    /// Approve mounting (or, with --safe, copying) PATH without prompting
     #[arg(long)]
     yes: bool,
+    /// Safe mode: work on a private copy of PATH (default: this directory) instead of
+    /// the live files. Review with `dungeon diff`, write back with `dungeon apply`
+    #[arg(long)]
+    safe: bool,
     /// Directory to open; it is shared only when named here (or added with `project add`)
     path: Option<PathBuf>,
     #[command(subcommand)]
@@ -79,7 +85,7 @@ enum Cmd {
         #[arg(long)]
         ssh_port: Option<u16>,
     },
-    /// Manage live project directories
+    /// Manage project directories: live, read-only or safe copies
     #[command(subcommand)]
     Project(ProjectCmd),
     /// Copy reviewed static harness configuration into a read-only guest snapshot
@@ -91,13 +97,18 @@ enum Cmd {
         /// Approve without prompting
         #[arg(long)]
         yes: bool,
+        /// Keep the current snapshot's entries and add ENTRY..., instead of replacing the selection
+        #[arg(long, requires = "entries")]
+        add: bool,
         /// Remove the snapshot instead
-        #[arg(long, conflicts_with_all = ["entries", "yes"])]
+        #[arg(long, conflicts_with_all = ["entries", "yes", "add"])]
         remove: bool,
     },
     /// Build or pull the image if needed, then create and start the guest
+    #[command(visible_alias = "start")]
     Up,
     /// Stop the guest (home, logins and files are kept)
+    #[command(visible_alias = "stop")]
     Down,
     /// Replace the container with the current configuration; the home volume is kept
     Recreate,
@@ -108,8 +119,32 @@ enum Cmd {
     },
     /// Show state plus connection and authentication guidance
     Status,
-    /// List environments
+    /// List dungeons
+    #[command(visible_alias = "ls")]
     List,
+    /// Check the host and this dungeon for common setup problems; changes nothing
+    Doctor,
+    /// Safe mode: list what the guest changed in a copy (A added, M modified, D deleted, C conflict)
+    Diff {
+        /// Copied project (default: the copy of this directory, or the only copy)
+        project: Option<String>,
+    },
+    /// Safe mode: write a copy's reviewed changes to its host directory
+    Apply {
+        /// Copied project (default: the copy of this directory, or the only copy)
+        project: Option<String>,
+        /// Write without prompting
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Safe mode: delete a copy and any guest changes not yet applied
+    Discard {
+        /// Copied project (default: the copy of this directory, or the only copy)
+        project: Option<String>,
+        /// Delete without prompting
+        #[arg(long)]
+        yes: bool,
+    },
     /// Open a guest shell
     Shell,
     /// Run a command in the guest
@@ -177,9 +212,9 @@ enum Cmd {
                       \x20 dungeon -d work tunnel 3000 --local-port 13000\n\
                       Then connect to 127.0.0.1:13000 on the host.\n\n\
                       The host port defaults to the guest port. If it is in use, SSH exits;\n\
-                      choose a free --local-port. The service must listen on guest 127.0.0.1\n\
-                      (IPv4). The tunnel only requests a forward and does not check that the\n\
-                      service is ready. Press Ctrl-C to stop. Other local users can reach the\n\
+                      choose a free --local-port. A service already listening only on guest\n\
+                      IPv6 is reached at [::1]; otherwise the forward targets 127.0.0.1. The\n\
+                      tunnel does not check that the service is ready. Press Ctrl-C to stop. Other local users can reach the\n\
                       host port, so keep the service's own authentication."
     )]
     Tunnel {
@@ -206,7 +241,7 @@ enum ProjectCmd {
         #[arg(long)]
         name: Option<String>,
         /// Copy the directory once into private storage; the guest writes only the copy
-        #[arg(long, conflicts_with = "readonly")]
+        #[arg(long, visible_alias = "safe", conflicts_with = "readonly")]
         copy: bool,
         /// Mount the live directory read-only
         #[arg(long)]
@@ -237,7 +272,12 @@ enum ConnectCmd {
         port: u16,
     },
     /// Setup: print an `ssh -F` line to paste into OpenCode Desktop (nothing is registered)
-    Opencode,
+    Opencode {
+        /// Desktop runs on another computer: print an SSH config block for it that
+        /// reaches the guest through this host (ProxyJump)
+        #[arg(long)]
+        remote: bool,
+    },
     /// Setup: open VS Code Remote SSH, or show its setup without `code` (same as `code`)
     Vscode {
         /// Guest path (default: the project for the current directory)
@@ -256,7 +296,7 @@ enum ConnectCmd {
 impl From<Client> for ConnectCmd {
     fn from(client: Client) -> Self {
         match client {
-            Client::Opencode => ConnectCmd::Opencode,
+            Client::Opencode => ConnectCmd::Opencode { remote: false },
             Client::Attach => ConnectCmd::Attach { port: 4096 },
             Client::Vscode => ConnectCmd::Vscode { path: None },
             Client::Ssh => ConnectCmd::Ssh { args: vec![] },
@@ -326,10 +366,9 @@ pub(crate) fn run() -> Result<i32> {
     let cli = Cli::parse();
     ui::init(cli.verbose);
     let explicit = cli.dungeon.is_some();
-    let name = cli
-        .dungeon
-        .or_else(|| std::env::var("DUNGEON_ENV").ok())
-        .unwrap_or_else(|| "default".into());
+    let implicit = implicit_name(cli.path.as_deref())?;
+    let name = cli.dungeon.unwrap_or_else(|| implicit.clone());
+    let _ = IMPLICIT.set(implicit);
     crate::env::validate_name(&name)?;
     let Some(command) = cli.command else {
         return open(
@@ -339,6 +378,7 @@ pub(crate) fn run() -> Result<i32> {
             cli.auth,
             cli.path.as_deref(),
             cli.yes,
+            cli.safe,
         );
     };
     if cli.path.is_some()
@@ -346,9 +386,10 @@ pub(crate) fn run() -> Result<i32> {
         || cli.config.is_some()
         || cli.auth.is_some()
         || cli.yes
+        || cli.safe
     {
         return Err(Error::new(
-            "PATH, --harness, --config, --auth and --yes open a harness and cannot be combined with a command",
+            "PATH, --harness, --config, --auth, --safe and --yes open a harness and cannot be combined with a command",
         ));
     }
     match command {
@@ -360,19 +401,50 @@ pub(crate) fn run() -> Result<i32> {
             ssh_port,
         } => init(&name, engine, projects, image, ssh_port),
         Cmd::List => list(),
+        Cmd::Doctor => doctor(&name),
+        Cmd::Diff { project } => {
+            let env = Env::load(&name)?;
+            write_back(&env, &pick_copy(&env, project)?, Review::Diff)
+        }
+        Cmd::Apply { project, yes } => {
+            let env = Env::load(&name)?;
+            write_back(&env, &pick_copy(&env, project)?, Review::Apply { yes })
+        }
+        Cmd::Discard { project, yes } => {
+            let env = Env::load(&name)?;
+            let project = pick_copy(&env, project)?;
+            let pending = pending(&env, &env.config.projects[env.find_project(&project)?]);
+            if let Some(count) = pending.filter(|count| *count > 0) {
+                ui::warn(&format!(
+                    "{count} change(s) in {project} are not on the host and will be lost. See {}.",
+                    hint(&name, &format!("diff {project}"))
+                ));
+            }
+            if !yes && !import::confirm(&format!("Type yes to delete the copy {project}: "))? {
+                return Err(Error::new("not approved; nothing changed"));
+            }
+            self::project(
+                &name,
+                ProjectCmd::Remove {
+                    project,
+                    delete_copy: true,
+                },
+            )
+        }
         Cmd::Connect { to } => connect(&name, to),
         Cmd::Project(cmd) => project(&name, cmd),
         Cmd::Import {
             harness: ImportHarness::Opencode,
             entries,
             yes,
+            add,
             remove,
         } => {
             let mut env = Env::load(&name)?;
             if remove {
                 import::remove(&mut env)?;
             } else {
-                import::import(&mut env, &entries, yes)?;
+                import::import(&mut env, &entries, yes, add)?;
             }
             env.config.opencode_config = Some(if remove {
                 ConfigMode::None
@@ -380,10 +452,7 @@ pub(crate) fn run() -> Result<i32> {
                 ConfigMode::Copy
             });
             env.save()?;
-            eprintln!(
-                "Apply this configuration with {}.",
-                ui::command(&hint(&name, "recreate"))
-            );
+            apply_import(&env, yes)?;
             Ok(0)
         }
         command => {
@@ -411,6 +480,30 @@ pub(crate) fn run() -> Result<i32> {
     }
 }
 
+/// A new snapshot reaches the guest on recreation. Offer it on a terminal;
+/// `--yes` approves the snapshot only.
+fn apply_import(env: &Env, yes: bool) -> Result<()> {
+    use std::io::IsTerminal;
+    let guest = Guest::new(env);
+    let recreate = ui::command(&hint(&env.name, "recreate"));
+    if guest.state()?.0 == State::Absent {
+        eprintln!("The next start of {} uses it.", guest.container());
+    } else if !yes
+        && std::io::stdin().is_terminal()
+        && import::confirm(&format!(
+            "Type yes to recreate {} now (the home volume, logins and harnesses are kept): ",
+            guest.container()
+        ))?
+    {
+        guest.remove_container()?;
+        guest.up()?;
+        eprintln!("Recreated {}; the home volume was kept.", guest.container());
+    } else {
+        eprintln!("Apply this configuration with {recreate}.");
+    }
+    Ok(())
+}
+
 fn or_all(harnesses: &[Harness]) -> Vec<Harness> {
     if harnesses.is_empty() {
         Harness::ALL.to_vec()
@@ -419,9 +512,30 @@ fn or_all(harnesses: &[Harness]) -> Vec<Harness> {
     }
 }
 
+/// The dungeon plain `dungeon` selects here, for hints.
+static IMPLICIT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Without `-d`: `DUNGEON_ENV`, then the `dungeon` set in `defaults.json` for
+/// PATH or the working directory, then `default`. Project files are not read.
+fn implicit_name(path: Option<&Path>) -> Result<String> {
+    if let Ok(name) = std::env::var("DUNGEON_ENV") {
+        return Ok(name);
+    }
+    let dir = match path {
+        Some(path) => std::fs::canonicalize(path).ok(),
+        None => std::env::current_dir()
+            .ok()
+            .and_then(|p| std::fs::canonicalize(p).ok()),
+    };
+    Ok(Defaults::load()?
+        .resolve(dir.as_deref())
+        .dungeon
+        .unwrap_or_else(|| "default".into()))
+}
+
 /// A command line for this dungeon, with `-d NAME` unless plain `dungeon` selects it.
 pub(crate) fn hint(name: &str, rest: &str) -> String {
-    let implicit = std::env::var("DUNGEON_ENV").unwrap_or_else(|_| "default".into());
+    let implicit = IMPLICIT.get().map_or("default", String::as_str);
     let line = if name == implicit {
         format!("dungeon {rest}")
     } else {
@@ -597,8 +711,9 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         Cmd::Tunnel { port, local_port } => {
             require_ssh(env)?;
             let local = local_port.unwrap_or(port);
+            let target = ssh::loopback_target(&guest, port);
             eprintln!(
-                "Requesting SSH forward from host 127.0.0.1:{local} to guest 127.0.0.1:{port}. Ctrl-C to stop."
+                "Requesting SSH forward from host 127.0.0.1:{local} to guest {target}:{port}. Ctrl-C to stop."
             );
             ssh::ssh(
                 env,
@@ -607,13 +722,17 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
                     "-o".into(),
                     "ExitOnForwardFailure=yes".into(),
                     "-L".into(),
-                    format!("127.0.0.1:{local}:127.0.0.1:{port}"),
+                    format!("127.0.0.1:{local}:{target}:{port}"),
                 ],
             )
         }
         Cmd::Attach { port } => attach(&guest, port, &cwd),
         Cmd::Init { .. }
         | Cmd::List
+        | Cmd::Doctor
+        | Cmd::Diff { .. }
+        | Cmd::Apply { .. }
+        | Cmd::Discard { .. }
         | Cmd::Connect { .. }
         | Cmd::Project(_)
         | Cmd::Import { .. } => unreachable!(),
@@ -732,6 +851,7 @@ fn open(
     auth: Option<Auth>,
     path: Option<&Path>,
     yes: bool,
+    safe: bool,
 ) -> Result<i32> {
     let target = match path {
         Some(path) => {
@@ -783,21 +903,74 @@ fn open(
         (State::Absent, String::new())
     };
     let mut recreate = false;
-    let workdir = match &target {
-        Some(target) => match env.mapped(target) {
-            Some(dir) => dir,
-            None => {
-                let project = env.add_project(target, None, Mode::Live)?.clone();
-                approve_mount(&env, &project, existed, &state, yes)?;
-                recreate = true;
-                Env::guest_path(&project)
-            }
-        },
-        None => cwd
-            .as_deref()
-            .map(|cwd| env.guest_cwd(cwd))
-            .unwrap_or_else(|| GUEST_HOME.into()),
+    // Safe mode works on a private copy of the directory. `--safe` starts or
+    // reopens one; plain `dungeon` inside a copied directory reopens it.
+    let here = target.as_deref().or(cwd.as_deref());
+    let copied = here
+        .and_then(|dir| env.copied(dir))
+        .filter(|_| here.is_some_and(|dir| safe || env.mapped(dir).is_none()));
+    let mut safe_project = None;
+    let workdir = if let Some((project, dir)) = copied {
+        if !safe && target.is_some() {
+            return Err(Error::new(format!(
+                "{} is a safe copy in dungeon {name:?}. Reopen it with {}, or write it back with {} and remove the copy to mount the directory live",
+                project.path.display(),
+                hint(name, "--safe PATH"),
+                hint(name, &format!("apply {}", project.name))
+            )));
+        }
+        refresh_copy(&env, &project)?;
+        ui::note(&format!(
+            "safe mode: working on a copy of {}. {} lists changes; {} writes them back.",
+            project.path.display(),
+            hint(name, "diff"),
+            hint(name, "apply")
+        ));
+        safe_project = Some(project);
+        dir
+    } else if safe {
+        let dir = here.ok_or_else(|| Error::new("--safe needs a directory"))?;
+        if env.mapped(dir).is_some() {
+            return Err(Error::new(format!(
+                "{} is already mounted live in dungeon {name:?}, so a copy would not protect it. Use another dungeon: `dungeon -d NAME --safe PATH`",
+                dir.display()
+            )));
+        }
+        let project = env.add_project(dir, None, Mode::Copy)?.clone();
+        approve_copy(&env, &project, existed, &state, yes)?;
+        let report = copy::copy_project(&project.path, &env.copy_dir(&project))?;
+        save_baseline(&env, &project, &report.baseline)?;
+        eprintln!(
+            "Copied {} file(s); skipped {} (credential-like names, symlinks and special files).",
+            report.files,
+            report.skipped.len()
+        );
+        recreate = true;
+        let dir = Env::guest_path(&project);
+        safe_project = Some(project);
+        dir
+    } else {
+        match &target {
+            Some(target) => match env.mapped(target) {
+                Some(dir) => dir,
+                None => {
+                    let project = env.add_project(target, None, Mode::Live)?.clone();
+                    approve_mount(&env, &project, existed, &state, yes)?;
+                    recreate = true;
+                    Env::guest_path(&project)
+                }
+            },
+            None => cwd
+                .as_deref()
+                .map(|cwd| env.guest_cwd(cwd))
+                .unwrap_or_else(|| GUEST_HOME.into()),
+        }
     };
+    if let (None, None, Some(cwd)) = (&target, &safe_project, cwd.as_deref())
+        && env.mapped(cwd).is_none()
+    {
+        suggest_dungeon(name, cwd);
+    }
     let mut wanted = settings.harnesses;
     wanted.push(harness);
     wanted.sort();
@@ -815,6 +988,21 @@ fn open(
     if !existed {
         created(&env);
     }
+    if let Some(target) = target.as_deref().filter(|t| t.to_str().is_some())
+        && settings.dungeon.as_deref().unwrap_or("default") != name
+    {
+        defaults
+            .projects
+            .entry(target.to_path_buf())
+            .or_default()
+            .dungeon = Some(name.into());
+        defaults.save()?;
+        ui::note(&format!(
+            "plain `dungeon` in {} now selects dungeon {name:?}.\n  {}",
+            ui::clean(&target.display().to_string()),
+            Defaults::path()?.display()
+        ));
+    }
     if settings.harness.is_none() {
         defaults.harness = Some(harness);
         defaults.save()?;
@@ -826,6 +1014,9 @@ fn open(
     }
 
     let guest = Guest::new(&env);
+    if !recreate && state != State::Absent && spec != guest.spec()? {
+        recreate = approve_drift(&guest, &spec)?;
+    }
     if recreate && state != State::Absent {
         guest.remove_container()?;
         guest.up()?;
@@ -845,12 +1036,97 @@ fn open(
         }
     }
     let guest = Guest::new(&env);
-    if harness == Harness::Opencode
+    let code = if harness == Harness::Opencode
         && (on_path("npm") || on_path("opencode") || client_path()?.is_file())
     {
-        attach(&guest, 4096, &workdir)
+        attach(&guest, 4096, &workdir)?
     } else {
-        guest.exec(&[harness.command().into()], &workdir, &[])
+        guest.exec(&[harness.command().into()], &workdir, &[])?
+    };
+    if let Some(project) = &safe_project {
+        write_back(&env, &project.name, Review::Offer)?;
+    }
+    Ok(code)
+}
+
+fn approve_copy(
+    env: &Env,
+    project: &crate::env::Project,
+    existed: bool,
+    state: &State,
+    yes: bool,
+) -> Result<()> {
+    eprintln!(
+        "Safe mode: copy {} to {} in dungeon {:?}{}.\n\
+         The guest reads and edits only the copy. Nothing reaches {} until you approve it with {}.\n\
+         Credential-like names and symlinks are not copied.",
+        project.path.display(),
+        Env::guest_path(project),
+        env.name,
+        if existed { "" } else { " (created now)" },
+        project.path.display(),
+        hint(&env.name, "apply")
+    );
+    if *state != State::Absent {
+        eprintln!(
+            "This recreates container dungeon-{}. The home volume, logins and harnesses are kept.",
+            env.name
+        );
+    }
+    if !yes && !import::confirm("Type yes to copy it: ")? {
+        return Err(Error::new("not approved; nothing changed"));
+    }
+    Ok(())
+}
+
+/// On a terminal, show how the container settings changed and ask before
+/// recreating. Declining, or no terminal, leaves the explicit `recreate` error.
+fn approve_drift(guest: &Guest<'_>, spec: &str) -> Result<bool> {
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() {
+        return Ok(false);
+    }
+    let new = guest.create_args()?;
+    ui::section("Configuration changed");
+    eprintln!(
+        "{} was created with different container settings.",
+        guest.container()
+    );
+    match guest.recorded_args(spec) {
+        Some(old) => {
+            for arg in old.iter().filter(|a| !new.contains(a)) {
+                eprintln!("  - {}", ui::clean(arg));
+            }
+            for arg in new.iter().filter(|a| !old.contains(a)) {
+                eprintln!("  + {}", ui::clean(arg));
+            }
+        }
+        None => {
+            eprintln!("Its settings were not recorded, so only the new ones can be shown:");
+            for arg in &new {
+                eprintln!("    {}", ui::clean(arg));
+            }
+        }
+    }
+    eprintln!("Recreating stops guest processes. The home volume, logins and harnesses are kept.");
+    import::confirm(&format!("Type yes to recreate {}: ", guest.container()))
+}
+
+/// Point at dungeons that already mount this directory. Selection stays explicit.
+fn suggest_dungeon(current: &str, cwd: &Path) {
+    let others: Vec<String> = crate::env::list()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|other| other != current)
+        .filter(|other| Env::load(other).is_ok_and(|env| env.mapped(cwd).is_some()))
+        .map(|other| ui::command(&hint(&other, "")))
+        .collect();
+    if !others.is_empty() {
+        ui::note(&format!(
+            "this directory is not mounted in dungeon {current:?}. It is mounted in: {}\n  \
+             Add `.` once (`dungeon -d NAME .`) to make plain `dungeon` select that one here.",
+            others.join(", ")
+        ));
     }
 }
 
@@ -859,7 +1135,9 @@ fn guest_login(env: &mut Env, harness: Harness, browser: bool) -> Result<i32> {
     let device = harness == Harness::Codex && !browser;
     eprintln!();
     if device {
-        eprintln!("Open the URL on your host and enter the code shown by Codex.");
+        eprintln!("Open the URL in any browser and enter the code shown by Codex.");
+    } else if remote_session() {
+        eprintln!("{REMOTE_LOGIN}");
     } else {
         eprintln!(
             "Open the sign-in URL on your host.\nDungeon forwards the guest's loopback callback during sign-in."
@@ -905,6 +1183,22 @@ fn guest_login(env: &mut Env, harness: Harness, browser: bool) -> Result<i32> {
         );
     }
     Ok(code)
+}
+
+/// Shown instead of the host-browser instructions when Dungeon itself runs
+/// over SSH, where the browser is usually on the connecting computer.
+const REMOTE_LOGIN: &str = "This is an SSH session. Dungeon forwards the guest's loopback callback to this host only.\n\
+If your browser is on another computer, use one of these:\n  \
+- Approve in the browser, then paste the full redirected URL from its address bar\n    \
+into the login prompt when offered. The page itself will fail to load. Keep the URL private.\n  \
+- Before approving, forward the callback port from that computer in another terminal:\n      \
+ssh -N -L PORT:localhost:PORT THIS_HOST\n    \
+PORT is the one in the sign-in URL's redirect_uri. Use `localhost`, not 127.0.0.1.";
+
+fn remote_session() -> bool {
+    ["SSH_CONNECTION", "SSH_TTY"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
 }
 
 fn remember_auth(env: &mut Env, harness: Harness) -> Result<()> {
@@ -989,7 +1283,7 @@ fn apply_config(
                 ));
             }
             let entries = env.config.opencode_import.clone();
-            import::import(env, &entries, false)?;
+            import::import(env, &entries, false, false)?;
             if config == Some(ConfigArg::Renew) {
                 // Renewing from `none` keeps the approved snapshot instead of removing it next launch.
                 env.config.opencode_config = Some(match previous {
@@ -1139,7 +1433,8 @@ fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
             if mode == Mode::Copy {
                 let target = env.copy_dir(&project);
                 let report = copy::copy_project(&project.path, &target)?;
-                if let Err(e) = env.save() {
+                let saved = save_baseline(&env, &project, &report.baseline).and(env.save());
+                if let Err(e) = saved {
                     let _ = std::fs::remove_dir_all(&target);
                     return Err(e);
                 }
@@ -1157,8 +1452,9 @@ fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
                     eprintln!("  ... and {} more skipped", report.skipped.len() - 20);
                 }
                 eprintln!(
-                    "The copy is never refreshed and nothing is written back to {}.",
-                    project.path.display()
+                    "This is a safe copy: review guest changes with {} and write them back with {}.",
+                    hint(&env.name, &format!("diff {}", project.name)),
+                    hint(&env.name, &format!("apply {}", project.name))
                 );
             } else {
                 env.save()?;
@@ -1180,9 +1476,11 @@ fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
             match (found.mode, delete_copy) {
                 (Mode::Copy, false) => {
                     return Err(Error::new(format!(
-                        "{} is a copy; guest changes in {} exist nowhere else. Save what you need, then rerun with --delete-copy",
+                        "{} is a safe copy; guest changes in {} exist nowhere else. Write them back with {}, then delete it with {}",
                         found.name,
-                        env.copy_dir(found).display()
+                        env.copy_dir(found).display(),
+                        hint(&env.name, &format!("apply {}", found.name)),
+                        hint(&env.name, &format!("discard {}", found.name))
                     )));
                 }
                 (Mode::Live | Mode::Readonly, true) => {
@@ -1193,6 +1491,7 @@ fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
             let removed = env.config.projects.remove(index);
             env.save()?;
             if removed.mode == Mode::Copy {
+                let _ = std::fs::remove_file(baseline_path(&env, &removed));
                 match std::fs::remove_dir_all(env.copy_dir(&removed)) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
                     _ => {}
@@ -1223,6 +1522,374 @@ fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+/// The copy `diff` and `apply` mean when none is named: the one made from
+/// this directory, otherwise the only one.
+fn pick_copy(env: &Env, named: Option<String>) -> Result<String> {
+    if let Some(named) = named {
+        return Ok(named);
+    }
+    let here = std::env::current_dir()
+        .ok()
+        .and_then(|p| std::fs::canonicalize(p).ok())
+        .and_then(|cwd| env.copied(&cwd));
+    if let Some((project, _)) = here {
+        return Ok(project.name);
+    }
+    let copies: Vec<&str> = env
+        .config
+        .projects
+        .iter()
+        .filter(|p| p.mode == Mode::Copy)
+        .map(|p| p.name.as_str())
+        .collect();
+    match copies.as_slice() {
+        [only] => Ok(only.to_string()),
+        [] => Err(Error::new(format!(
+            "dungeon {:?} has no safe copies; start one with {}",
+            env.name,
+            hint(&env.name, "--safe PATH")
+        ))),
+        _ => Err(Error::new(format!("name the copy: {}", copies.join(", ")))),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Review {
+    Diff,
+    Apply {
+        yes: bool,
+    },
+    /// After a safe session: ask on a terminal, and a refusal is not an error.
+    Offer,
+}
+
+/// Plugins OpenCode recently failed to load, by file name. Fixed script; the
+/// output is guest text and is cleaned and bounded before display.
+const PLUGIN_FAILURES: &str = r#"f="$HOME/.local/share/opencode/log/opencode.log"
+[ -r "$f" ] || exit 0
+tail -n 2000 "$f" | grep -a "failed to load plugin" | sed -n 's/.* target=\([^ ]*\).*/\1/p' | sort -u | head -n 10"#;
+
+fn check(problems: &mut u32, ok: bool, text: &str, fix: &str) {
+    if ok {
+        ui::ok(text);
+    } else {
+        *problems += 1;
+        ui::failed(text);
+        if !fix.is_empty() {
+            eprintln!("    {fix}");
+        }
+    }
+}
+
+/// Read-only checks for the setup problems users actually hit. Exit 1 on any failure.
+fn doctor(name: &str) -> Result<i32> {
+    let mut problems = 0;
+    ui::section("Host");
+    for tool in ["ssh", "ssh-keygen"] {
+        check(
+            &mut problems,
+            on_path(tool),
+            &format!("{tool} is on PATH"),
+            "Install the OpenSSH client.",
+        );
+    }
+    match Defaults::load() {
+        Ok(_) => ui::ok("defaults.json is valid or absent"),
+        Err(e) => check(&mut problems, false, &e.to_string(), ""),
+    }
+    if on_path("npm") || on_path("opencode") {
+        ui::ok("OpenCode attach has a host client or npm");
+    } else {
+        ui::note("no npm or opencode on PATH: OpenCode opens with the guest CLI instead of attach");
+    }
+    if remote_session() {
+        ui::note(&format!(
+            "this is an SSH session: browser sign-in needs a pasted redirect URL or a forwarded\n  \
+             callback port, and Desktop on your computer needs {}",
+            hint(name, "connect opencode --remote")
+        ));
+    }
+    if !exists(name)? {
+        match Engine::select(EngineChoice::Auto) {
+            Ok(engine) => ui::ok(&format!("container engine: {}", engine.program())),
+            Err(e) => check(&mut problems, false, &e.to_string(), ""),
+        }
+        ui::note(&format!(
+            "dungeon {name:?} does not exist yet; {} creates it",
+            hint(name, "")
+        ));
+        return Ok(i32::from(problems > 0));
+    }
+    ui::section(&format!("Dungeon {name:?}"));
+    let env = Env::load(name)?;
+    let guest = Guest::new(&env);
+    let (state, spec) = match guest.state() {
+        Ok(found) => found,
+        Err(e) => {
+            check(
+                &mut problems,
+                false,
+                &format!("{} is not usable: {e}", env.config.engine.program()),
+                "",
+            );
+            return Ok(1);
+        }
+    };
+    ui::ok(&format!("{} responds", env.config.engine.program()));
+    for project in &env.config.projects {
+        let source = env.mount_source(project);
+        check(
+            &mut problems,
+            source.is_dir(),
+            &format!(
+                "project {} ({}) is present",
+                project.name,
+                project.mode.label()
+            ),
+            &format!("{} is missing.", source.display()),
+        );
+    }
+    if state == State::Absent {
+        ui::note(&format!(
+            "no container yet; {} creates it",
+            hint(name, "up")
+        ));
+        return Ok(i32::from(problems > 0));
+    }
+    check(
+        &mut problems,
+        spec == guest.spec()?,
+        "container matches the current configuration",
+        &format!(
+            "Settings changed since it was created: run {} to review and recreate.",
+            hint(name, "")
+        ),
+    );
+    if state != State::Running {
+        ui::note(&format!(
+            "the guest is stopped, so guest checks were skipped; start it with {}",
+            hint(name, "up")
+        ));
+        return Ok(i32::from(problems > 0));
+    }
+    let reachable = require_ssh(&env).is_ok()
+        && ssh::command(&env)
+            .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"])
+            .arg(ssh::alias(&env))
+            .arg("true")
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+    check(
+        &mut problems,
+        reachable,
+        &format!("SSH reaches the guest on 127.0.0.1:{}", env.config.ssh_port),
+        &format!(
+            "Reinstall the key and host-key pin with {}.",
+            hint(name, "up")
+        ),
+    );
+    if let Ok((status, out)) = guest.script(PLUGIN_FAILURES, &[], None, 30)
+        && status.success()
+    {
+        let failed: Vec<String> = out
+            .lines()
+            .filter_map(|line| line.rsplit('/').next())
+            .filter(|file| !file.is_empty() && file.len() <= 80)
+            .map(ui::clean)
+            .collect();
+        for file in &failed {
+            check(
+                &mut problems,
+                false,
+                &format!("OpenCode could not load plugin {file} in the guest"),
+                "It probably imports a host path or package the guest lacks. Fix the plugin, or\n    \
+                 import again without it. Details are in the guest's OpenCode log.",
+            );
+        }
+        if failed.is_empty() {
+            ui::ok("no plugin load failures in the guest's recent OpenCode log");
+        }
+    }
+    eprintln!();
+    if problems == 0 {
+        ui::ok("No problems found.");
+    } else {
+        ui::failed(&format!("{problems} problem(s) found."));
+    }
+    Ok(i32::from(problems > 0))
+}
+
+fn baseline_path(env: &Env, project: &crate::env::Project) -> PathBuf {
+    env.dir
+        .join("baselines")
+        .join(format!("{}.json", project.name))
+}
+
+fn save_baseline(
+    env: &Env,
+    project: &crate::env::Project,
+    baseline: &copy::Manifest,
+) -> Result<()> {
+    let path = baseline_path(env, project);
+    crate::env::private_dir(path.parent().expect("baseline has a parent"))?;
+    crate::env::write_private(&path, &serde_json::to_vec(baseline)?)
+}
+
+/// `diff`, `apply` and the offer after a safe session. The copy is guest
+/// content: names are cleaned for display and only reviewed bytes are written.
+/// How many guest changes a safe copy holds that are not on the host.
+fn pending(env: &Env, project: &crate::env::Project) -> Option<usize> {
+    let baseline = load_baseline(env, project).ok()??;
+    let (changes, _) = copy::changes(&project.path, &env.copy_dir(project), &baseline).ok()?;
+    Some(changes.len())
+}
+
+fn load_baseline(env: &Env, project: &crate::env::Project) -> Result<Option<copy::Manifest>> {
+    match std::fs::read(baseline_path(env, project)) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Before reopening a safe copy, bring in host changes to files the guest left alone.
+fn refresh_copy(env: &Env, project: &crate::env::Project) -> Result<()> {
+    let Some(mut baseline) = load_baseline(env, project)? else {
+        return Ok(());
+    };
+    let done = copy::refresh(&project.path, &env.copy_dir(project), &mut baseline)?;
+    save_baseline(env, project, &baseline)?;
+    if done.updated + done.removed > 0 {
+        ui::note(&format!(
+            "safe copy {}: took {} updated and {} removed file(s) from {}",
+            project.name,
+            done.updated,
+            done.removed,
+            project.path.display()
+        ));
+    }
+    if done.differing > 0 {
+        ui::note(&format!(
+            "{} file(s) differ on both sides and were left alone; see {}",
+            done.differing,
+            hint(&env.name, &format!("diff {}", project.name))
+        ));
+    }
+    Ok(())
+}
+
+fn write_back(env: &Env, target: &str, review: Review) -> Result<i32> {
+    use std::io::IsTerminal;
+    let project = &env.config.projects[env.find_project(target)?];
+    if project.mode != Mode::Copy {
+        return Err(Error::new(format!(
+            "{} is mounted {}; only safe copies have changes to write back",
+            project.name,
+            project.mode.describe()
+        )));
+    }
+    let (source, copied) = (&project.path, env.copy_dir(project));
+    let path = baseline_path(env, project);
+    let Some(mut baseline) = load_baseline(env, project)? else {
+        let text = format!(
+            "{} was copied before write-back existed, so its starting point is unknown. Compare it yourself: git diff --no-index {} {}",
+            project.name,
+            shell_word(&source.display().to_string()),
+            shell_word(&copied.display().to_string())
+        );
+        if review == Review::Offer {
+            ui::note(&text);
+            return Ok(0);
+        }
+        return Err(Error::new(text));
+    };
+    let (changes, scan) = copy::changes(source, &copied, &baseline)?;
+    let apply_hint = hint(&env.name, &format!("apply {}", project.name));
+    if review == Review::Offer {
+        if changes.is_empty() {
+            ui::note(&format!(
+                "safe copy {}: nothing to write back",
+                project.name
+            ));
+            return Ok(0);
+        }
+        ui::section(&format!("Safe copy {}", project.name));
+    }
+    for change in &changes {
+        let letter = match (change.conflict, change.kind) {
+            (Some(_), _) => 'C',
+            (_, copy::Kind::Added) => 'A',
+            (_, copy::Kind::Modified) => 'M',
+            (_, copy::Kind::Deleted) => 'D',
+        };
+        let reason = change
+            .conflict
+            .map(|c| format!("\t({c})"))
+            .unwrap_or_default();
+        println!("{letter}\t{}{reason}", ui::clean(&change.rel));
+    }
+    for (rel, reason) in scan.skipped.iter().filter(|(_, r)| *r != "repository data") {
+        eprintln!("  not written back: {} ({reason})", ui::clean(rel));
+    }
+    let conflicts = changes.iter().filter(|c| c.conflict.is_some()).count();
+    let ready = changes.len() - conflicts;
+    if conflicts > 0 {
+        ui::warn(&format!(
+            "{conflicts} conflict(s) marked C are never written: the host file changed too.\n\
+             Resolve them by hand. `.git` and credential-like names are never written back."
+        ));
+    }
+    eprintln!(
+        "{ready} change(s) ready for {}. Inspect contents: git diff --no-index {} {}",
+        source.display(),
+        shell_word(&source.display().to_string()),
+        shell_word(&copied.display().to_string())
+    );
+    let yes = match review {
+        Review::Diff => {
+            if ready > 0 {
+                eprintln!("Write them with {apply_hint}.");
+            }
+            return Ok(0);
+        }
+        Review::Apply { yes } => yes,
+        Review::Offer => false,
+    };
+    if ready == 0 {
+        return Ok(i32::from(conflicts > 0 && review != Review::Offer));
+    }
+    if review == Review::Offer && !std::io::stdin().is_terminal() {
+        eprintln!("Write them with {apply_hint}.");
+        return Ok(0);
+    }
+    if !yes
+        && !import::confirm(&format!(
+            "Type yes to write {ready} change(s) to {}: ",
+            source.display()
+        ))?
+    {
+        if review == Review::Offer {
+            eprintln!("Nothing written. The copy keeps them; write them later with {apply_hint}.");
+            return Ok(0);
+        }
+        return Err(Error::new("not approved; nothing changed"));
+    }
+    let applied = copy::apply(source, &copied, &changes, &mut baseline);
+    crate::env::write_private(&path, &serde_json::to_vec(&baseline)?)?;
+    for failure in &applied.failed {
+        ui::failed(&ui::clean(failure));
+    }
+    ui::ok(&format!(
+        "Wrote {} file(s) and deleted {} in {}.",
+        applied.written,
+        applied.deleted,
+        source.display()
+    ));
+    Ok(i32::from(conflicts > 0 || !applied.failed.is_empty()))
 }
 
 fn list() -> Result<i32> {
@@ -1412,7 +2079,8 @@ fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
         guest.up()?;
     }
     match to {
-        ConnectCmd::Opencode => {
+        ConnectCmd::Opencode { remote: true } => remote_client(env),
+        ConnectCmd::Opencode { remote: false } => {
             let info = hint(&env.name, "connect info");
             // Only the command goes to stdout, so it can be piped to a clipboard tool.
             let Some(config) = shell_path(&ssh::config_path(env)) else {
@@ -1431,8 +2099,10 @@ fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
             eprintln!(
                 "Paste the line above into \"Host or SSH command\". Server name (optional): {}\n\
                  It uses Dungeon's key and pinned host key for this dungeon, with no SSH agent.\n\
-                 If the client rejects -F, use {info} for the fields or an SSH config alias.",
-                ssh::alias(env)
+                 If the client rejects -F, use {info} for the fields or an SSH config alias.\n\
+                 Desktop on another computer: {}",
+                ssh::alias(env),
+                hint(&env.name, "connect opencode --remote")
             );
             Ok(0)
         }
@@ -1618,6 +2288,68 @@ fn shell_word(text: &str) -> String {
     }
 }
 
+/// `USER@ADDRESS` of this host as the connecting computer reached it, from
+/// the current SSH session; placeholders otherwise.
+fn jump_host() -> String {
+    let user = std::env::var("USER").ok().filter(|user| {
+        !user.is_empty()
+            && user
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    });
+    let address = std::env::var("SSH_CONNECTION")
+        .ok()
+        .and_then(|text| text.split_whitespace().nth(2)?.parse().ok())
+        .map(|address: std::net::IpAddr| match address {
+            std::net::IpAddr::V4(v4) => v4.to_string(),
+            std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+        });
+    format!(
+        "{}@{}",
+        user.as_deref().unwrap_or("USER"),
+        address.as_deref().unwrap_or("THIS_HOST")
+    )
+}
+
+/// An SSH config block for a client on another computer. The guest port
+/// stays on this host's loopback; the client reaches it through host SSH.
+fn remote_client(env: &Env) -> Result<i32> {
+    use std::io::Write;
+    let alias = ssh::alias(env);
+    let host_key = ssh::pinned_host_key(env).ok_or_else(|| {
+        Error::new(format!(
+            "the guest host key is not pinned yet; run {} first",
+            hint(&env.name, "up")
+        ))
+    })?;
+    {
+        let mut out = std::io::stdout().lock();
+        writeln!(
+            out,
+            "Host {alias}\n  HostName 127.0.0.1\n  Port {}\n  User dungeon\n  ProxyJump {}\n  \
+             HostKeyAlias {alias}\n  IdentityFile ~/.ssh/id_ed25519\n  IdentitiesOnly yes\n  \
+             CheckHostIP no\n  ForwardAgent no",
+            env.config.ssh_port,
+            jump_host()
+        )?;
+        out.flush()?;
+    }
+    ui::section("OpenCode Desktop on another computer");
+    eprintln!(
+        "1. On that computer, append the block above to ~/.ssh/config. Check ProxyJump\n   \
+         (how it reaches this host) and IdentityFile (its own Ed25519 key).\n\
+         2. Pin this dungeon's host key there. Add this line to its ~/.ssh/known_hosts:\n     \
+         {alias} {host_key}\n\
+         3. Authorize its public key here. Copy the .pub file to this host, then run\n   \
+         {}\n\
+         4. Test with `ssh {alias}` there, then enter {alias} in OpenCode Desktop's\n   \
+         \"Host or SSH command\" field.\n\
+         Nothing was changed on either computer. Guest SSH stays on this host's loopback.",
+        hint(&env.name, "key --add FILE.pub")
+    );
+    Ok(0)
+}
+
 fn require_ssh(env: &Env) -> Result<()> {
     if !ssh::config_path(env).exists() {
         return Err(Error::new(format!(
@@ -1670,9 +2402,14 @@ fn status(guest: &Guest<'_>) -> Result<i32> {
         let label = if i == 0 { "Projects" } else { "" };
         let source = if project.mode == Mode::Copy {
             format!(
-                "{} (copied from {})",
+                "{} (safe copy of {}{})",
                 env.copy_dir(project).display(),
-                project.path.display()
+                project.path.display(),
+                match pending(env, project) {
+                    Some(0) => ", nothing to apply".into(),
+                    Some(count) => format!(", {count} change(s) to review"),
+                    None => String::new(),
+                }
             )
         } else {
             project.path.display().to_string()
@@ -1785,6 +2522,9 @@ fn attach_client(guest_version: &str) -> Result<(PathBuf, String)> {
     crate::env::private_dir(&prefix)?;
     let package = format!("{}@latest", Harness::Opencode.package());
     ui::section("Launch");
+    ui::note(&format!(
+        "The guest runs OpenCode {guest_version}. Installing the latest client into Dungeon's private directory to match; OpenCode on your PATH is not changed."
+    ));
     let status = ui::run(
         std::process::Command::new("npm")
             .current_dir(&prefix)

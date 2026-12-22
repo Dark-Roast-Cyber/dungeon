@@ -143,8 +143,9 @@ fn size(bytes: u64) -> String {
     }
 }
 
-/// Everything shown before a configuration import is approved. Every copied
-/// file is listed; nothing is collapsed.
+/// Everything shown before a configuration import is approved. Document
+/// files (`DOCUMENTS`) outside `listed` entries are counted per directory;
+/// every other file is listed, and `--verbose` lists them all.
 pub(crate) struct Review<'a> {
     pub title: &'a str,
     pub source: &'a Path,
@@ -152,10 +153,20 @@ pub(crate) struct Review<'a> {
     pub entries: &'a [String],
     pub files: &'a [(PathBuf, u64)],
     pub skipped: &'a [String],
+    /// Directory entries whose files are always listed in full.
+    pub listed: &'a [&'a str],
     /// (label, names, guidance) for entries left out unless named explicitly.
     pub omitted: (&'a str, &'a [String], &'a str),
     pub notes: &'a [&'a str],
     pub warnings: &'a [&'a str],
+}
+
+const DOCUMENTS: &[&str] = &["md", "json", "jsonc", "yaml", "yml", "txt"];
+
+fn document(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| DOCUMENTS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
 pub(crate) fn review(r: &Review<'_>) {
@@ -176,6 +187,7 @@ pub(crate) fn review(r: &Review<'_>) {
         let size = paint(DIM, format!("  {:>9}", size(bytes)));
         eprintln!("{size}  {indent}{}", clean(&path.display().to_string()));
     };
+    let mut collapsed = false;
     for entry in r.entries {
         let files: Vec<_> = r
             .files
@@ -189,10 +201,36 @@ pub(crate) fn review(r: &Review<'_>) {
             continue;
         }
         let heading = paint(ACCENT, format!("{}/", clean(entry)));
-        eprintln!("  {heading} ({})", files.len());
-        for (path, bytes) in files {
+        let full = verbose() || r.listed.contains(&entry.as_str());
+        let (counted, shown): (Vec<_>, Vec<_>) = files
+            .iter()
+            .copied()
+            .partition(|(path, _)| !full && document(path));
+        if counted.is_empty() {
+            eprintln!("  {heading} ({})", files.len());
+        } else {
+            let bytes: u64 = files.iter().map(|(_, bytes)| bytes).sum();
+            eprintln!("  {heading} ({}, {})", files.len(), size(bytes));
+            collapsed = true;
+        }
+        for (path, bytes) in shown {
             line(*bytes, "  ", path.strip_prefix(entry).unwrap_or(path));
         }
+        if !counted.is_empty() {
+            let text = format!("{} documents not listed", counted.len());
+            eprintln!("               {}", paint(DIM, text));
+        }
+    }
+    if collapsed {
+        eprintln!();
+        eprintln!(
+            "{}",
+            paint(
+                DIM,
+                "Markdown, JSON, YAML and text files are counted, not listed.\n\
+                 `dungeon --verbose ...` lists every file."
+            )
+        );
     }
     if !r.skipped.is_empty() {
         eprintln!();

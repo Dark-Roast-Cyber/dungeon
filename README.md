@@ -83,28 +83,53 @@ containers. See [installation and removal](docs/distribution.md).
    asks before sharing a new directory. Running `dungeon` alone never shares
    the current directory automatically.
 
-**Live access lets the agent edit your host files immediately.** For a
-read-only reference or an independent working copy, add the project explicitly:
+**Live access lets the agent edit your host files immediately.** That is the
+default. Two other modes keep the host files out of reach:
 
 | Access | Command | Where edits go |
 | --- | --- | --- |
 | Live | `dungeon ~/src/app` | Straight to the host |
+| Safe | `dungeon --safe ~/src/app` | To a private copy, until you apply them |
 | Read-only | `dungeon project add ~/src/docs --readonly` | Guest writes are blocked |
-| One-time copy | `dungeon project add ~/src/app --copy --name scratch` | Only to `/workspace/scratch` in the dungeon |
 
-After `project add`, run `dungeon recreate` to apply changes. This stops running
-processes but keeps the guest home and project copies. Copies never sync back.
+### Safe mode
+
+```sh
+dungeon --safe ~/src/app   # copy it once, then open the agent in the copy
+dungeon diff               # A added, M modified, D deleted, C conflict
+dungeon apply              # write those changes to ~/src/app after you type yes
+dungeon discard            # delete the copy when you are done
+```
+
+When the agent exits, Dungeon lists what changed and offers to apply it.
+Declining keeps the changes in the copy. Run `dungeon` in that directory, or
+`dungeon --safe ~/src/app`, to reopen the same copy; files you changed on the
+host that the guest left alone are brought in first.
+
+Only files the guest changed are written. A file changed on both sides is a
+conflict and is left alone. `.git`, credential-like names and symlinks are
+never copied back, so guest commits stay in the copy; commit on the host after
+applying. `diff`, `apply` and `discard` take a copy name when a dungeon has
+more than one. Copies made before this release have no recorded starting point and
+cannot be applied.
+
+`dungeon project add PATH --safe --name scratch` adds a copy without opening
+it. After `project add` or `project remove`, run `dungeon recreate`, or just
+`dungeon`: on a terminal it shows which container settings changed and
+recreates after you type `yes`. Recreating stops running processes but keeps
+the guest home and copies.
 
 ## Everyday commands
 
 | Task | Command |
 | --- | --- |
 | Check status or list dungeons | `dungeon status` · `dungeon list` |
+| Find setup problems (changes nothing) | `dungeon doctor` |
 | Choose another agent | `dungeon --harness codex` |
 | Open a shell or run a command | `dungeon shell` · `dungeon exec -- git status` |
 | Connect a client | `dungeon connect` · `dungeon ssh` · `dungeon code` · `dungeon attach` |
 | [Preview a guest service](#preview-a-guest-service) | `dungeon tunnel 3000` in another terminal |
-| Stop or resume | `dungeon down` · `dungeon up` |
+| Stop or resume | `dungeon stop` · `dungeon start` (also `down` · `up`) |
 | Update installed agents | `dungeon -d default update` |
 | Rebuild the guest system | `dungeon update system` |
 | Rebuild the CLI from your local checkout | `dungeon update` |
@@ -127,8 +152,9 @@ dungeon -d work tunnel 3000 --local-port 13000
 Open <http://127.0.0.1:13000> on the host. Keep that terminal open and
 press Ctrl-C to stop forwarding. Omit `--local-port` to use the guest port
 on the host too. If it's busy, pick a free host port. Each simultaneous
-preview needs its own host port. If the service listens only on `::1`,
-configure it to listen on `127.0.0.1` in the guest.
+preview needs its own host port. A service already listening only on `::1`
+when the tunnel starts is forwarded to `[::1]`. Otherwise the forward
+targets guest `127.0.0.1`, so start the service first.
 
 Other local users can connect to the forwarded port. Keep application
 authentication enabled. See [how forwarding works](docs/architecture.md#guest-services).
@@ -155,11 +181,23 @@ exits. If your organisation disables Codex device codes, choose browser
 sign-in at setup or use `--auth browser`.
 
 If your browser runs on another computer, its `localhost` points to that
-computer. Use a device code or paste the full redirected URL into the waiting
-login prompt when offered. Keep that URL private.
+computer. When Dungeon runs in an SSH session, it prints these options
+instead of the host-browser instructions:
+
+- Use a device code where the provider offers one.
+- Approve in the browser, then paste the full redirected URL into the waiting
+  login prompt when offered. The page itself fails to load. Keep that URL private.
+- Forward the callback port from that computer before approving. The port is
+  in the sign-in URL's `redirect_uri`. Use `localhost` so SSH reaches an IPv4 or
+  IPv6 listener on the host:
+
+  ```sh
+  ssh -N -L 1455:localhost:1455 user@dungeon-host
+  ```
 
 Automatic forwarding applies to setup and `dungeon login`. For `/connect`
-inside an existing UI, use `dungeon tunnel PORT` with the actual callback port.
+inside an existing UI, start the login first, then run `dungeon tunnel PORT`
+with the actual callback port.
 
 </details>
 
@@ -180,6 +218,7 @@ dungeon -d work connect attach       # OpenCode TUI attached over SSH (same as `
 # Set up an SSH client
 dungeon -d work connect opencode     # Print a line to paste into OpenCode Desktop's Add SSH server
 dungeon -d work connect vscode       # Open VS Code Remote SSH, or show its setup (same as `code`)
+dungeon -d work connect opencode --remote  # SSH config block for Desktop on another computer
 dungeon -d work connect info         # Show details plus an optional ~/.ssh alias
 dungeon -d work connect key [FILE.pub]  # Optional: authorize your own Ed25519 key (same as `key --add`)
 ```
@@ -200,6 +239,14 @@ uses Dungeon's key and pinned host key and disables your SSH agent. This avoids
 Dungeon doesn't register the server. If a client won't accept `-F`, run
 `connect info`. It prints the host, port, user, key file and pinned host-key
 fingerprint, plus an optional `Include` alias.
+
+If OpenCode Desktop runs on another computer, `connect opencode --remote`
+prints an SSH config block for that computer on stdout. It reaches the guest
+through this host with `ProxyJump`, so guest SSH stays on host loopback. The
+steps on stderr cover pinning the guest host key there and authorizing that
+computer's own public key with `key --add`. Run it from the SSH session you
+opened from that computer to fill in the `ProxyJump` address.
+
 `connect key` shows the same fields for your own key, with the private key path
 inferred from the `.pub` name and a self-contained `ssh` test command. On a
 running guest it installs the key with `ssh-copy-id` when available, otherwise
@@ -243,16 +290,25 @@ to the same guest account, including its credentials and writable projects.
 
 Dungeon mounts the approved snapshot read-only. The default selection includes
 `AGENTS.md`, agents, commands, skills, and themes. It excludes host authentication
-and session databases. Claude Code and Codex settings stay guest-local.
+and session databases. Inside those directories it skips hidden directories
+such as `.git`, `.github` and `.ruff_cache`, and `__pycache__`. Claude Code
+and Codex settings stay guest-local.
 
 Plugins and custom tools may depend on missing host packages or services.
 They’re opt-in, as are `opencode.json` and `opencode.jsonc`, which can contain
-API keys. Each import replaces the snapshot, so name every entry you want:
+API keys. Add them to the current selection with `--add`:
 
 ```sh
-dungeon import opencode AGENTS.md agents plugins
-dungeon recreate
+dungeon import opencode --add plugins
 ```
+
+Without `--add`, the named entries replace the selection. The review lists
+plugin and tool files, scripts and other code in full. It counts Markdown,
+JSON, YAML and text files per directory; `dungeon --verbose import opencode`
+lists every file.
+
+On a terminal, `import` then offers to recreate an existing guest. Decline,
+or use `--yes`, to apply it later with `dungeon recreate`.
 
 To drop imported plugins, rerun `dungeon import opencode` without entry names,
 review the defaults, then recreate.
@@ -271,6 +327,7 @@ Edit `${XDG_CONFIG_HOME:-~/.config}/dungeon/defaults.json`:
   "connect": "opencode",
   "projects": {
     "/home/me/src/api": {
+      "dungeon": "work",
       "harness": "claude",
       "image": "localhost/my-dungeon:dev"
     }
@@ -281,6 +338,11 @@ Edit `${XDG_CONFIG_HOME:-~/.config}/dungeon/defaults.json`:
 `harness` selects what opens. `harnesses` lists additional agents to install.
 `connect` lists that client first in the `dungeon connect` menu. It never opens
 anything by itself. Valid values: `ssh`, `opencode`, `vscode`, `attach`, `info`, `key`.
+`dungeon` names the dungeon that commands without `-d` use in that directory
+and below; at the top level it replaces `default` everywhere. `-d` and
+`DUNGEON_ENV` take precedence. `dungeon -d work ~/src/api` records this entry
+for you. These settings live only in this file. Nothing is read from a project
+checkout, so a repository cannot choose its own dungeon, image or harness.
 Use absolute paths; the closest matching directory wins. A custom image applies
 only to a new dungeon and must derive from the [Dungeon guest image](image/Containerfile).
 
