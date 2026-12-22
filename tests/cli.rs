@@ -18,7 +18,7 @@ case "$1" in
     [ ! -e "$s/build-failed" ] || {
       echo "STEP 3/9: RUN apt-get update"; echo "synthetic build error" >&2; exit 125; }
     touch "$s/image" ;;
-  image) [ -e "$s/image" ] ;;
+  image) [ "$2" = prune ] || [ -e "$s/image" ] ;;
   volume)
     case "$2" in
       inspect) [ -e "$s/volume" ] && cat "$s/volume" ;;
@@ -36,6 +36,10 @@ case "$1" in
   rm) rm "$s/container" ;;
   exec)
     case "$*" in
+      *'echo "self $$"'*) echo "self 90"; cat "$s/sessions" 2>/dev/null || true ;;
+      *"service stop"*) ;;
+      *"service restart"*|*"service start"*) ;;
+      *"service status"*) [ ! -e "$s/service" ] || echo yes ;;
       *"grep -qxF"*) eval "key=\${$#}"
         [ ! -e "$s/grep-broken" ] || exit 127
         cat "$s/stdin" "$s/copied" 2>/dev/null | grep -qxF -- "$key" ;;
@@ -580,8 +584,11 @@ printf '#!/bin/sh\necho opencode v2.6.3\n' > bin/opencode
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
     // The fake SSH process exits instead of forwarding a real server.
-    for args in [&["--harness", "opencode"][..], &["attach"]] {
-        let error = f.err(args);
+    // Opening OpenCode uses the guest's own client and installs nothing here.
+    f.ok(&["--harness", "opencode"]);
+    assert!(f.read("client-installs").is_empty());
+    for _ in 0..2 {
+        let error = f.err(&["attach"]);
         assert!(error.contains("SSH tunnel exited"), "{error}");
         assert!(!error.contains("differ"), "{error}");
     }
@@ -720,7 +727,7 @@ fn added_projects_need_recreate_which_keeps_the_home_volume() {
     f.init();
     f.ok(&["up"]);
     f.ok(&["project", "add", &f.work("lib")]);
-    assert!(f.err(&["up"]).contains("dungeon recreate"));
+    assert!(f.err(&["up"]).contains("dungeon reload --quick"));
     f.ok(&["recreate"]);
     let calls = f.read("calls");
     assert!(calls.lines().any(|l| l == "rm dungeon-default"));
@@ -1085,7 +1092,7 @@ fn opencode_import_is_a_reviewed_read_only_snapshot_without_credentials() {
     assert!(!args.contains(&source.display().to_string()));
     let pending = f.ok(&["import", "opencode", "--yes"]);
     assert!(
-        pending.contains("Apply this configuration with `dungeon recreate`"),
+        pending.contains("Apply this configuration with `dungeon reload --quick`"),
         "{pending}"
     );
     assert!(!f.read("calls").lines().any(|l| l.starts_with("rm ")));
@@ -1160,6 +1167,113 @@ fn lifecycle_updates_status_and_destroy() {
     f.ok(&["destroy", "--yes"]);
     assert!(f.read("container").is_empty() && f.read("volume").is_empty());
     assert!(!f.env_dir().exists());
+}
+
+#[test]
+fn reload_refreshes_everything_but_yes_never_stops_running_sessions() {
+    let f = Fixture::new();
+    f.ok(&["--harness", "claude"]);
+    f.take_calls();
+    let position = |calls: &str, text: &str| {
+        calls
+            .lines()
+            .position(|l| l.contains(text))
+            .unwrap_or_else(|| panic!("missing {text}: {calls}"))
+    };
+
+    // Build and harness install run before the old guest stops.
+    f.ok(&["reload", "-y"]);
+    let calls = f.take_calls();
+    let order = [
+        "--pull --no-cache",
+        "@anthropic-ai/claude-code@latest",
+        "opencode service stop",
+        "stop --time",
+        "rm dungeon-default",
+        "create ",
+        "start dungeon-default",
+        "image prune --force --filter label=dev.dungeon.env=image",
+    ]
+    .map(|text| position(&calls, text));
+    assert!(order.is_sorted(), "{order:?} {calls}");
+    assert!(!calls.contains("volume rm"));
+    assert!(f.read("create-args").contains("--restart=unless-stopped"));
+
+    f.ok(&["reload", "--quick"]);
+    let calls = f.take_calls();
+    assert!(calls.contains("rm dungeon-default"), "{calls}");
+    assert!(!calls.contains("npm install") && !calls.lines().any(|l| l.starts_with("build")));
+
+    // With work running, no flag or alias stops the guest without a terminal.
+    fs::write(
+        f.fake.join("sessions"),
+        "active {\"data\":{\"ses_a\":{\"type\":\"running\"}}}\n143 0 pts/0 01:02 claude\n",
+    )
+    .unwrap();
+    let lib = f.work("lib");
+    for args in [
+        &["reload", "--quick", "-y"][..],
+        &["recreate"],
+        &["update", "system"],
+        &["-y", &lib],
+        &["-y", "--safe", &lib],
+    ] {
+        let refused = f.err(args);
+        assert!(
+            refused.contains("1 OpenCode agent working")
+                && refused.contains("claude (running 01:02)")
+                && refused.contains("--yes does not cover stopping them"),
+            "{args:?}: {refused}"
+        );
+        let calls = f.take_calls();
+        assert!(
+            !calls
+                .lines()
+                .any(|l| l.starts_with("stop") || l.starts_with("rm ")),
+            "{args:?}: {calls}"
+        );
+    }
+    assert_eq!(config(&f.env_dir())["projects"], serde_json::json!([]));
+
+    // A running service moves to the new version, unless an agent is working.
+    fs::write(f.fake.join("service"), "").unwrap();
+    let busy = f.ok(&["update", "harness", "opencode"]);
+    assert!(busy.contains("keeps the old version"), "{busy}");
+    assert!(!f.take_calls().contains("service restart"));
+    fs::remove_file(f.fake.join("sessions")).unwrap();
+    f.ok(&["update", "harness", "opencode"]);
+    assert!(f.take_calls().contains("service restart"));
+
+    // `-y` applies changed settings when nothing is running.
+    f.ok(&["project", "add", &lib]);
+    f.ok(&["-y"]);
+    assert!(f.take_calls().contains("rm dungeon-default"));
+    assert!(f.read("create-args").contains("dst=/workspace/lib"));
+
+    // `update` means this dungeon; the CLI is updated with `update self`.
+    f.ok(&["update"]);
+    assert!(f.take_calls().contains("npm install"));
+    assert!(
+        f.err(&["update", "self"])
+            .contains("source install receipt")
+    );
+}
+
+#[test]
+fn doctor_reports_whether_dungeons_return_after_a_reboot() {
+    let f = Fixture::new();
+    f.init();
+    assert!(!f.ok(&["doctor"]).contains("reboot"));
+    f.tool("systemctl", "#!/bin/sh\necho disabled\nexit 1\n");
+    f.tool("loginctl", "#!/bin/sh\necho yes\n");
+    assert!(
+        f.ok(&["doctor"])
+            .contains("systemctl --user enable podman-restart.service")
+    );
+    f.tool("systemctl", "#!/bin/sh\necho enabled\n");
+    assert!(f.ok(&["doctor"]).contains("start again after a reboot"));
+    f.tool("loginctl", "#!/bin/sh\necho no\n");
+    assert!(f.ok(&["doctor"]).contains("stay stopped after a reboot"));
 }
 
 #[test]

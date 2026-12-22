@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Changed: `dungeon update` now updates the selected dungeon's agents.
+  `dungeon update self` rebuilds the CLI.
+- Changed: `dungeon` opens OpenCode with the guest's client on the background
+  service OpenCode Desktop uses, so sessions survive closing the terminal. The
+  host client remains available as `dungeon attach`.
+- `dungeon reload` updates agents, rebuilds the image and applies settings with
+  a short interruption; `--quick` only applies settings. `recreate` still works.
+- Stopping running sessions always needs a typed `yes`, even with `--yes`.
+  `-y` is short for `--yes`, which now also approves changed settings.
+- Updating OpenCode restarts its background service unless an agent is working.
+- Containers restart unless stopped, and `dungeon` offers once to start them
+  after a reboot. Existing dungeons need one `reload --quick` for this.
+
 - Sign-in from an SSH session explains how to finish with a browser on another
   computer instead of telling you to open the URL on the host.
 - `tunnel` reaches a guest service that listens only on IPv6 loopback, such as
@@ -10,9 +23,9 @@
   directories, and offers to recreate an existing guest on a terminal.
 - Bare `dungeon` names other dungeons that already mount the current directory.
   It still opens the selected one.
-- Launch says why it installs a private OpenCode client on the host.
+- `attach` says why it installs a private OpenCode client on the host.
 - On a terminal, `dungeon` shows which container settings changed and recreates
-  after a typed `yes` instead of stopping at "run `dungeon recreate`".
+  after a typed `yes` instead of stopping with an error.
 - `defaults.json` accepts `dungeon`, globally or per directory, to choose the
   dungeon used without `-d`. `dungeon -d NAME PATH` records it for PATH.
 - `import opencode --add ENTRY...` extends the current selection.

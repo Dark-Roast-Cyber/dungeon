@@ -100,6 +100,55 @@ impl Engine {
     }
 }
 
+const BOOT_UNIT: &str = "podman-restart.service";
+
+fn host_answer(program: &str, args: &[&str]) -> Option<String> {
+    let mut command = Command::new(program);
+    command.args(args);
+    // `systemctl is-enabled` prints its answer and exits nonzero for "disabled".
+    let (_, out) = capture(command, None, 10).ok()?;
+    Some(out.trim().to_string()).filter(|out| !out.is_empty())
+}
+
+/// Whether guests that were running come back after a host reboot. Rootless
+/// Podman needs its user restart unit and lingering. `None`: not known here,
+/// for example with Docker, whose daemon restarts them itself.
+pub(crate) fn starts_at_boot(engine: Engine) -> Option<bool> {
+    if engine != Engine::Podman {
+        return None;
+    }
+    let unit = host_answer("systemctl", &["--user", "is-enabled", BOOT_UNIT])?;
+    if !["enabled", "disabled"].contains(&unit.as_str()) {
+        return None;
+    }
+    let (uid, _) = host_ids().ok()?;
+    let linger = host_answer(
+        "loginctl",
+        &[
+            "show-user",
+            &uid.to_string(),
+            "--property=Linger",
+            "--value",
+        ],
+    );
+    Some(unit == "enabled" && linger.as_deref() == Some("yes"))
+}
+
+pub(crate) const BOOT_COMMANDS: &str =
+    "systemctl --user enable podman-restart.service && loginctl enable-linger";
+
+pub(crate) fn enable_boot() -> Result<()> {
+    for (program, args) in [
+        ("systemctl", &["--user", "enable", BOOT_UNIT][..]),
+        ("loginctl", &["enable-linger"][..]),
+    ] {
+        if !Command::new(program).args(args).status()?.success() {
+            return Err(Error::new(format!("{program} {} failed", args.join(" "))));
+        }
+    }
+    Ok(())
+}
+
 /// Run a command with a deadline, returning its status and bounded stdout.
 pub(crate) fn capture(
     mut command: Command,
@@ -352,6 +401,8 @@ impl<'a> Guest<'a> {
         }
         args.extend([
             "--init".into(),
+            // Survives engine and host restarts; a guest stopped by the user stays stopped.
+            "--restart=unless-stopped".into(),
             "--cap-drop=ALL".into(),
             "--security-opt".into(),
             "no-new-privileges".into(),
@@ -417,22 +468,14 @@ impl<'a> Guest<'a> {
 
     /// Build/pull, create and start as needed. Returns once sshd is reachable through the engine.
     pub(crate) fn up(&self) -> Result<()> {
-        for project in &self.env.config.projects {
-            let path = self.env.mount_source(project);
-            if path.is_symlink() || (path.exists() && path.canonicalize()? != path) {
-                return Err(Error::new(format!(
-                    "mount path changed: {}",
-                    path.display()
-                )));
-            }
-        }
+        self.check_mounts()?;
         let (state, spec) = self.state()?;
         let wanted = self.spec()?;
         if state != State::Absent && spec != wanted {
             return Err(Error::new(format!(
                 "environment configuration changed since {} was created; run {} (the home volume, logins and harnesses are kept)",
                 self.container(),
-                crate::cli::hint(&self.env.name, "recreate")
+                crate::cli::hint(&self.env.name, "reload --quick")
             )));
         }
         if state == State::Absent {
@@ -469,6 +512,51 @@ impl<'a> Guest<'a> {
         crate::ssh::install_access(self)
     }
 
+    fn check_mounts(&self) -> Result<()> {
+        for project in &self.env.config.projects {
+            let path = self.env.mount_source(project);
+            if path.is_symlink() || (path.exists() && path.canonicalize()? != path) {
+                return Err(Error::new(format!(
+                    "mount path changed: {}",
+                    path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Replace the container with one matching the current configuration. What
+    /// can be checked beforehand is, so a refusal leaves the old one running.
+    pub(crate) fn replace(&self) -> Result<()> {
+        self.check_mounts()?;
+        self.create_args()?;
+        if !self.image_present()? {
+            self.build_image(false)?;
+        }
+        self.remove_container()?;
+        self.up()
+    }
+
+    /// Drop superseded copies of the locally built image. Only untagged images
+    /// carrying Dungeon's label and used by no container are removed.
+    pub(crate) fn prune_images(&self) {
+        let filter = format!("label={LABEL_ENV}=image");
+        let _ = self.run(&["image", "prune", "--force", "--filter", &filter], 120);
+    }
+
+    /// Work that stopping the guest would interrupt, described for display.
+    /// An idle OpenCode background service and SSH tunnels are not listed. A
+    /// guest that cannot be checked is reported as possibly busy.
+    pub(crate) fn sessions(&self) -> Result<Vec<String>> {
+        if self.state()?.0 != State::Running {
+            return Ok(vec![]);
+        }
+        Ok(match self.script(SESSIONS, &[], None, 60) {
+            Ok((status, out)) if status.success() => parse_sessions(&out),
+            _ => vec!["unknown: the guest could not be checked".into()],
+        })
+    }
+
     fn record_path(&self) -> std::path::PathBuf {
         self.env.dir.join("created.json")
     }
@@ -488,6 +576,9 @@ impl<'a> Guest<'a> {
         match self.state()?.0 {
             State::Absent => Ok(false),
             State::Running => {
+                // A clean stop removes the service registration. Left behind, its
+                // process ID can be reused and clients then try a dead port.
+                let _ = self.script(STOP_SERVICE, &[], None, 30);
                 self.checked(
                     &["stop", "--time", "10", &self.container()],
                     60,
@@ -612,6 +703,90 @@ impl<'a> Guest<'a> {
     }
 }
 
+const STOP_SERVICE: &str =
+    "command -v opencode >/dev/null 2>&1 || exit 0; opencode service stop >/dev/null 2>&1";
+
+/// `opencode api` authenticates itself, so no credential leaves the guest. The
+/// status check keeps it from starting a service just to ask.
+const SESSIONS: &str = r#"echo "self $$"
+if command -v opencode >/dev/null 2>&1; then
+  case "$(opencode service status 2>/dev/null)" in
+    http*) printf 'active '; opencode api GET /api/session/active 2>/dev/null | tr -d '\n'; echo ;;
+  esac
+fi
+exec ps -eo pid=,ppid=,tty=,etime=,args="#;
+
+/// How many agents the background service reports mid-run; `None` if unreadable.
+fn active_agents(json: &str) -> Option<usize> {
+    let value: serde_json::Value = serde_json::from_str(json.trim()).ok()?;
+    Some(value.get("data")?.as_object()?.len())
+}
+
+fn parse_sessions(out: &str) -> Vec<String> {
+    struct Process<'a> {
+        pid: u32,
+        parent: u32,
+        elapsed: &'a str,
+        args: Vec<&'a str>,
+    }
+    let mut sessions = Vec::new();
+    let mut this = 0;
+    let mut processes = Vec::new();
+    for line in out.lines() {
+        if let Some(pid) = line.strip_prefix("self ") {
+            this = pid.trim().parse().unwrap_or(0);
+        } else if let Some(json) = line.strip_prefix("active ") {
+            match active_agents(json) {
+                Some(0) => {}
+                Some(1) => sessions.push("1 OpenCode agent working".into()),
+                Some(count) => sessions.push(format!("{count} OpenCode agents working")),
+                None => sessions.push("OpenCode background service (activity unknown)".into()),
+            }
+        } else {
+            let mut words = line.split_whitespace();
+            let (Some(pid), Some(parent), Some(_tty), Some(elapsed)) =
+                (words.next(), words.next(), words.next(), words.next())
+            else {
+                continue;
+            };
+            let (Ok(pid), Ok(parent)) = (pid.parse(), parent.parse()) else {
+                continue;
+            };
+            processes.push(Process {
+                pid,
+                parent,
+                elapsed,
+                args: words.collect(),
+            });
+        }
+    }
+    let service = |p: &Process| p.args.windows(2).any(|w| w == ["serve", "--service"]);
+    let sshd = |p: &Process| p.args.first().is_some_and(|a| a.starts_with("sshd"));
+    for process in &processes {
+        // Report the top process of each session, not what it runs, and leave
+        // out init, sshd, the background service's children and this check.
+        let parent = processes.iter().find(|p| p.pid == process.parent);
+        let top = parent.is_none_or(|p| p.pid == 1 || sshd(p));
+        if !top || process.pid == 1 || process.pid == this || sshd(process) || service(process) {
+            continue;
+        }
+        let base = |word: &str| word.rsplit('/').next().unwrap_or(word).to_string();
+        let mut name = process.args.first().map(|a| base(a)).unwrap_or_default();
+        // `cat` is what OpenCode Desktop holds its tunnel open with.
+        if name == "cat" && process.args.len() == 1 {
+            continue;
+        }
+        if name == "node"
+            && let Some(script) = process.args.get(1)
+        {
+            name = format!("node {}", base(script));
+        }
+        let name: String = ui::clean(&name).chars().take(60).collect();
+        sessions.push(format!("{name} (running {})", process.elapsed));
+    }
+    sessions
+}
+
 pub(crate) fn exit_code(status: ExitStatus) -> i32 {
     if let Some(code) = status.code() {
         return code;
@@ -697,6 +872,40 @@ mod tests {
                 .join(" ")
                 .contains("keep-id")
         );
+    }
+
+    #[test]
+    fn sessions_list_interruptible_work_but_not_an_idle_service() {
+        let idle = "self 90\nactive {\"data\":{}}\n\
+            1 0 ? 3-00:00:00 /run/podman-init -- /usr/local/bin/dungeon-entrypoint\n\
+            2 1 ? 3-00:00:00 sshd: /usr/sbin/sshd -D [listener]\n\
+            56 1 ? 2-00:00:00 /home/dungeon/bin/opencode.exe serve --service\n\
+            60 56 ? 10:00 node /opt/mcp-server.js\n\
+            70 2 ? 05:00 sshd-session: dungeon [priv]\n\
+            71 70 ? 05:00 sshd-session: dungeon@notty\n\
+            90 0 ? 00:00 ps -eo pid=\n";
+        assert!(
+            parse_sessions(idle).is_empty(),
+            "{:?}",
+            parse_sessions(idle)
+        );
+        let busy = "self 90\nactive {\"data\":{\"ses_a\":{\"type\":\"running\"}}}\n\
+            1 0 ? 01:00 /run/podman-init\n\
+            143 0 pts/0 1-02:03:04 claude\n\
+            144 143 pts/0 00:09 bash -c make\n\
+            71 1 ? 05:00 sshd-session: dungeon@pts/1\n\
+            72 71 pts/1 05:00 -bash\n\
+            80 1 ? 09:00 node /workspace/app/dev.js\n";
+        assert_eq!(
+            parse_sessions(busy),
+            [
+                "1 OpenCode agent working",
+                "claude (running 1-02:03:04)",
+                "-bash (running 05:00)",
+                "node dev.js (running 09:00)",
+            ]
+        );
+        assert!(parse_sessions("self 1\nactive nonsense\n")[0].contains("unknown"));
     }
 
     #[test]

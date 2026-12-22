@@ -40,8 +40,9 @@ struct Cli {
     /// or skip setup without changing guest credentials
     #[arg(long, value_enum)]
     auth: Option<Auth>,
-    /// Approve mounting (or, with --safe, copying) PATH without prompting
-    #[arg(long)]
+    /// Approve mounting (or, with --safe, copying) PATH and changed container
+    /// settings without prompting. Stopping running sessions still asks
+    #[arg(short = 'y', long)]
     yes: bool,
     /// Safe mode: work on a private copy of PATH (default: this directory) instead of
     /// the live files. Review with `dungeon diff`, write back with `dungeon apply`
@@ -95,7 +96,7 @@ enum Cmd {
         /// Default: AGENTS.md, agents, commands, skills and themes. Name plugins/tools explicitly
         entries: Vec<String>,
         /// Approve without prompting
-        #[arg(long)]
+        #[arg(short = 'y', long)]
         yes: bool,
         /// Keep the current snapshot's entries and add ENTRY..., instead of replacing the selection
         #[arg(long, requires = "entries")]
@@ -110,11 +111,22 @@ enum Cmd {
     /// Stop the guest (home, logins and files are kept)
     #[command(visible_alias = "stop")]
     Down,
-    /// Replace the container with the current configuration; the home volume is kept
+    /// Refresh this dungeon: update harnesses, rebuild the system image and apply
+    /// changed settings. Logins, sessions and the home are kept
+    Reload {
+        /// Only apply changed settings and restart; skip harness and image updates
+        #[arg(long)]
+        quick: bool,
+        /// Apply changed settings without prompting. Stopping running sessions still asks
+        #[arg(short = 'y', long)]
+        yes: bool,
+    },
+    /// Same as `reload --quick --yes`
+    #[command(hide = true)]
     Recreate,
     /// Delete the container, home volume (logins, sessions, harnesses) and configuration
     Destroy {
-        #[arg(long)]
+        #[arg(short = 'y', long)]
         yes: bool,
     },
     /// Show state plus connection and authentication guidance
@@ -134,7 +146,7 @@ enum Cmd {
         /// Copied project (default: the copy of this directory, or the only copy)
         project: Option<String>,
         /// Write without prompting
-        #[arg(long)]
+        #[arg(short = 'y', long)]
         yes: bool,
     },
     /// Safe mode: delete a copy and any guest changes not yet applied
@@ -142,7 +154,7 @@ enum Cmd {
         /// Copied project (default: the copy of this directory, or the only copy)
         project: Option<String>,
         /// Delete without prompting
-        #[arg(long)]
+        #[arg(short = 'y', long)]
         yes: bool,
     },
     /// Open a guest shell
@@ -167,7 +179,7 @@ enum Cmd {
         #[arg(long)]
         browser: bool,
     },
-    /// With -d/-e NAME: update that dungeon's selected harnesses. Without: update Dungeon
+    /// Update this dungeon's harnesses (default), its system image, or the Dungeon CLI (self)
     Update {
         #[command(subcommand)]
         target: Option<UpdateCmd>,
@@ -234,7 +246,7 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum ProjectCmd {
-    /// Add a project directory, live read/write by default (takes effect on `dungeon recreate`)
+    /// Add a project directory, live read/write by default (takes effect on `dungeon reload --quick`)
     Add {
         path: PathBuf,
         /// Guest name under /workspace (default: directory name)
@@ -325,6 +337,9 @@ enum UpdateCmd {
     },
     /// Rebuild (or pull) the image with fresh system packages and recreate the guest
     System,
+    /// Rebuild the Dungeon CLI from the checkout it was installed from
+    #[command(name = "self")]
+    Cli,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -365,7 +380,6 @@ rm -f "$pid""#;
 pub(crate) fn run() -> Result<i32> {
     let cli = Cli::parse();
     ui::init(cli.verbose);
-    let explicit = cli.dungeon.is_some();
     let implicit = implicit_name(cli.path.as_deref())?;
     let name = cli.dungeon.unwrap_or_else(|| implicit.clone());
     let _ = IMPLICIT.set(implicit);
@@ -393,7 +407,9 @@ pub(crate) fn run() -> Result<i32> {
         ));
     }
     match command {
-        Cmd::Update { target: None } if !explicit => crate::update::run(),
+        Cmd::Update {
+            target: Some(UpdateCmd::Cli),
+        } => crate::update::run(),
         Cmd::Init {
             engine,
             projects,
@@ -485,18 +501,21 @@ pub(crate) fn run() -> Result<i32> {
 fn apply_import(env: &Env, yes: bool) -> Result<()> {
     use std::io::IsTerminal;
     let guest = Guest::new(env);
-    let recreate = ui::command(&hint(&env.name, "recreate"));
+    let recreate = ui::command(&hint(&env.name, "reload --quick"));
     if guest.state()?.0 == State::Absent {
         eprintln!("The next start of {} uses it.", guest.container());
     } else if !yes
         && std::io::stdin().is_terminal()
-        && import::confirm(&format!(
-            "Type yes to recreate {} now (the home volume, logins and harnesses are kept): ",
-            guest.container()
-        ))?
+        && approve_stop(
+            false,
+            &guest.sessions()?,
+            &format!(
+                "Type yes to recreate {} now (the home volume, logins and harnesses are kept): ",
+                guest.container()
+            ),
+        )?
     {
-        guest.remove_container()?;
-        guest.up()?;
+        guest.replace()?;
         eprintln!("Recreated {}; the home volume was kept.", guest.container());
     } else {
         eprintln!("Apply this configuration with {recreate}.");
@@ -584,12 +603,8 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             }
             Ok(0)
         }
-        Cmd::Recreate => {
-            guest.remove_container()?;
-            guest.up()?;
-            eprintln!("Recreated {}; the home volume was kept.", guest.container());
-            Ok(0)
-        }
+        Cmd::Reload { quick, yes } => reload(&guest, !quick, !quick, yes),
+        Cmd::Recreate => reload(&guest, false, false, true),
         Cmd::Destroy { yes } => destroy(&guest, yes),
         Cmd::Status => status(&guest),
         Cmd::Shell => guest.exec(&["sh".into(), "-c".into(), SHELL.into()], &cwd, &[]),
@@ -610,16 +625,9 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         Cmd::Login { .. } => unreachable!(),
         Cmd::Update {
             target: Some(UpdateCmd::Harness { harnesses }),
-        } => install(&guest, &or_all(&harnesses)),
+        } => update_harnesses(&guest, &or_all(&harnesses)),
         Cmd::Update { target: None } => {
-            let mut wanted = env.config.harnesses.clone();
-            let defaults = Defaults::load()?;
-            wanted.extend(defaults.resolve(None).harnesses);
-            for project in &env.config.projects {
-                wanted.extend(defaults.resolve(Some(&project.path)).harnesses);
-            }
-            wanted.sort();
-            wanted.dedup();
+            let wanted = selected_harnesses(env)?;
             if wanted.is_empty() {
                 return Err(Error::new(format!(
                     "no harness is selected for dungeon {:?} yet; run {}",
@@ -627,21 +635,19 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
                     hint(&env.name, "update harness [opencode|claude|codex]...")
                 )));
             }
-            install(&guest, &wanted)
+            let code = update_harnesses(&guest, &wanted)?;
+            ui::note(&format!(
+                "{} also refreshes the system image; `dungeon update self` updates Dungeon.",
+                hint(&env.name, "reload")
+            ));
+            Ok(code)
         }
         Cmd::Update {
             target: Some(UpdateCmd::System),
-        } => {
-            guest.build_image(true)?;
-            if guest.remove_container()? {
-                guest.up()?;
-                eprintln!(
-                    "Recreated {} on the updated image; the home volume was kept.",
-                    guest.container()
-                );
-            }
-            Ok(0)
-        }
+        } => reload(&guest, true, false, true),
+        Cmd::Update {
+            target: Some(UpdateCmd::Cli),
+        } => unreachable!(),
         Cmd::Ssh { args } => {
             require_ssh(env)?;
             ssh::ssh(env, &args)
@@ -983,6 +989,8 @@ fn open(
         Some(ConfigArg::None) => env.config.opencode_config = Some(ConfigMode::None),
         Some(ConfigArg::Renew) | None => {}
     }
+    // Adding a project already listed and approved stopping the guest's work.
+    let approved = recreate;
     recreate |= apply_config(&mut env, config, previous, harness)?;
     env.save()?;
     if !existed {
@@ -1014,12 +1022,28 @@ fn open(
     }
 
     let guest = Guest::new(&env);
-    if !recreate && state != State::Absent && spec != guest.spec()? {
-        recreate = approve_drift(&guest, &spec)?;
+    let mut keep = false;
+    if state != State::Absent && !approved {
+        if recreate {
+            // The new OpenCode snapshot was approved; stopping work was not.
+            recreate = approve_stop(
+                true,
+                &guest.sessions()?,
+                &format!("Type yes to stop them and recreate {}: ", guest.container()),
+            )?;
+            keep = !recreate;
+        } else if spec != guest.spec()? {
+            recreate = approve_drift(&guest, &spec, yes)?;
+            keep = !recreate && interactive();
+        }
     }
-    if recreate && state != State::Absent {
-        guest.remove_container()?;
-        guest.up()?;
+    if keep && state == State::Running {
+        ui::note(&format!(
+            "Opening the running guest with its old settings. Apply the new ones with {}.",
+            hint(name, "reload --quick")
+        ));
+    } else if recreate && state != State::Absent {
+        guest.replace()?;
         eprintln!("Recreated {}; the home volume was kept.", guest.container());
     } else if state != State::Running || spec != guest.spec()? {
         guest.up()?;
@@ -1036,13 +1060,12 @@ fn open(
         }
     }
     let guest = Guest::new(&env);
-    let code = if harness == Harness::Opencode
-        && (on_path("npm") || on_path("opencode") || client_path()?.is_file())
-    {
-        attach(&guest, 4096, &workdir)?
-    } else {
-        guest.exec(&[harness.command().into()], &workdir, &[])?
-    };
+    if !yes {
+        offer_boot(env.config.engine)?;
+    }
+    // The guest's own client opens this directory on the background service
+    // OpenCode Desktop also uses, so a session outlives this terminal.
+    let code = guest.exec(&[harness.command().into()], &workdir, &[])?;
     if let Some(project) = &safe_project {
         write_back(&env, &project.name, Review::Offer)?;
     }
@@ -1073,19 +1096,200 @@ fn approve_copy(
             env.name
         );
     }
-    if !yes && !import::confirm("Type yes to copy it: ")? {
+    if !approve_stop(yes, &Guest::new(env).sessions()?, "Type yes to copy it: ")? {
         return Err(Error::new("not approved; nothing changed"));
     }
     Ok(())
 }
 
-/// On a terminal, show how the container settings changed and ask before
-/// recreating. Declining, or no terminal, leaves the explicit `recreate` error.
-fn approve_drift(guest: &Guest<'_>, spec: &str) -> Result<bool> {
+/// Harnesses recorded for this dungeon plus those the defaults ask for.
+fn selected_harnesses(env: &Env) -> Result<Vec<Harness>> {
+    let mut wanted = env.config.harnesses.clone();
+    let defaults = Defaults::load()?;
+    wanted.extend(defaults.resolve(None).harnesses);
+    for project in &env.config.projects {
+        wanted.extend(defaults.resolve(Some(&project.path)).harnesses);
+    }
+    wanted.sort();
+    wanted.dedup();
+    Ok(wanted)
+}
+
+/// Prints `yes` when OpenCode's background service runs in the guest.
+const SERVICE_RUNNING: &str = r#"command -v opencode >/dev/null 2>&1 || exit 0
+case "$(opencode service status 2>/dev/null)" in http*) echo yes ;; esac"#;
+
+/// Offer once to bring running dungeons back after a host reboot. This changes
+/// the user's systemd setup, so `--yes` never answers it.
+fn offer_boot(engine: Engine) -> Result<()> {
+    let mut defaults = Defaults::load()?;
+    if defaults.start_at_boot.is_some()
+        || !interactive()
+        || crate::engine::starts_at_boot(engine) != Some(false)
+    {
+        return Ok(());
+    }
+    ui::section("Start at boot");
+    eprintln!(
+        "Running dungeons stop when this computer restarts. Podman can start them again,\n\
+         with any other of your containers set to restart always. Dungeon would run:\n  {}",
+        ui::command(crate::engine::BOOT_COMMANDS)
+    );
+    let accepted = import::confirm("Type yes to enable it (asked once): ")?;
+    if accepted {
+        match crate::engine::enable_boot() {
+            Ok(()) => ui::ok("Dungeons you leave running start again after a reboot"),
+            Err(e) => ui::warn(&format!("could not enable start at boot: {e}")),
+        }
+    }
+    defaults.start_at_boot = Some(accepted);
+    defaults.save()
+}
+
+fn interactive() -> bool {
     use std::io::IsTerminal;
-    if !std::io::stdin().is_terminal() {
+    std::io::stdin().is_terminal()
+}
+
+/// Install the latest harnesses, then move OpenCode's background service to the
+/// new version. Clients such as OpenCode Desktop reconnect to it.
+fn update_harnesses(guest: &Guest<'_>, wanted: &[Harness]) -> Result<i32> {
+    let code = install(guest, wanted)?;
+    if code != 0 || !wanted.contains(&Harness::Opencode) {
+        return Ok(code);
+    }
+    let (_, running) = guest.script(SERVICE_RUNNING, &[], None, 60)?;
+    if running.trim() != "yes" {
+        return Ok(0);
+    }
+    let working: Vec<String> = guest
+        .sessions()?
+        .into_iter()
+        .filter(|s| s.contains("OpenCode") || s.starts_with("unknown"))
+        .collect();
+    let later = hint(&guest.env.name, "reload --quick");
+    if (!working.is_empty() && !interactive())
+        || !approve_stop(
+            true,
+            &working,
+            "Type yes to restart the OpenCode service now: ",
+        )?
+    {
+        ui::note(&format!(
+            "OpenCode is still working, so its background service keeps the old version until {later}."
+        ));
+        return Ok(0);
+    }
+    let (status, _) = guest.script("opencode service restart >/dev/null 2>&1", &[], None, 90)?;
+    if status.success() {
+        ui::ok("Restarted the OpenCode service on the new version");
+    } else {
+        ui::warn(&format!(
+            "could not restart the OpenCode service; {later} restarts the guest"
+        ));
+    }
+    Ok(0)
+}
+
+/// Refresh a dungeon with as little downtime as possible: build while the old
+/// guest runs, ask before interrupting work, then swap containers.
+fn reload(guest: &Guest<'_>, image: bool, harnesses: bool, yes: bool) -> Result<i32> {
+    let (state, spec) = guest.state()?;
+    let running = state == State::Running;
+    let wanted = if harnesses {
+        selected_harnesses(guest.env)?
+    } else {
+        vec![]
+    };
+    if state != State::Absent && spec != guest.spec()? {
+        show_drift(guest, &spec)?;
+        // This command is explicit, so only a terminal is asked again.
+        if !yes && interactive() && !import::confirm("Type yes to apply these settings: ")? {
+            return Err(Error::new("not approved; nothing changed"));
+        }
+    }
+    if image {
+        guest.build_image(true)?;
+    }
+    // Checked after the build, which can take minutes, right before stopping.
+    if !approve_stop(
+        true,
+        &guest.sessions()?,
+        &format!("Type yes to stop them and reload {}: ", guest.container()),
+    )? {
+        return Err(Error::new(
+            "not approved; the running guest was left as it was",
+        ));
+    }
+    let service = running
+        && guest
+            .script(SERVICE_RUNNING, &[], None, 60)?
+            .1
+            .trim()
+            .eq("yes");
+    // Installing first keeps the gap short; the home volume carries it over.
+    if running && !wanted.is_empty() && install(guest, &wanted)? != 0 {
+        return Err(Error::new(
+            "harness update failed; the running guest was not replaced",
+        ));
+    }
+    guest.replace()?;
+    if !running && !wanted.is_empty() && install(guest, &wanted)? != 0 {
+        return Err(Error::new(
+            "the guest was reloaded, but its harness update failed",
+        ));
+    }
+    if service {
+        let _ = guest.script("opencode service start >/dev/null 2>&1", &[], None, 90);
+    }
+    if image {
+        guest.prune_images();
+    }
+    ui::ok(&format!(
+        "Reloaded {}; the home volume was kept. Open connections need to reconnect.",
+        guest.container()
+    ));
+    Ok(0)
+}
+
+/// Ask before going on. `yes` answers for the user unless work is running in
+/// the guest: stopping that always takes a typed answer.
+fn approve_stop(yes: bool, sessions: &[String], prompt: &str) -> Result<bool> {
+    if sessions.is_empty() {
+        return if yes {
+            Ok(true)
+        } else {
+            import::confirm(prompt)
+        };
+    }
+    ui::warn("This stops work running in the guest:");
+    for session in sessions {
+        eprintln!("  - {session}");
+    }
+    if !interactive() {
+        return Err(Error::new(
+            "sessions are running and --yes does not cover stopping them; rerun on a terminal to confirm",
+        ));
+    }
+    import::confirm(prompt)
+}
+
+/// Show how the container settings changed and ask before recreating.
+/// Without a terminal or `yes`, this leaves the explicit `reload` error.
+fn approve_drift(guest: &Guest<'_>, spec: &str, yes: bool) -> Result<bool> {
+    if !yes && !interactive() {
         return Ok(false);
     }
+    show_drift(guest, spec)?;
+    eprintln!("Recreating stops guest processes. The home volume, logins and harnesses are kept.");
+    approve_stop(
+        yes,
+        &guest.sessions()?,
+        &format!("Type yes to recreate {}: ", guest.container()),
+    )
+}
+
+fn show_drift(guest: &Guest<'_>, spec: &str) -> Result<()> {
     let new = guest.create_args()?;
     ui::section("Configuration changed");
     eprintln!(
@@ -1108,8 +1312,7 @@ fn approve_drift(guest: &Guest<'_>, spec: &str) -> Result<bool> {
             }
         }
     }
-    eprintln!("Recreating stops guest processes. The home volume, logins and harnesses are kept.");
-    import::confirm(&format!("Type yes to recreate {}: ", guest.container()))
+    Ok(())
 }
 
 /// Point at dungeons that already mount this directory. Selection stays explicit.
@@ -1334,7 +1537,7 @@ fn approve_mount(
             }
         );
     }
-    if !yes && !import::confirm("Type yes to mount it: ")? {
+    if !approve_stop(yes, &Guest::new(env).sessions()?, "Type yes to mount it: ")? {
         return Err(Error::new("not approved; nothing changed"));
     }
     Ok(())
@@ -1464,7 +1667,7 @@ fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
                 project.path.display(),
                 mode.describe(),
                 Env::guest_path(&project),
-                hint(&env.name, "recreate")
+                hint(&env.name, "reload --quick")
             );
         }
         ProjectCmd::Remove {
@@ -1499,14 +1702,14 @@ fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
                 eprintln!(
                     "Removed copy {} and deleted its data. Run {} to unmount it; {} is untouched.",
                     removed.name,
-                    hint(&env.name, "recreate"),
+                    hint(&env.name, "reload --quick"),
                     removed.path.display()
                 );
             } else {
                 eprintln!(
                     "Removed {}. Run {} to unmount it; host files are untouched.",
                     removed.path.display(),
-                    hint(&env.name, "recreate")
+                    hint(&env.name, "reload --quick")
                 );
             }
         }
@@ -1599,11 +1802,6 @@ fn doctor(name: &str) -> Result<i32> {
         Ok(_) => ui::ok("defaults.json is valid or absent"),
         Err(e) => check(&mut problems, false, &e.to_string(), ""),
     }
-    if on_path("npm") || on_path("opencode") {
-        ui::ok("OpenCode attach has a host client or npm");
-    } else {
-        ui::note("no npm or opencode on PATH: OpenCode opens with the guest CLI instead of attach");
-    }
     if remote_session() {
         ui::note(&format!(
             "this is an SSH session: browser sign-in needs a pasted redirect URL or a forwarded\n  \
@@ -1638,6 +1836,14 @@ fn doctor(name: &str) -> Result<i32> {
         }
     };
     ui::ok(&format!("{} responds", env.config.engine.program()));
+    match crate::engine::starts_at_boot(env.config.engine) {
+        Some(true) => ui::ok("running dungeons start again after a reboot"),
+        Some(false) => ui::note(&format!(
+            "dungeons stay stopped after a reboot. To change that:\n  {}",
+            ui::command(crate::engine::BOOT_COMMANDS)
+        )),
+        None => {}
+    }
     for project in &env.config.projects {
         let source = env.mount_source(project);
         check(
@@ -2383,7 +2589,7 @@ fn status(guest: &Guest<'_>) -> Result<i32> {
     if drift {
         println!(
             "             configuration changed: run {} (home is kept)",
-            hint(&env.name, "recreate")
+            hint(&env.name, "reload --quick")
         );
     }
     let volume = if guest.volume_present()? {

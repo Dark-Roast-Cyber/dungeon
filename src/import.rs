@@ -300,7 +300,7 @@ pub(crate) fn refresh(env: &mut Env) -> Result<bool> {
     Ok(changed)
 }
 
-/// Review, approve and publish a new snapshot. Takes effect on `dungeon recreate`.
+/// Review, approve and publish a new snapshot. Takes effect on recreation.
 pub(crate) fn import(env: &mut Env, requested: &[String], yes: bool, add: bool) -> Result<()> {
     let source = source_dir()?;
     let requested = if add {

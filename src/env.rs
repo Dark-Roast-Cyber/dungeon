@@ -232,6 +232,9 @@ pub(crate) struct Defaults {
     /// Dungeon selected without `-d` or `DUNGEON_ENV`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) dungeon: Option<String>,
+    /// Answer to the one-time start-at-boot offer; absent means not asked yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) start_at_boot: Option<bool>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) projects: std::collections::BTreeMap<PathBuf, Defaults>,
 }
@@ -281,6 +284,7 @@ impl Defaults {
             harnesses: self.harnesses.clone(),
             connect: self.connect,
             dungeon: self.dungeon.clone(),
+            start_at_boot: self.start_at_boot,
             projects: Default::default(),
         };
         let found = dir.and_then(|dir| {

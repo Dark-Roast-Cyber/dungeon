@@ -39,7 +39,7 @@ The npm package is a launcher for the native binary and implements no behavior.
 | Project copies (guest-writable) | `envs/NAME/copies/PROJECT` | until `discard`, `project remove --delete-copy` or `destroy` |
 | Copy baselines (path to SHA-256 at copy time, advanced by `apply` and reopen) | `envs/NAME/baselines/PROJECT.json` | with the copy |
 | Guest home: harnesses, logins, sessions, sshd host key, VS Code server | volume `dungeon-NAME-home` at `/home/dungeon` | until `destroy` |
-| Guest system files | container `dungeon-NAME` | until `recreate` / `update system` |
+| Guest system files | container `dungeon-NAME` | until `reload` |
 | Image | `localhost/dungeon-guest:VERSION-uUID-gGID` (or `--image`) | engine cache |
 
 `config.json` schema 3:
@@ -76,24 +76,39 @@ read nor migrated. Remove old guests with the engine or with the previous releas
 project override, user defaults or a prompt. It creates a missing dungeon,
 asks before sharing a new path, and combines approved mount and static
 snapshot changes into one recreation. Otherwise it reuses the guest.
-Missing harnesses are installed using fixed npm package mappings. OpenCode
-uses attach when the host client is available, otherwise the guest CLI.
+Missing harnesses are installed using fixed npm package mappings. Every harness
+opens with its guest CLI. OpenCode's uses the guest's shared background service.
 
 `up`:
 
 1. Inspect `dungeon-NAME`. A same-named container without the env label is refused.
 2. If the container exists but its `dev.dungeon.spec` digest differs from the
-   current create arguments, it stops with "run `dungeon recreate`". Interactive
+   current create arguments, it stops with "run `dungeon reload --quick`". Interactive
    `dungeon` first shows the difference from `created.json`, the arguments
-   recorded at creation, and recreates after a typed `yes`.
+   recorded at creation, and recreates after a typed `yes`. If declined, it
+   opens the running guest with its old settings.
 3. If absent: build the image if missing, create the labeled volume if missing,
    then create the container.
 4. Start the container if it is not running.
 5. Install the public key in `~/.dungeon/authorized_keys` through `engine exec`.
    Read and validate the guest host key, then write `known_hosts` and `ssh_config`.
 
-`recreate` = stop, remove container, `up`. `update system` = rebuild with
-`--pull --no-cache` (or pull a custom image), then recreate if a container existed.
+`reload`:
+
+1. Show changed create arguments; on a terminal, ask unless `--yes`.
+2. Rebuild with `--pull --no-cache` (or pull a custom image) while the guest runs.
+3. List running work and ask before stopping it. `--yes` does not answer this.
+4. Install the selected harnesses into the home volume.
+5. Stop OpenCode's service and the container, remove it, then `up`.
+6. Start the service again if it was running, and prune untagged, unused images
+   carrying Dungeon's image label.
+
+`reload --quick` skips steps 2, 4 and pruning. The hidden `recreate` is
+`reload --quick --yes`, and `update system` skips step 4. `update harness`
+restarts the OpenCode service unless an agent is working.
+
+Running work is every top-level guest process except init, sshd, the OpenCode
+service and an SSH tunnel's `cat`, plus the agents `/api/session/active` reports.
 `destroy` removes container, volume and the env directory after confirmation.
 
 ## Container options
@@ -107,7 +122,7 @@ are deferred, not implemented. A future option must fail closed:
 
 - a closed, typed field in `config.json`; absent means today's behavior;
 - shown for review before it applies, never granted by project content;
-- part of `create_args`, so the spec digest reports drift and only `recreate`
+- part of `create_args`, so the spec digest reports drift and only `reload`
   applies it;
 - checked against the recorded engine before create, refusing an unsupported
   combination instead of falling back to wider access;

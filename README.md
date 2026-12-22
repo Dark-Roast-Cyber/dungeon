@@ -54,9 +54,9 @@ extracts only `dungeon` and never replaces an existing file.
 
 `ln` fails if `~/.local/bin/dungeon` already exists. To upgrade, inspect and
 remove the old binary, then rerun with the new version in `v`. A
-`dungeon.source` receipt marks a source install, and `dungeon update` would
+`dungeon.source` receipt marks a source install, and `dungeon update self` would
 rebuild from that checkout. Remove the receipt only if you are switching to
-archives. Archive installs update by rerunning this block, not `dungeon update`.
+archives. Archive installs update by rerunning this block, not `dungeon update self`.
 
 **From source** (also needs Git and Rust):
 
@@ -114,10 +114,35 @@ more than one. Copies made before this release have no recorded starting point a
 cannot be applied.
 
 `dungeon project add PATH --safe --name scratch` adds a copy without opening
-it. After `project add` or `project remove`, run `dungeon recreate`, or just
+it. After `project add` or `project remove`, run `dungeon reload --quick`, or just
 `dungeon`: on a terminal it shows which container settings changed and
 recreates after you type `yes`. Recreating stops running processes but keeps
 the guest home and copies.
+
+## Keep a dungeon running
+
+A dungeon is meant to stay up for weeks. Leave it running, connect from
+OpenCode Desktop or a terminal, and refresh it in place:
+
+```sh
+dungeon reload           # update agents, rebuild the system image, apply settings
+dungeon reload --quick   # only apply changed settings and restart
+```
+
+`reload` builds the new image while the old guest keeps running, then swaps
+containers. Logins, sessions and the guest home are kept, and OpenCode's
+background service is started again if it was running. Clients reconnect.
+
+If work is running, Dungeon lists it and asks before stopping it. `-y` never
+answers that question, and without a terminal the command stops with an error.
+An idle OpenCode service or Desktop connection doesn't count as work.
+
+`dungeon` opens OpenCode on the same background service OpenCode Desktop uses,
+so sessions appear in both and survive closing the terminal.
+
+With rootless Podman, `dungeon` offers once to start running dungeons again after
+the computer restarts. A dungeon you stopped stays stopped. `dungeon doctor`
+shows the current state and the commands to enable it later.
 
 ## Everyday commands
 
@@ -130,9 +155,9 @@ the guest home and copies.
 | Connect a client | `dungeon connect` · `dungeon ssh` · `dungeon code` · `dungeon attach` |
 | [Preview a guest service](#preview-a-guest-service) | `dungeon tunnel 3000` in another terminal |
 | Stop or resume | `dungeon stop` · `dungeon start` (also `down` · `up`) |
-| Update installed agents | `dungeon -d default update` |
-| Rebuild the guest system | `dungeon update system` |
-| Rebuild the CLI from your local checkout | `dungeon update` |
+| Refresh everything in the dungeon | `dungeon reload` |
+| Update only the installed agents | `dungeon update` |
+| Rebuild the CLI from your local checkout | `dungeon update self` |
 
 Use `-d work` to target a named dungeon, for example `dungeon -d work status`.
 Run `dungeon --help` for the full command list.
@@ -256,10 +281,11 @@ Without VS Code's `code` command, `connect vscode` explains the setup instead.
 Install Remote - SSH, then add the `Include` line below or set the extension's
 **Remote.SSH: Config File** setting to `~/.config/dungeon/ssh_config`.
 
-`attach` connects the host OpenCode UI to the guest server over SSH. With host
+`attach` connects the host OpenCode UI to a separate, temporary guest server over
+SSH. Plain `dungeon` doesn't need it. With host
 npm, Dungeon installs its own stable client and refreshes it on a version
-mismatch. It leaves your global installation alone. Use `dungeon run opencode`
-for the guest CLI.
+mismatch. It leaves your global installation alone. Attaching from a second
+terminal replaces the first one's server.
 
 For VS Code Remote SSH or plain `ssh dungeon-work`, add this line to
 `~/.ssh/config` once, adjusting it if you use a custom `XDG_CONFIG_HOME`:
@@ -308,10 +334,10 @@ JSON, YAML and text files per directory; `dungeon --verbose import opencode`
 lists every file.
 
 On a terminal, `import` then offers to recreate an existing guest. Decline,
-or use `--yes`, to apply it later with `dungeon recreate`.
+or use `--yes`, to apply it later with `dungeon reload --quick`.
 
 To drop imported plugins, rerun `dungeon import opencode` without entry names,
-review the defaults, then recreate.
+review the defaults, then reload.
 
 </details>
 

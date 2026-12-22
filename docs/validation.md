@@ -421,3 +421,22 @@ process modified, added and deleted files and planted a symlink in a mounted
 copy; `diff` listed the three changes and skipped the symlink, `apply --yes`
 wrote them, reopening brought a host edit into the copy, and `discard`
 removed it. The typed-`yes` prompts were not exercised.
+
+### Reload, running sessions and restart policy (2026-12-22)
+
+33 unit, 24 CLI and 3 install-helper tests and 11 Node tests passed, with
+formatting and warnings-denied Clippy.
+
+On Fedora with rootless Podman 5.8.11 and OpenCode 2.6.7, under a
+pseudo-terminal with a disposable dungeon: `dungeon -y PATH` created it and
+opened OpenCode without a prompt. After that terminal closed, `reload --quick -y`
+listed the leftover client and asked; `no` changed nothing and `yes` replaced the
+container in 2.3 seconds with the service running again. With only the idle
+service running it did not ask. A full `reload` took 46 seconds, including a
+33-second image build before the old guest stopped. `update` replaced the
+service process. Accepting and declining a settings change both worked.
+Podman's `should-start-on-boot` filter listed the running guest and not the
+stopped one.
+
+Not exercised: an actual host reboot, accepting the start-at-boot offer, an agent
+working in OpenCode during `reload`, and OpenCode Desktop reconnecting.

@@ -21,7 +21,7 @@ Docker daemon access is effectively host-root authority. Rootless Podman is pref
 
 Dungeon includes its container settings in a spec digest. If the requested
 settings change, check `dungeon status` and review the project list before
-running `dungeon recreate`.
+running `dungeon reload --quick`.
 
 - **User mapping.** Dungeon refuses host root and sets the guest UID and GID to
   match the host user. Rootless Podman also uses `--userns=keep-id` and runs
@@ -101,9 +101,11 @@ Configuration lives under `${XDG_CONFIG_HOME:-~/.config}/dungeon/envs/NAME` with
 mode 0700. Nothing is read from project checkouts. Dungeon only acts on
 containers and volumes that carry its `dev.dungeon.env=NAME` label, and it refuses a
 same-named resource it does not own. Configuration changes are detected via a
-digest label and require an explicit `recreate`. On a terminal, `dungeon`
-can recreate after showing the create arguments that changed and receiving
-a typed `yes`. Dungeon records those arguments in the private environment
+digest label and require an explicit `reload`. `dungeon` can also recreate
+after showing the create arguments that changed and receiving a typed `yes`
+or `--yes`. If work is running in the guest, stopping it always needs a typed
+`yes` on a terminal. The list of running work comes from guest processes and
+OpenCode's own API, so a guest can misreport it. Dungeon records those arguments in the private environment
 directory at creation. For a container created before that record existed
 it shows the complete new arguments instead.
 
@@ -194,7 +196,16 @@ not parse the login terminal stream or log redirect URLs.
 - Claude Code and Codex configuration imports are not supported. Their native write
   paths have not been audited.
 
+Containers use the `unless-stopped` restart policy. Starting them after a host
+reboot also needs the user's `podman-restart.service` and lingering. Dungeon
+enables those only after a typed `yes`; `--yes` does not. They apply to all of the
+user's containers with a restart policy, not only Dungeon's.
+
 ## OpenCode attachment
+
+`dungeon` runs the guest's own OpenCode client on the guest's background service.
+The service listens on guest loopback and its password stays in the guest.
+The rest of this section covers the explicit `attach` command.
 
 Host npm installs `@opencode/cli@latest` into Dungeon's private client directory.
 This runs the package's installation scripts on the host. The package and tag
@@ -217,7 +228,7 @@ tunnel is open can drive an agent that can execute commands and write projects.
   the current published SSH path needs networking, and guest package installs
   and online logins need outbound access. A `restricted` mode is not offered without
   an enforceable engine contract; Dungeon adds no proxy or policy language.
-- `update harness` installs the latest packages from the npm registry, and `update system`
-  pulls the latest `debian:trixie-slim` and packages. Nothing is pinned or attested.
+- `reload` and `update harness` install the latest packages from the npm registry, and
+  `reload` and `update system` pull the latest `debian:trixie-slim` and packages. Nothing is pinned or attested.
 - Docker rootless, Docker userns-remap, remote engines, macOS and Windows hosts are not supported.
 - Live validation is limited to the combination recorded in [validation](docs/validation.md).
