@@ -282,12 +282,13 @@ pub(super) fn status(guest: &Guest<'_>) -> Result<i32> {
                 agents.join(", ")
             },
         );
+        ssh::ensure_name(env)?;
         reachable = ssh::config_path(env).exists() && ssh::reachable(env);
         row(
             "SSH",
             &format!(
                 "{}, port {} on this computer only{}",
-                ssh::alias(env),
+                ssh::name(env),
                 env.config.ssh_port,
                 if reachable { "" } else { " (not reachable)" }
             ),

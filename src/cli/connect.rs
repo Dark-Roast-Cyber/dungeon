@@ -114,6 +114,7 @@ pub(super) fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
     {
         guest.up()?;
     }
+    ssh::ensure_name(env)?;
     match to {
         ConnectCmd::Remote if crate::windows::home().is_some() => Err(Error::new(format!(
             "reaching a dungeon on Windows from another computer is not supported yet. On this computer, use {}",
@@ -135,7 +136,7 @@ pub(super) fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
                  or without it: ssh -F {} {alias}",
                 crate::env::root()?.join("ssh_config").display(),
                 shell_word(&ssh::config_path(env).display().to_string()),
-                alias = ssh::alias(env),
+                alias = ssh::name(env),
             );
             customize(env);
             Ok(0)
@@ -292,7 +293,7 @@ pub(super) fn opencode_line(env: &Env) -> Result<i32> {
     {
         use std::io::Write;
         let mut out = std::io::stdout().lock();
-        writeln!(out, "ssh -F {config} {}", ssh::alias(env))?;
+        writeln!(out, "ssh -F {config} {}", ssh::name(env))?;
         out.flush()?;
     }
     ui::section("OpenCode Desktop: Add SSH server");
@@ -301,7 +302,7 @@ pub(super) fn opencode_line(env: &Env) -> Result<i32> {
          It uses Dungeon's key and pinned host key for this dungeon, with no SSH agent.\n\
          If the client rejects -F, use {info} for the fields or an SSH config alias.\n\
          On another computer, or for other apps: {}",
-        ssh::alias(env),
+        ssh::name(env),
         hint(&env.name, "connect")
     );
     Ok(0)
@@ -332,7 +333,7 @@ pub(super) fn open_folder(env: &Env) -> String {
         .unwrap_or_else(|| guest_home().into())
 }
 
-/// Print the one command that gives a computer the `dungeon-NAME` SSH name and
+/// Print the one command that gives a computer the dungeon's SSH name and
 /// shows how to open each agent with it.
 pub(super) fn connect_computer(guest: &Guest<'_>, remote: bool, folder: &str) -> Result<i32> {
     use std::io::Write;
@@ -372,7 +373,7 @@ pub(super) fn connect_computer(guest: &Guest<'_>, remote: bool, folder: &str) ->
 pub(super) fn connect_windows(env: &Env, folder: &str) -> Result<i32> {
     let home = crate::windows::home().ok_or_else(|| Error::new("this is not Windows"))?;
     crate::windows::ssh::set_up(&home)?;
-    let alias = ssh::alias(env);
+    let alias = ssh::name(env);
     ui::ok(&format!(
         "Windows apps and terminals can now reach this dungeon as {alias}."
     ));

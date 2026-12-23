@@ -1,4 +1,4 @@
-//! The one command that gives a computer the SSH name `dungeon-NAME` and shows how
+//! The one command that gives a computer the dungeon's SSH name and shows how
 //! to open each agent with it. Dungeon only prints it; the user runs it.
 
 use crate::engine::capture;
@@ -105,7 +105,7 @@ pub(crate) fn openings(
 
 /// Shell lines that test the connection and print the openings.
 fn finish(env: &Env, folder: &str) -> String {
-    let alias = ssh::alias(env);
+    let alias = ssh::name(env);
     // Host paths may have spaces or quotes; the short link never does.
     let short = env
         .config
@@ -196,7 +196,7 @@ pub(crate) fn remote_command(env: &Env, folder: &str) -> Result<String> {
 }
 
 fn render(env: &Env, host_key: &str, targets: &[String], exe: &str, folder: &str) -> String {
-    let (name, alias, port) = (&env.name, ssh::alias(env), env.config.ssh_port);
+    let (name, alias, port) = (&env.name, ssh::name(env), env.config.ssh_port);
     let targets = targets.join(" ");
     let body = format!(
         r#"key="$dir/id_ed25519"
@@ -205,6 +205,17 @@ if [ ! -e "$key" ] && [ ! -e "$key.pub" ]; then
   ssh-keygen -t ed25519 -f "$key"
 fi
 if [ -e "$key.pub" ]; then pub=$(cat "$key.pub"); else pub=$(ssh-keygen -y -f "$key"); fi
+if [ -e "$dir/{alias}.conf" ] && ! grep -qsxF "{alias} {host_key}" "$dir/{alias}.known_hosts"; then
+  old=$(sed -n "s/^  ProxyJump //p" "$dir/{alias}.conf")
+  case " {targets} " in
+    *" $old "*) ;;
+    *)
+      echo "This computer already uses the name {alias} for a dungeon it reaches"
+      echo "through $old. If that is another computer, rename one of the two."
+      echo "If it is this one at a new address, delete $dir/{alias}.conf and run this again."
+      exit 1 ;;
+  esac
+fi
 jump=
 for target in {targets}; do
   echo "Authorizing this computer through $target"
@@ -270,6 +281,14 @@ esac
         )
     }
 
+    /// The dungeon's SSH name includes the computer the test runs on.
+    fn named(text: &str) -> String {
+        match ssh::computer() {
+            Some(computer) => text.replace("dungeon-work", &format!("dungeon-work.{computer}")),
+            None => text.to_string(),
+        }
+    }
+
     fn run(home: &Path, script: &str) -> (bool, String) {
         let path = format!("{}:/usr/bin:/bin", home.join("bin").display());
         let out = Command::new("sh")
@@ -303,16 +322,20 @@ esac
         let (ok, text) = run(home, &script(42001));
         assert!(!ok && text.contains("refused the key"), "{text}");
         assert_eq!(read("config"), "Host other\n  User x\n");
-        assert!(!dir.join("dungeon-work.conf").exists());
+        assert!(!dir.join(named("dungeon-work.conf")).exists());
         std::fs::remove_file(home.join("code")).unwrap();
 
         let (ok, text) = run(home, &script(42001));
         assert!(ok, "{text}");
         // Only this dungeon's agents are listed.
         for row in [
-            "  Claude Desktop    Code tab, environment menu, Add SSH connection: dungeon-work\n",
-            "  Codex             ssh -t dungeon-work dungeon-session codex /workspace/app\n",
-            "  VS Code           Remote-SSH, Connect to Host: dungeon-work\n",
+            &named(
+                "  Claude Desktop    Code tab, environment menu, Add SSH connection: dungeon-work\n",
+            ),
+            &named(
+                "  Codex             ssh -t dungeon-work dungeon-session codex /workspace/app\n",
+            ),
+            &named("  VS Code           Remote-SSH, Connect to Host: dungeon-work\n"),
         ] {
             assert!(text.contains(row), "{text}");
         }
@@ -323,18 +346,29 @@ esac
         );
         let config = "Include ~/.ssh/dungeon-*.conf\n\nHost other\n  User x\n";
         assert_eq!(read("config"), config);
-        assert!(read("dungeon-work.conf").contains("ProxyJump me@192.0.2.2\n"));
+        assert!(read(&named("dungeon-work.conf")).contains("ProxyJump me@192.0.2.2\n"));
         assert_eq!(
-            read("dungeon-work.known_hosts"),
-            "dungeon-work ssh-ed25519 AAAAhost\n"
+            read(&named("dungeon-work.known_hosts")),
+            named("dungeon-work ssh-ed25519 AAAAhost\n")
         );
 
         // A new port replaces the old one, and the Include is not repeated.
         let (ok, text) = run(home, &script(42002));
         assert!(ok, "{text}");
         assert_eq!(read("config"), config);
-        let conf = read("dungeon-work.conf");
+        let conf = read(&named("dungeon-work.conf"));
         assert!(conf.contains("Port 42002") && !conf.contains("42001"));
+
+        // Another computer of the same name must not take over.
+        let known = dir.join(named("dungeon-work.known_hosts"));
+        std::fs::write(&known, "x ssh-ed25519 AAAAother\n").unwrap();
+        let conf = conf.replace("me@192.0.2.2", "me@192.0.2.7");
+        std::fs::write(dir.join(named("dungeon-work.conf")), &conf).unwrap();
+        let _ = std::fs::remove_file(home.join("received"));
+        let (ok, text) = run(home, &script(42002));
+        assert!(!ok && text.contains("through me@192.0.2.7"), "{text}");
+        assert_eq!(read(&named("dungeon-work.conf")), conf);
+        assert!(!home.join("received").exists(), "nothing was authorized");
     }
 
     #[test]

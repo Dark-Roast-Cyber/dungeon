@@ -348,12 +348,13 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         }
         Cmd::SshConfig => {
             require_ssh(env)?;
+            ssh::ensure_name(env)?;
             print!("{}", ssh::render_config(env));
             eprintln!(
                 "Written to {}. For VS Code or plain `ssh {}`, add this line to your SSH config:\n  Include {}\n\
                  For a client that uses your own key, run {}.",
                 ssh::config_path(env).display(),
-                ssh::alias(env),
+                ssh::name(env),
                 crate::env::root()?.join("ssh_config").display(),
                 hint(&env.name, "key --add")
             );
@@ -395,13 +396,14 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         Cmd::Code { .. } if crate::windows::home().is_some() => connect_windows(env, &cwd),
         Cmd::Code { path } => {
             require_ssh(env)?;
+            ssh::ensure_name(env)?;
             let shared = crate::env::root()?.join("ssh_config");
             let setup = format!(
                 "VS Code needs the Remote - SSH extension and one of these (Dungeon edits neither):\n  \
                  add `Include {shared}` to ~/.ssh/config, or\n  \
                  set the Remote.SSH: Config File setting to {shared}\n\
                  then connect to host {}.",
-                ssh::alias(env),
+                ssh::name(env),
                 shared = shared.display(),
             );
             if !on_path("code") {
@@ -412,7 +414,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             }
             let status = std::process::Command::new("code")
                 .arg("--remote")
-                .arg(format!("ssh-remote+{}", ssh::alias(env)))
+                .arg(format!("ssh-remote+{}", ssh::name(env)))
                 .arg(path.unwrap_or(cwd))
                 .status()?;
             eprintln!("{setup}");

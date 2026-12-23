@@ -574,6 +574,17 @@ impl<'a> Guest<'a> {
                 format!("{LABEL_SPEC}={wanted}"),
             ];
             args.extend(self.create_args()?);
+            // Shown by the shell prompt, which stops at a dot. Not part of the digest:
+            // renaming the computer should not make anyone restart a dungeon.
+            if let Some(computer) = crate::ssh::computer() {
+                let plain = format!("dungeon-{}", self.env.name);
+                let full = format!("{plain}-{computer}");
+                if let Some(at) = args.iter().position(|arg| arg == "--hostname")
+                    && full.len() < 64
+                {
+                    args[at + 1] = full;
+                }
+            }
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
             self.checked(&refs, 120, "create the container")?;
             let record = serde_json::json!({ "spec": wanted, "args": self.create_args()? });

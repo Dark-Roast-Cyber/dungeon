@@ -59,8 +59,11 @@ restarting. Run `dungeon reload` to apply it.
 
 ## Connect apps and other computers
 
-Every app connects the same way: over SSH, using the name `dungeon-NAME`. Set
-that up once per computer:
+Every app connects the same way: over SSH. The name says which dungeon and
+which computer it is on, `dungeon-NAME.COMPUTER`: `dungeon-work.xps15` is the dungeon `work`
+on the computer `xps15`. So you can use dungeons on several computers side by side. The
+prompt inside shows both too, as `dungeon-work-xps15`. Set the name up once per computer
+you connect from:
 
 ```sh
 dungeon -d work connect          # choose: another computer, this one, or a shell
@@ -77,7 +80,7 @@ this dungeon. `dungeon` offers it once when you first open a dungeon.
 | Claude Desktop | Code tab, environment menu, **Add SSH connection** | Nothing: it installs Claude Code and signs in itself |
 | ChatGPT Desktop | **Settings > Connections** | Codex, signed in |
 | VS Code | Remote - SSH | Nothing |
-| OpenCode, Claude Code or Codex in a terminal | `ssh -t dungeon-work dungeon-session claude ~/src/app` | That agent, signed in |
+| OpenCode, Claude Code or Codex in a terminal | `ssh -t dungeon-work.xps15 dungeon-session claude ~/src/app` | That agent, signed in |
 
 Dungeon has not been tested with Claude Desktop or ChatGPT Desktop yet. Claude
 Desktop from the Microsoft Store may not support the jump host this uses.
@@ -98,8 +101,11 @@ On another computer (macOS, Linux, or Git Bash on Windows), the command:
 
 1. sends that computer's Ed25519 public key to the dungeon through this host's
    SSH server, creating a key there first if it has none,
-2. writes `dungeon-NAME.conf` and `dungeon-NAME.known_hosts` in its `~/.ssh` and
+2. writes `dungeon-NAME.COMPUTER.conf` and `.known_hosts` in its `~/.ssh` and
    adds one `Include` line to `~/.ssh/config`.
+
+If that computer already uses the name for a dungeon elsewhere, it stops and says so.
+On the dungeon's own computer the short `dungeon-NAME` works as well.
 
 It tries this host's DNS name first, if it has one that resolves back to it, and
 then its IP address. The dungeon's own SSH port stays on host loopback. Running it again is safe,
@@ -123,10 +129,10 @@ or signs in to a provider. On a terminal, the menu can create a missing dungeon
 after you type `yes`. The new dungeon has no shared projects and its own generated
 key. Named destinations refuse a missing dungeon.
 
-`connect opencode` prints only `ssh -F …/envs/work/ssh_config dungeon-work` on
+`connect opencode` prints only `ssh -F …/envs/work/ssh_config dungeon-work.xps15` on
 stdout, so you can pipe it to a clipboard tool, for example
 `dungeon -d work connect opencode | wl-copy`. Paste it into OpenCode Desktop's
-"Host or SSH command" field; `dungeon-work` is a suggested server name. The line
+"Host or SSH command" field; `dungeon-work.xps15` is a suggested server name. The line
 uses Dungeon's key and pinned host key and disables your SSH agent. This avoids
 "Too many authentication failures" from a plain `ssh -p PORT dungeon@127.0.0.1`.
 Dungeon doesn't register the server. If a client won't accept `-F`, run
@@ -148,7 +154,7 @@ npm, Dungeon installs its own stable client and refreshes it on a version
 mismatch. It leaves your global installation alone. Attaching from a second
 terminal replaces the first one's server.
 
-For VS Code Remote SSH or plain `ssh dungeon-work`, add this line to
+For VS Code Remote SSH or plain `ssh`, add this line to
 `~/.ssh/config` once, adjusting it if you use a custom `XDG_CONFIG_HOME`:
 
 ```text

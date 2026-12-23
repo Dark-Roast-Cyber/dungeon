@@ -91,6 +91,16 @@ pub const OLD_COPY_ID: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE/copy-id-calls"
 "#;
 
+/// `dungeon-NAME` with this computer's name, as shown to people and apps.
+pub fn ssh_name(name: &str) -> String {
+    let host = fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+    let host = host.trim().split('.').next().unwrap().to_ascii_lowercase();
+    match host.as_str() {
+        "" | "localhost" => format!("dungeon-{name}"),
+        host => format!("dungeon-{name}.{host}"),
+    }
+}
+
 pub struct Fixture {
     _root: tempfile::TempDir,
     pub root: PathBuf,

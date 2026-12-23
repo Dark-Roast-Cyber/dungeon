@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- SSH names include the computer, as in `dungeon-default.xps15`, so apps can use dungeons
+  on several computers. Connections set up before keep working; run `dungeon connect`
+  again for the new name. The prompt shows it after the next `dungeon reload`.
 - Windows 11, new: `dungeon.exe` sets up its own WSL
   distribution and runs the same commands there, with Windows paths. See the
   [guide](docs/guide.md#windows).

@@ -189,7 +189,10 @@ must succeed. The recorded engine is used from then on, with no fallback.
 
 ## Connect
 
-Apps reach a guest through the SSH name `dungeon-NAME`. `src/remote.rs` renders the
+Apps reach a guest through the SSH name `dungeon-NAME.COMPUTER` (`ssh::name`), so dungeons of the
+same name on two computers stay apart. Dungeon's own commands use the short `dungeon-NAME`
+(`ssh::alias`) with its private config. The container's hostname has the computer too, but
+is left out of the spec digest, so renaming a computer needs no restart. `src/remote.rs` renders the
 one command that sets this name up on this or another computer and lists how to
 open each selected harness; that list is the only per-app knowledge. The host's own
 SSH server is the entry point for other computers, so there is no Dungeon service.

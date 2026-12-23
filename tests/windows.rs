@@ -8,7 +8,7 @@ mod support;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Output;
-use support::Fixture;
+use support::{Fixture, ssh_name};
 
 struct Windows {
     linux: Fixture,
@@ -97,7 +97,7 @@ fn connect_sets_up_ssh_for_windows_programs_and_keeps_it_current() {
     for _ in 0..2 {
         let text = w.ok(r"C:\", &["connect", "local"]);
         assert!(
-            text.contains("VS Code") && text.contains("dungeon-default"),
+            text.contains("VS Code") && text.contains(&ssh_name("default")),
             "{text}"
         );
     }
@@ -106,7 +106,10 @@ fn connect_sets_up_ssh_for_windows_programs_and_keeps_it_current() {
         "Include dungeon/config\n\nHost *\n  User other\n"
     );
     let config = w.ssh("dungeon/config");
-    assert!(config.contains("Host dungeon-default\n"), "{config}");
+    assert!(
+        config.contains(&format!("Host {} dungeon-default\n", ssh_name("default"))),
+        "{config}"
+    );
     assert!(
         config.contains(r#"IdentityFile "~/.ssh/dungeon/default""#),
         "{config}"

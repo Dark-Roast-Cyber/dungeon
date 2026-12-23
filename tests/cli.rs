@@ -1191,7 +1191,10 @@ fn ssh_commands_use_only_the_private_config() {
     let forward = "-N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:8080";
     assert!(calls.contains(&format!("-F {config} dungeon-default {forward}")));
     let printed = f.ok(&["ssh-config"]);
-    assert!(printed.contains("Host dungeon-default") && printed.contains("Include"));
+    assert!(
+        printed.contains(&format!("Host {} dungeon-default\n", ssh_name("default")))
+            && printed.contains("Include")
+    );
 }
 
 #[test]
@@ -1361,7 +1364,7 @@ fn connect_routes_to_existing_handlers_and_starts_only_initialized_guests() {
         "SHA256:synthetic",
         "`dungeon connect ssh`",
         "Include ",
-        &format!("ssh -F {config} dungeon-default"),
+        &format!("ssh -F {config} {}", ssh_name("default")),
         "`dungeon connect key`",
     ] {
         assert!(info.contains(expected), "{expected}: {info}");
@@ -1392,7 +1395,10 @@ fn connect_routes_to_existing_handlers_and_starts_only_initialized_guests() {
     f.ok(&["connect", "vscode", "/workspace/app"]);
     assert_eq!(
         f.read("code-calls"),
-        "--remote ssh-remote+dungeon-default /workspace/app\n"
+        format!(
+            "--remote ssh-remote+{} /workspace/app\n",
+            ssh_name("default")
+        )
     );
 
     let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQ9bVbVf3H8a0gq1n1k2P3d9jvX0bJkYw9fX7bH5S2c";
@@ -1419,7 +1425,10 @@ fn connect_routes_to_existing_handlers_and_starts_only_initialized_guests() {
         // Only the pasteable command is on stdout.
         assert!(script.starts_with("sh -c '\n") && script.ends_with("\n'\n"));
         assert!(script.contains("  Port 42996\n"), "{script}");
-        assert!(script.contains("dungeon-work ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQ9"));
+        assert!(script.contains(&format!(
+            "{} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQ9",
+            ssh_name("work")
+        )));
         assert!(script.contains(" -d work key --add -\""), "{script}");
         let line = script.lines().find(|l| l.starts_with("for target in "));
         line.unwrap().to_string()
@@ -1470,20 +1479,23 @@ fn connect_routes_to_existing_handlers_and_starts_only_initialized_guests() {
         local.contains(&format!("line=\"Include {}\"\n", shared.display())),
         "{local}"
     );
-    assert!(local.contains("$(ssh -n dungeon-work whoami)"), "{local}");
+    assert!(
+        local.contains(&format!("$(ssh -n {} whoami)", ssh_name("work"))),
+        "{local}"
+    );
 
     let named = g.run(&["-d", "work", "connect", "opencode"]);
     assert!(named.status.success());
     let work = g.home.join(".config/dungeon/envs/work/ssh_config");
     assert_eq!(
         String::from_utf8_lossy(&named.stdout),
-        format!("ssh -F {} dungeon-work\n", work.display()),
+        format!("ssh -F {} {}\n", work.display(), ssh_name("work")),
         "only the pasteable command on stdout"
     );
     let hints = String::from_utf8_lossy(&named.stderr);
     for expected in [
         "\"Host or SSH command\"",
-        "Server name (optional): dungeon-work",
+        &format!("Server name (optional): {}", ssh_name("work")),
         "Dungeon's key",
         "`dungeon connect info`",
     ] {
@@ -1924,4 +1936,25 @@ fn completion_install_sets_up_each_shell_once_and_keeps_existing_files() {
         );
     }
     assert!(!run("/bin/tcsh", &["-y"]).0);
+}
+
+#[test]
+fn the_computer_is_in_the_ssh_name_without_asking_for_a_restart() {
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["up"]);
+    let hostname = ssh_name("default").replace('.', "-");
+    assert!(f.read("create-args").lines().any(|line| line == hostname));
+    // A dungeon started by an older version, or before the computer was renamed.
+    let config = f.env_dir().join("ssh_config");
+    let current = fs::read_to_string(&config).unwrap();
+    let old = current.replacen(&ssh_name("default"), "dungeon-default.old", 1);
+    fs::write(&config, old).unwrap();
+    f.take_calls();
+    let status = f.ok(&["status"]);
+    assert!(status.contains(&ssh_name("default")), "{status}");
+    assert!(!status.contains("reload"), "{status}");
+    assert_eq!(fs::read_to_string(&config).unwrap(), current);
+    f.ok(&["up"]);
+    assert!(!f.take_calls().contains("rm dungeon-default"));
 }
