@@ -123,7 +123,7 @@ pub(crate) fn failed(text: &str) {
 pub(crate) fn error(message: impl Display) {
     let message = message.to_string();
     // Errors with advice are sentences; end them like one.
-    let end = if message.contains(". ") && !message.ends_with(['.', ':', '\n']) {
+    let end = if message.contains(". ") && !message.ends_with(['.', ':', '?', '\n']) {
         "."
     } else {
         ""

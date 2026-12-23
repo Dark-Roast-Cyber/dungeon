@@ -2010,3 +2010,64 @@ fn completion_offers_commands_dungeons_and_shared_folders() {
     let named = complete(&["dungeon", "-d", "work", "unshare", ""]);
     assert!(named.contains(&f.work("lib")), "{named}");
 }
+
+#[test]
+fn incomplete_and_mistyped_commands_explain_themselves() {
+    let f = Fixture::new();
+    f.init();
+    for args in [
+        &["share"][..],
+        &["-d", "default", "unshare"],
+        &["login"],
+        &["exec"],
+        &["run"],
+        &["tunnel"],
+        &["import"],
+        &["completion"],
+        &["config", "agent"],
+        &["config", "default"],
+        &["project", "add"],
+    ] {
+        let out = f.run(args);
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(
+            text.contains("Usage: dungeon ") && text.contains("Arguments:"),
+            "{args:?}: {text}"
+        );
+        assert!(!text.contains("error:"), "{args:?}: {text}");
+    }
+    // Commands that need nothing still act.
+    assert!(f.ok(&["status"]).starts_with("default: "));
+    for (typed, meant) in [
+        ("shar", "share"),
+        ("statsu", "status"),
+        ("updaet", "update"),
+    ] {
+        let error = f.err(&[typed]);
+        assert!(
+            error.contains(&format!("Did you mean `dungeon {meant}`?")),
+            "{error}"
+        );
+    }
+    assert!(f.err(&["xyzzy"]).contains("See `dungeon help`"));
+}
+
+#[test]
+fn output_nobody_reads_is_not_a_crash() {
+    let f = Fixture::new();
+    f.init();
+    for args in [&["status"][..], &["help"], &["doctor"]] {
+        let closed = || std::io::pipe().unwrap().1;
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dungeon"));
+        command
+            .args(args)
+            .env("HOME", &f.home)
+            .env("PATH", &f.tools)
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("DUNGEON_ENV")
+            .stdin(std::process::Stdio::null());
+        let status = command.stdout(closed()).stderr(closed()).status().unwrap();
+        assert_eq!(status.code(), Some(0), "{args:?}");
+    }
+}

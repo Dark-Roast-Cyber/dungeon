@@ -25,8 +25,9 @@ Options:
   -y, --yes      skip approval prompts; stopping running work still asks
   -v, --verbose  show full build and install output
 
-More: dungeon help --all, dungeon help COMMAND
-Tab completion: dungeon help completion
+Options of one command:  dungeon COMMAND --help
+Everything:              dungeon help --all
+Tab completion:          dungeon completion
 ";
 
 #[derive(Parser)]
@@ -37,12 +38,13 @@ Tab completion: dungeon help completion
     disable_help_subcommand = true
 )]
 pub(super) struct Cli {
-    /// Dungeon name [env: DUNGEON_ENV] (default: see `dungeon config`)
+    /// Dungeon to use (default: see `dungeon config`)
     #[arg(
         short = 'd',
         long = "dungeon",
-        visible_short_alias = 'e',
-        visible_alias = "env",
+        short_alias = 'e',
+        alias = "env",
+        display_order = 900,
         value_name = "NAME",
         add = ArgValueCandidates::new(dungeon_names),
         global = true
@@ -101,7 +103,15 @@ pub(super) enum ConfigArg {
 #[derive(Subcommand)]
 pub(super) enum Cmd {
     /// Share a folder with the dungeon, read/write unless --read-only
+    #[command(
+        arg_required_else_help = true,
+        after_help = "Examples:\n\
+                      \x20 dungeon share ~/src/app               agents can edit it\n\
+                      \x20 dungeon share ~/docs --read-only      agents can only read it\n\
+                      \x20 dungeon --safe ~/src/app              agents work on a copy instead"
+    )]
     Share {
+        /// Folder to share. Share it again to change its access
         #[arg(value_hint = clap::ValueHint::DirPath)]
         path: PathBuf,
         /// Let the dungeon read the folder but not change it
@@ -115,6 +125,7 @@ pub(super) enum Cmd {
         yes: bool,
     },
     /// Stop sharing a folder; its files are not touched
+    #[command(arg_required_else_help = true)]
     Unshare {
         /// Folder, or its name in `dungeon project list`
         #[arg(add = ArgValueCandidates::new(shared_folders))]
@@ -139,6 +150,9 @@ pub(super) enum Cmd {
         outdated: bool,
     },
     /// Restart the dungeon to apply changes. Logins, sessions and files are kept
+    #[command(
+        after_help = "It shows what changes and asks first. To also get new versions, use `dungeon update`."
+    )]
     Reload {
         /// The default; accepted for scripts written before `update` existed
         #[arg(long, hide = true)]
@@ -148,7 +162,14 @@ pub(super) enum Cmd {
         yes: bool,
     },
     /// Update the agents and the system image, then restart the dungeon
-    #[command(args_conflicts_with_subcommands = true)]
+    #[command(
+        args_conflicts_with_subcommands = true,
+        after_help = "Examples:\n\
+                      \x20 dungeon update                  everything: agents, image, restart\n\
+                      \x20 dungeon update agent            only the agents, without a restart\n\
+                      \x20 dungeon update agent codex      add or update one agent\n\
+                      \x20 dungeon update self             Dungeon itself, if built from source"
+    )]
     Update {
         /// Do not ask before applying changes. Stopping running work still asks
         #[arg(short = 'y', long)]
@@ -157,7 +178,14 @@ pub(super) enum Cmd {
         target: Option<UpdateCmd>,
     },
     /// Sign an agent in; the login stays in the dungeon
+    #[command(
+        arg_required_else_help = true,
+        after_help = "Examples:\n\
+                      \x20 dungeon login claude\n\
+                      \x20 dungeon login codex --browser     when device codes are disabled"
+    )]
     Login {
+        /// Agent to sign in; it is installed first if needed
         #[arg(value_enum, value_name = "AGENT")]
         harness: Harness,
         /// Use browser OAuth for Codex instead of the default device code
@@ -213,8 +241,16 @@ pub(super) enum Cmd {
     #[command(subcommand)]
     Project(ProjectCmd),
     /// Copy your OpenCode settings into the dungeon, read-only, after a review
+    #[command(
+        arg_required_else_help = true,
+        after_help = "Examples:\n\
+                      \x20 dungeon import opencode                  the usual settings\n\
+                      \x20 dungeon import opencode --add plugins    also your plugins\n\
+                      \x20 dungeon share ~/.config/opencode         share them live instead"
+    )]
     Import {
-        #[arg(value_enum)]
+        /// Whose settings to copy
+        #[arg(value_enum, value_name = "AGENT")]
         harness: ImportHarness,
         /// Default: AGENTS.md, agents, commands, skills and themes. Name plugins/tools explicitly
         entries: Vec<String>,
@@ -232,12 +268,17 @@ pub(super) enum Cmd {
     #[command(hide = true)]
     Recreate,
     /// Show or change your default agent, default dungeon and start at boot
+    #[command(after_help = "Examples:\n\
+                      \x20 dungeon config                  show your defaults\n\
+                      \x20 dungeon config agent claude     what `dungeon` opens\n\
+                      \x20 dungeon config default work     what commands use without -d")]
     Config {
         #[command(subcommand)]
         change: Option<ConfigCmd>,
     },
     /// Delete the dungeon with its home: logins, sessions, agents and settings
     Destroy {
+        /// Delete without asking
         #[arg(short = 'y', long)]
         yes: bool,
     },
@@ -249,14 +290,29 @@ pub(super) enum Cmd {
     /// Open a shell in the dungeon
     Shell,
     /// Run a command in the dungeon
+    #[command(
+        arg_required_else_help = true,
+        after_help = "Examples:\n\
+                      \x20 dungeon exec git status\n\
+                      \x20 dungeon exec -- npm test --watch"
+    )]
     Exec {
+        /// Command and its arguments; it runs in the current folder if that is shared
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
     /// Run an agent with your own arguments
+    #[command(
+        arg_required_else_help = true,
+        after_help = "Examples:\n\
+                      \x20 dungeon run claude --continue\n\
+                      \x20 dungeon run opencode run 'fix the tests'"
+    )]
     Run {
+        /// Agent to run
         #[arg(value_enum, value_name = "AGENT")]
         harness: Harness,
+        /// Arguments passed on to the agent
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
@@ -269,6 +325,7 @@ pub(super) enum Cmd {
     SshConfig,
     /// Manage the dungeon's SSH keys
     Key {
+        /// Replace Dungeon's own key for this dungeon
         #[arg(long)]
         rotate: bool,
         /// Allow another Ed25519 public key, for example for an SSH
@@ -292,6 +349,7 @@ pub(super) enum Cmd {
     },
     /// Reach a server in the dungeon, such as a web app, on a local port
     #[command(
+        arg_required_else_help = true,
         after_help = "Example: a server on port 3000 in the running dungeon `work`:\n\
                       \x20 dungeon -d work tunnel 3000 --local-port 13000\n\
                       Then connect to 127.0.0.1:13000 on this computer.\n\n\
@@ -316,12 +374,14 @@ pub(super) enum Cmd {
     },
     /// Print tab completion for your shell
     #[command(
+        arg_required_else_help = true,
         after_help = "Add one line to your shell's startup file, then open a new terminal:\n\
                       \x20 ~/.bashrc                    source <(dungeon completion bash)\n\
                       \x20 ~/.zshrc, after compinit     source <(dungeon completion zsh)\n\
                       \x20 ~/.config/fish/config.fish   dungeon completion fish | source"
     )]
     Completion {
+        /// Shell to complete in
         #[arg(value_parser = ["bash", "zsh", "fish"])]
         shell: String,
     },
@@ -330,6 +390,7 @@ pub(super) enum Cmd {
         /// List every command and option
         #[arg(long)]
         all: bool,
+        /// Command to explain, for example `share` or `config agent`
         command: Vec<String>,
     },
 }
@@ -337,12 +398,16 @@ pub(super) enum Cmd {
 #[derive(Subcommand)]
 pub(super) enum ConfigCmd {
     /// Choose the agent `dungeon` opens
+    #[command(arg_required_else_help = true)]
     Agent {
+        /// Agent to open from now on
         #[arg(value_enum, value_name = "AGENT")]
         agent: Harness,
     },
     /// Choose the dungeon that commands use without -d
+    #[command(arg_required_else_help = true)]
     Default {
+        /// One of the names in `dungeon list`
         #[arg(value_name = "DUNGEON", add = ArgValueCandidates::new(dungeon_names))]
         name: String,
     },
@@ -353,7 +418,9 @@ pub(super) enum ConfigCmd {
 #[derive(Subcommand)]
 pub(super) enum ProjectCmd {
     /// Share a folder at the next `dungeon reload`, read/write by default
+    #[command(arg_required_else_help = true)]
     Add {
+        /// Folder to share
         path: PathBuf,
         /// Name for Dungeon commands (default: folder name)
         #[arg(long)]
@@ -366,7 +433,9 @@ pub(super) enum ProjectCmd {
         readonly: bool,
     },
     /// Stop sharing a folder, by name or path, at the next `dungeon reload`
+    #[command(arg_required_else_help = true)]
     Remove {
+        /// Folder, or its name in `dungeon project list`
         project: String,
         /// Required for a copy: delete the copy and any changes in it
         #[arg(long)]
@@ -404,7 +473,7 @@ pub(super) enum ConnectCmd {
     },
     /// Setup: show details and an optional alias for other SSH clients
     Info,
-    /// Setup (optional): authorize your own Ed25519 key (same as `key --add`)
+    /// Setup (optional): allow your own Ed25519 key (same as `key --add`)
     Key {
         /// Public key file (default: choose from ~/.ssh)
         #[arg(value_name = "FILE.pub")]
@@ -432,6 +501,7 @@ pub(super) enum UpdateCmd {
     /// Install or update only the agents (default: all)
     #[command(name = "agent", visible_alias = "harness")]
     Harness {
+        /// Agents to install or update
         #[arg(value_enum, value_name = "AGENT")]
         harnesses: Vec<Harness>,
     },

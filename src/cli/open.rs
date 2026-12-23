@@ -29,6 +29,43 @@ pub(super) fn apply_import(env: &Env, yes: bool) -> Result<()> {
     Ok(())
 }
 
+/// The command a mistyped word most likely meant.
+fn similar_command(word: &str) -> Option<String> {
+    let commands = Cli::command();
+    commands
+        .get_subcommands()
+        .filter(|command| !command.is_hide_set())
+        .flat_map(|command| command.get_name_and_visible_aliases())
+        .map(|name| {
+            let typos = if word.len() > 1 && name.starts_with(word) {
+                0
+            } else {
+                edits(word, name)
+            };
+            (typos, name)
+        })
+        // Short words are close to everything.
+        .filter(|(typos, name)| *typos <= name.len() / 3)
+        .min_by_key(|(typos, _)| *typos)
+        .map(|(_, name)| name.to_string())
+}
+
+/// Insertions, deletions and replacements between two words.
+fn edits(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let replace = diagonal + usize::from(x != *y);
+            diagonal = row[j + 1];
+            row[j + 1] = replace.min(row[j] + 1).min(diagonal + 1);
+        }
+    }
+    row[b.len()]
+}
+
 pub(super) fn exists(name: &str) -> Result<bool> {
     Ok(Env::dir_for(name)?.join("config.json").exists())
 }
@@ -155,9 +192,16 @@ pub(super) fn open(
     let target = match path {
         Some(path) => {
             let target = std::fs::canonicalize(path).map_err(|e| {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    return Error::new(format!("{}: {e}", path.display()));
+                }
                 Error::new(format!(
-                    "{}: {e}. This is neither a folder nor a command; see `dungeon help`",
-                    path.display()
+                    "there is no command or folder {:?}. {}",
+                    path.display().to_string(),
+                    match path.to_str().and_then(similar_command) {
+                        Some(command) => format!("Did you mean `dungeon {command}`?"),
+                        None => "See `dungeon help` for the commands".into(),
+                    }
                 ))
             })?;
             if !target.is_dir() {

@@ -22,6 +22,9 @@
   and rebuilds the system image; `dungeon update agent` updates only the agents.
 - `dungeon status` is a few plain lines, what a reload would change, the next step and
   your other dungeons; `-v` shows the details. Installing names dungeons to reload.
+- A command typed without what it needs shows its options and examples, and a mistyped
+  one suggests the right name. `dungeon COMMAND --help` explains any command.
+- Output that is cut short, as by `head`, no longer ends in a crash message.
 - Messages say what something means for you, whose files or home they are about, and what
   to run next. Restart prompts name the folders agents can edit.
 - Changed settings are described in words, `--verbose` shows the container options, and
