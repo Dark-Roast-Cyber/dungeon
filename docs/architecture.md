@@ -188,7 +188,7 @@ from project files or guest output. No watcher, background service, persistent a
 additional engine publish is needed. This also works for services bound
 only to guest IPv4 loopback. A fixed guest script reads `/proc/net/tcp` and
 `tcp6` for the requested port; the forward targets `[::1]` only when the
-port has an IPv6 listener and no IPv4 one. See the [preview example](../README.md#preview-a-guest-service).
+port has an IPv6 listener and no IPv4 one. See the [preview example](guide.md#preview-a-web-app).
 
 - The host port defaults to the guest port. On a collision SSH exits; choose
   a free `--local-port` explicitly. Use a different host port per dungeon.
