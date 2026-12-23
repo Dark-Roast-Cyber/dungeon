@@ -382,7 +382,7 @@ pub(crate) fn refresh(env: &mut Env) -> Result<bool> {
         selection.warn_extensions(env);
         if !env.config.opencode_import.is_empty()
             && confirm(
-                "No static OpenCode entries remain. Type yes to remove the snapshot and recreate the guest: ",
+                "No static OpenCode entries remain. Type yes to remove the copy and restart the dungeon: ",
             )?
         {
             remove(env)?;
@@ -400,7 +400,7 @@ pub(crate) fn refresh(env: &mut Env) -> Result<bool> {
         &source,
         selection,
         false,
-        "Approval replaces the private snapshot and recreates an existing guest.\nDecline to keep current settings.",
+        "Approval replaces the dungeon's copy and restarts it.\nDecline to keep current settings.",
     )?;
     if changed {
         env.config.opencode_config = Some(crate::env::ConfigMode::Follow);

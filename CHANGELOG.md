@@ -5,24 +5,29 @@
 - Changed: projects appear at their host path in the guest, and the guest's own home
   has the host home's path, so `~/PATH`, Git worktrees and copied paths work on both
   sides. `/workspace/NAME` and `/home/dungeon` remain as links. Existing dungeons
-  switch on their next `reload --quick`. Custom images need a rebuild with
+  switch on their next `reload`. Custom images need a rebuild with
   `--build-arg DUNGEON_HOME=$HOME`.
 - Settings directories such as `~/.config/opencode` can be shared live by naming them.
 - `import opencode` leaves out plugins and tools that import host files the guest
   doesn't have, which OpenCode would retry without end, and keeps scripts
   executable. `doctor` reports how often a plugin failed.
-- Changed: `dungeon update` now updates the selected dungeon's agents.
+- Changed: `dungeon update` now updates the selected dungeon.
   `dungeon update self` rebuilds the CLI.
 - Changed: `dungeon` opens OpenCode with the guest's client on the background
   service OpenCode Desktop uses, so sessions survive closing the terminal. The
   host client remains available as `dungeon attach`.
-- `dungeon reload` updates agents, rebuilds the image and applies settings with
-  a short interruption; `--quick` only applies settings. `recreate` still works.
+- `dungeon share PATH` and `dungeon unshare PATH` share a folder, optionally
+  `--read-only`, and apply it at once. `project add` and `project remove` still work.
+- `dungeon reload` applies changed settings. `dungeon update` also updates the agents
+  and rebuilds the system image; `dungeon update agent` updates only the agents.
+- `dungeon help` shows the everyday commands and `dungeon help --all` the rest.
+- `--agent` replaces `--harness` and `update agent` replaces `update harness`. The old
+  names still work.
 - Stopping running sessions always needs a typed `yes`, even with `--yes`.
   `-y` is short for `--yes`, which now also approves changed settings.
 - Updating OpenCode restarts its background service unless an agent is working.
 - Containers restart unless stopped, and `dungeon` offers once to start them
-  after a reboot. Existing dungeons need one `reload --quick` for this.
+  after a reboot. Existing dungeons need one `reload` for this.
 
 - Sign-in from an SSH session explains how to finish with a browser on another
   computer instead of telling you to open the URL on the host.

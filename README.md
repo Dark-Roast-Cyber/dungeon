@@ -7,6 +7,7 @@ survive container rebuilds.
 ```sh
 dungeon                 # Open or resume your default dungeon
 dungeon ~/src/app       # Open a project after approving live access
+dungeon share ~/notes   # Share another folder with it
 dungeon -d work         # Use a separate home, login, and SSH key
 ```
 
@@ -93,7 +94,12 @@ default. Two other modes keep the host files out of reach:
 | --- | --- | --- |
 | Live | `dungeon ~/src/app` | Straight to the host |
 | Safe | `dungeon --safe ~/src/app` | To a private copy, until you apply them |
-| Read-only | `dungeon project add ~/src/docs --readonly` | Guest writes are blocked |
+| Read-only | `dungeon share ~/src/docs --read-only` | Guest writes are blocked |
+
+`dungeon share PATH` shares a folder without opening an agent, and `dungeon unshare
+PATH` stops. Both restart the dungeon to apply it. If work is running, Dungeon asks first, or
+saves the change for the next `dungeon reload`. Share a folder again with or without
+`--read-only` to change its access.
 
 ### Project paths
 
@@ -109,7 +115,7 @@ A directory you name replaces the container's own copy while it is shared. To us
 your real OpenCode settings and let the agent edit them:
 
 ```sh
-dungeon ~/.config/opencode
+dungeon share ~/.config/opencode
 ```
 
 Both sides then see every change at once, so an agent can change what your own
@@ -117,13 +123,13 @@ OpenCode runs, and can read any keys stored there. OpenCode's service file stays
 separate; `opencode service set` doesn't work in the container while it is shared.
 Settings that point to other host files need those shared too. Directories holding
 logins or program data, such as `~/.ssh`, `~/.config` or `~/.claude` as a whole, are
-refused; `~/.claude/skills` is fine. To stop sharing, run
-`dungeon project remove ~/.config/opencode` and `dungeon reload --quick`.
+refused; `~/.claude/skills` is fine. To go back, run
+`dungeon unshare ~/.config/opencode`.
 
 `/workspace/NAME` always works as a second name. It is the only one for projects in
 system directories such as `/usr` or `/tmp`, and for a safe copy that overlaps
 another project. Dungeons created before this change switch on their next
-`reload --quick`, which builds the new image; logins and sessions are kept.
+`dungeon reload`, which builds the new image; logins and sessions are kept.
 OpenCode lists sessions by folder, so open `/workspace/NAME` to see earlier ones.
 
 ### Safe mode
@@ -147,11 +153,8 @@ applying. `diff`, `apply` and `discard` take a copy name when a dungeon has
 more than one. Copies made before this release have no recorded starting point and
 cannot be applied.
 
-`dungeon project add PATH --safe --name scratch` adds a copy without opening
-it. After `project add` or `project remove`, run `dungeon reload --quick`, or just
-`dungeon`: on a terminal it shows which container settings changed and
-recreates after you type `yes`. Recreating stops running processes but keeps
-the guest home and copies.
+`dungeon project add PATH --safe --name scratch` adds a copy without opening it or
+restarting. Run `dungeon reload` to apply it.
 
 ## Keep a dungeon running
 
@@ -159,11 +162,11 @@ A dungeon is meant to stay up for weeks. Leave it running, connect from
 OpenCode Desktop or a terminal, and refresh it in place:
 
 ```sh
-dungeon reload           # update agents, rebuild the system image, apply settings
-dungeon reload --quick   # only apply changed settings and restart
+dungeon reload   # apply changed settings and restart
+dungeon update   # also update the agents and rebuild the system image
 ```
 
-`reload` builds the new image while the old guest keeps running, then swaps
+`update` builds the new image while the old guest keeps running, then swaps
 containers. Logins, sessions and the guest home are kept, and OpenCode's
 background service is started again if it was running. Clients reconnect.
 
@@ -184,17 +187,19 @@ shows the current state and the commands to enable it later.
 | --- | --- |
 | Check status or list dungeons | `dungeon status` · `dungeon list` |
 | Find setup problems (changes nothing) | `dungeon doctor` |
-| Choose another agent | `dungeon --harness codex` |
+| Share or stop sharing a folder | `dungeon share PATH` · `dungeon unshare PATH` |
+| Choose another agent | `dungeon --agent codex` |
 | Open a shell or run a command | `dungeon shell` · `dungeon exec -- git status` |
 | Connect a client | `dungeon connect` · `dungeon ssh` · `dungeon code` · `dungeon attach` |
 | [Preview a guest service](#preview-a-guest-service) | `dungeon tunnel 3000` in another terminal |
 | Stop or resume | `dungeon stop` · `dungeon start` (also `down` · `up`) |
-| Refresh everything in the dungeon | `dungeon reload` |
-| Update only the installed agents | `dungeon update` |
+| Apply changed settings | `dungeon reload` |
+| Update the agents and the system | `dungeon update` |
+| Update only the agents | `dungeon update agent` |
 | Rebuild the CLI from your local checkout | `dungeon update self` |
 
 Use `-d work` to target a named dungeon, for example `dungeon -d work status`.
-Run `dungeon --help` for the full command list.
+Run `dungeon help --all` for the full command list.
 
 > **Before deleting:** `dungeon destroy` removes the container, guest home,
 > logins, sessions, configuration, and project copies. Live host directories remain.
@@ -402,7 +407,7 @@ JSON, YAML and text files per directory; `dungeon --verbose import opencode`
 lists every file.
 
 On a terminal, `import` then offers to recreate an existing guest. Decline,
-or use `--yes`, to apply it later with `dungeon reload --quick`.
+or use `--yes`, to apply it later with `dungeon reload`.
 
 To drop imported plugins, rerun `dungeon import opencode` without entry names,
 review the defaults, then reload.

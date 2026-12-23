@@ -21,7 +21,7 @@ Docker daemon access is effectively host-root authority. Rootless Podman is pref
 
 Dungeon includes its container settings in a spec digest. If the requested
 settings change, check `dungeon status` and review the project list before
-running `dungeon reload --quick`.
+running `dungeon reload`.
 
 - **User mapping.** Dungeon refuses host root and sets the guest UID and GID to
   match the host user. Rootless Podman also uses `--userns=keep-id` and runs
@@ -73,7 +73,7 @@ Dungeon's configuration directory, or a directory of logins, keys or program dat
 `containers` directories in `~/.config`, OpenCode's data, keyrings, and any directory
 containing one of these. `~/.claude` and `~/.codex` are refused as a whole. Paths with commas, quotes or control characters
 are refused rather than escaped. Guest writes to live projects reach the host
-immediately. `--readonly` mounts the live directory read-only.
+immediately. `--read-only` mounts the live directory read-only.
 
 `project add --copy` applies the same path checks, then copies the source once
 into `envs/NAME/copies/PROJECT` and mounts that copy read/write instead of the
@@ -103,7 +103,7 @@ Configuration lives under `${XDG_CONFIG_HOME:-~/.config}/dungeon/envs/NAME` with
 mode 0700. Nothing is read from project checkouts. Dungeon only acts on
 containers and volumes that carry its `dev.dungeon.env=NAME` label, and it refuses a
 same-named resource it does not own. Configuration changes are detected via a
-digest label and require an explicit `reload`. `dungeon` can also recreate
+digest label and require an explicit `reload`, `share` or `unshare`. `dungeon` can also recreate
 after showing the create arguments that changed and receiving a typed `yes`
 or `--yes`. If work is running in the guest, stopping it always needs a typed
 `yes` on a terminal. The list of running work comes from guest processes and
@@ -258,7 +258,7 @@ tunnel is open can drive an agent that can execute commands and write projects.
   the current published SSH path needs networking, and guest package installs
   and online logins need outbound access. A `restricted` mode is not offered without
   an enforceable engine contract; Dungeon adds no proxy or policy language.
-- `reload` and `update harness` install the latest packages from the npm registry, and
-  `reload` and `update system` pull the latest `debian:trixie-slim` and packages. Nothing is pinned or attested.
+- `update` and `update agent` install the latest packages from the npm registry, and
+  `update` and `update system` pull the latest `debian:trixie-slim` and packages. Nothing is pinned or attested.
 - Docker rootless, Docker userns-remap, remote engines, macOS and Windows hosts are not supported.
 - Live validation is limited to the combination recorded in [validation](docs/validation.md).

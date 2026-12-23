@@ -35,6 +35,15 @@ impl Mode {
         }
     }
 
+    /// What the dungeon may do with the files, in plain words.
+    pub(crate) fn access(self) -> &'static str {
+        match self {
+            Mode::Live => "read/write",
+            Mode::Readonly => "read-only",
+            Mode::Copy => "private copy",
+        }
+    }
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             Mode::Live => "live",
@@ -339,7 +348,7 @@ pub(crate) fn validate_name(name: &str) -> Result<()> {
         Ok(())
     } else {
         Err(Error::new(format!(
-            "invalid environment name {name:?}: use 1-32 lowercase letters, digits or '-'"
+            "invalid dungeon name {name:?}: use 1-32 lowercase letters, digits or '-'"
         )))
     }
 }
@@ -405,9 +414,7 @@ impl Env {
     pub(crate) fn create(name: &str, config: Config) -> Result<Self> {
         let dir = Self::dir_for(name)?;
         if dir.join("config.json").exists() {
-            return Err(Error::new(format!(
-                "environment {name:?} already exists; use `dungeon project add` or `dungeon destroy` first"
-            )));
+            return Err(Error::new(format!("dungeon {name:?} already exists")));
         }
         let env = Self {
             name: name.into(),
@@ -562,6 +569,15 @@ impl Env {
         Some(self.within(dir, false)?.1)
     }
 
+    /// The most specific shared folder that contains `dir`.
+    pub(crate) fn sharing(&self, dir: &Path) -> Option<&Project> {
+        Some(self.within(dir, false)?.0)
+    }
+
+    pub(crate) fn shared_mode(&self, dir: &Path) -> Option<Mode> {
+        Some(self.sharing(dir)?.mode)
+    }
+
     /// The safe copy made from `dir` or a directory above it, with the guest
     /// path of `dir` inside that copy.
     pub(crate) fn copied(&self, dir: &Path) -> Option<(Project, String)> {
@@ -644,7 +660,7 @@ impl Env {
         validate_project_name(&name)?;
         if self.config.projects.iter().any(|p| p.name == name) {
             return Err(Error::new(format!(
-                "guest name {name:?} is already used; choose another with `dungeon project add PATH --name NAME`"
+                "the name {name:?} is already used; choose another with `dungeon share PATH --name NAME`"
             )));
         }
         self.config.projects.push(Project { path, name, mode });
@@ -663,10 +679,10 @@ impl Env {
         match matches.as_slice() {
             [index] => Ok(*index),
             [] => Err(Error::new(format!(
-                "{target:?} is not a project of this environment"
+                "{target:?} is not shared with this dungeon"
             ))),
             _ => Err(Error::new(format!(
-                "{target:?} matches several projects; use the guest name"
+                "{target:?} matches several shared folders or copies; use the name"
             ))),
         }
     }
@@ -674,6 +690,16 @@ impl Env {
 
 pub(crate) fn workspace_path(project: &Project) -> String {
     format!("{GUEST_WORKSPACE}/{}", project.name)
+}
+
+/// A host path for display, with `~` for the home.
+pub(crate) fn tilde(path: &Path) -> String {
+    let text = match path.strip_prefix(host_home()) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    };
+    crate::ui::clean(&text)
 }
 
 /// The host home as project paths spell it (they are canonical).
@@ -764,7 +790,7 @@ fn validate_project_name(name: &str) -> Result<()> {
             .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
     {
         return Err(Error::new(format!(
-            "invalid guest project name {name:?}: use letters, digits, '.', '_' or '-'"
+            "invalid folder name {name:?}: use letters, digits, '.', '_' or '-'"
         )));
     }
     Ok(())

@@ -231,10 +231,10 @@ fn opened(calls: &str, workdir: &str, container: &str, harness: &str) -> bool {
 #[test]
 fn bare_dungeon_creates_starts_and_opens_the_remembered_harness_without_sharing_cwd() {
     let f = Fixture::new();
-    assert!(f.err(&[]).contains("--harness"));
+    assert!(f.err(&[]).contains("--agent"));
     assert!(!f.env_dir().exists() && !f.defaults().exists());
 
-    f.ok(&["--harness", "claude"]);
+    f.ok(&["--agent", "claude"]);
     let defaults: serde_json::Value =
         serde_json::from_slice(&fs::read(f.defaults()).unwrap()).unwrap();
     assert_eq!(defaults, serde_json::json!({"harness": "claude"}));
@@ -294,14 +294,14 @@ fn bare_dungeon_creates_starts_and_opens_the_remembered_harness_without_sharing_
     assert!(calls.contains("sh -c shell=$(getent passwd"), "{calls}");
     assert!(calls.contains("dungeon-default ls -d x"), "{calls}");
     assert!(
-        f.err(&["--harness", "codex", "status"])
+        f.err(&["--agent", "codex", "status"])
             .contains("cannot be combined")
     );
 
     // Naming the path once records the directory's dungeon in defaults.json.
     let f = Fixture::new();
     let app = f.work("app");
-    let named = f.ok(&["-d", "work", "--harness", "claude", "--yes", &app]);
+    let named = f.ok(&["-d", "work", "--agent", "claude", "--yes", &app]);
     assert!(named.contains("now selects dungeon \"work\""), "{named}");
     let defaults: serde_json::Value =
         serde_json::from_slice(&fs::read(f.defaults()).unwrap()).unwrap();
@@ -374,10 +374,10 @@ fn direct_login_installs_only_the_missing_harness_before_authentication() {
 #[test]
 fn auth_setup_is_per_harness_and_a_failed_login_does_not_launch_or_mark_setup() {
     let f = Fixture::new();
-    f.ok(&["--harness", "claude", "--auth", "skip"]);
+    f.ok(&["--agent", "claude", "--auth", "skip"]);
     assert!(!f.take_calls().contains("claude auth login"));
     fs::write(f.fake.join("login-failed"), "").unwrap();
-    let failed = f.run(&["--harness", "codex", "--auth", "login"]);
+    let failed = f.run(&["--agent", "codex", "--auth", "login"]);
     assert_eq!(failed.status.code(), Some(17));
     let calls = f.take_calls();
     assert!(calls.contains("codex login --device-auth"));
@@ -405,10 +405,7 @@ fn installs_are_quiet_unless_verbose_and_replay_output_on_failure() {
     f.init();
     f.ok(&["up"]);
     let quiet = f.ok(&["update", "harness", "claude"]);
-    assert!(
-        quiet.contains("[ok] Installed claude in guest ~/.local"),
-        "{quiet}"
-    );
+    assert!(quiet.contains("[ok] Installed claude"), "{quiet}");
     assert!(!quiet.contains("synthetic npm"), "{quiet}");
     let verbose = f.ok(&["--verbose", "update", "harness", "codex"]);
     assert!(verbose.contains("synthetic npm progress"), "{verbose}");
@@ -448,7 +445,7 @@ fn a_failed_build_reports_its_step_and_replays_the_output_once_without_terminal_
 #[test]
 fn codex_browser_auth_uses_browser_oauth_instead_of_a_device_code() {
     let f = Fixture::new();
-    let out = f.ok(&["--harness", "codex", "--auth", "browser"]);
+    let out = f.ok(&["--agent", "codex", "--auth", "browser"]);
     let calls = f.take_calls();
     let login = calls
         .lines()
@@ -472,18 +469,15 @@ fn codex_browser_auth_uses_browser_oauth_instead_of_a_device_code() {
 fn dungeon_path_mounts_only_after_approval_and_reuses_matching_projects() {
     let f = Fixture::new();
     assert!(
-        f.err(&["--harness", "claude", &f.work("lib")])
+        f.err(&["--agent", "claude", &f.work("lib")])
             .contains("--yes")
     );
     assert!(!f.defaults().exists() && !f.env_dir().exists());
-    f.ok(&["--harness", "codex"]);
+    f.ok(&["--agent", "codex"]);
     let lib = f.work("lib");
     let refused = f.err(&[&lib]);
     assert!(refused.contains("--yes"), "{refused}");
-    assert!(
-        refused.contains("recreates container dungeon-default, stopping its shells"),
-        "{refused}"
-    );
+    assert!(refused.contains("This restarts the dungeon"), "{refused}");
     assert_eq!(config(&f.env_dir())["projects"], serde_json::json!([]));
     f.take_calls();
 
@@ -511,12 +505,12 @@ fn dungeon_path_mounts_only_after_approval_and_reuses_matching_projects() {
     // The synthetic engine models one container, so the named dungeon gets its own fixture.
     // A read-only project is reused; -e and -d select the same dungeon; --harness overrides once.
     let g = Fixture::new();
-    g.ok(&["--harness", "codex"]);
+    g.ok(&["--agent", "codex"]);
     g.ok(&["destroy", "--yes"]);
     g.ok(&["-e", "work", "init", "--ssh-port", "42996"]);
     g.ok(&["-e", "work", "project", "add", &g.work("app"), "--readonly"]);
     g.take_calls();
-    g.ok(&["-d", "work", &g.work("app"), "--harness", "claude"]);
+    g.ok(&["-d", "work", &g.work("app"), "--agent", "claude"]);
     let calls = g.take_calls();
     assert!(
         opened(&calls, "/workspace/app", "dungeon-work", "claude"),
@@ -572,7 +566,7 @@ fn defaults_pick_image_and_harnesses_and_named_update_refreshes_them() {
         "{status}"
     );
     assert!(
-        status.contains("`dungeon -d work update harness codex`"),
+        status.contains("`dungeon -d work update agent codex`"),
         "{status}"
     );
 }
@@ -603,7 +597,7 @@ printf '#!/bin/sh\necho opencode v2.6.3\n' > bin/opencode
     }
     // The fake SSH process exits instead of forwarding a real server.
     // Opening OpenCode uses the guest's own client and installs nothing here.
-    f.ok(&["--harness", "opencode"]);
+    f.ok(&["--agent", "opencode"]);
     assert!(f.read("client-installs").is_empty());
     for _ in 0..2 {
         let error = f.err(&["attach"]);
@@ -631,14 +625,14 @@ fn opencode_config_modes_are_persisted_and_applied_with_one_recreate() {
 
     // Declined (non-interactive) copy changes nothing.
     assert!(
-        !f.run(&["--harness", "claude", "--config", "copy"])
+        !f.run(&["--agent", "claude", "--config", "copy"])
             .status
             .success()
     );
     assert_eq!(config(&f.env_dir())["opencode_config"], "copy");
 
     f.ok(&[
-        "--harness",
+        "--agent",
         "claude",
         "--config",
         "none",
@@ -658,7 +652,7 @@ fn opencode_config_modes_are_persisted_and_applied_with_one_recreate() {
     assert!(!f.read("create-args").contains(".config/opencode"));
 
     // Follow is non-interactive here, so it never prompts or changes the snapshot.
-    f.ok(&["--harness", "opencode", "--config", "follow"]);
+    f.ok(&["--agent", "opencode", "--config", "follow"]);
     assert_eq!(config(&f.env_dir())["opencode_config"], "follow");
     assert!(!f.take_calls().lines().any(|l| l.starts_with("rm ")));
     f.ok(&["import", "opencode", "--remove"]);
@@ -750,7 +744,7 @@ fn added_projects_need_recreate_which_keeps_the_home_volume() {
     f.init();
     f.ok(&["up"]);
     f.ok(&["project", "add", &f.work("lib")]);
-    assert!(f.err(&["up"]).contains("dungeon reload --quick"));
+    assert!(f.err(&["up"]).contains("dungeon reload"));
     f.ok(&["recreate"]);
     let calls = f.read("calls");
     assert!(calls.lines().any(|l| l == "rm dungeon-default"));
@@ -931,12 +925,12 @@ fn safe_mode_opens_a_copy_refreshes_it_and_writes_back_only_on_request() {
     fs::write(host.join("main.rs"), "original").unwrap();
     fs::write(host.join("notes.md"), "v1").unwrap();
     assert!(
-        f.err(&["--harness", "codex", "--safe", &lib])
+        f.err(&["--agent", "codex", "--safe", &lib])
             .contains("--yes")
     );
     assert!(!f.env_dir().exists());
 
-    let first = f.ok(&["--harness", "codex", "--safe", &lib, "--yes"]);
+    let first = f.ok(&["--agent", "codex", "--safe", &lib, "--yes"]);
     let copy = f.env_dir().join("copies/lib");
     assert!(first.contains("nothing to write back"), "{first}");
     assert!(
@@ -1131,7 +1125,7 @@ fn opencode_import_is_a_reviewed_read_only_snapshot_without_credentials() {
     assert!(!args.contains(&format!("src={}", source.display())));
     let pending = f.ok(&["import", "opencode", "--yes"]);
     assert!(
-        pending.contains("Apply this configuration with `dungeon reload --quick`"),
+        pending.contains("Apply this configuration with `dungeon reload`"),
         "{pending}"
     );
     assert!(!f.read("calls").lines().any(|l| l.starts_with("rm ")));
@@ -1193,7 +1187,7 @@ fn lifecycle_updates_status_and_destroy() {
         "running",
         "127.0.0.1:42999 key-only",
         "claude: 2.1.0, not logged in: `dungeon login claude`",
-        "codex: not installed: `dungeon update harness codex`",
+        "codex: not installed: `dungeon update agent codex`",
         "reachable: `dungeon connect`",
     ] {
         assert!(status.contains(text), "missing {text}: {status}");
@@ -1211,7 +1205,7 @@ fn lifecycle_updates_status_and_destroy() {
 #[test]
 fn reload_refreshes_everything_but_yes_never_stops_running_sessions() {
     let f = Fixture::new();
-    f.ok(&["--harness", "claude"]);
+    f.ok(&["--agent", "claude"]);
     f.take_calls();
     let position = |calls: &str, text: &str| {
         calls
@@ -1221,7 +1215,7 @@ fn reload_refreshes_everything_but_yes_never_stops_running_sessions() {
     };
 
     // Build and harness install run before the old guest stops.
-    f.ok(&["reload", "-y"]);
+    f.ok(&["update", "-y"]);
     let calls = f.take_calls();
     let order = [
         "--pull --no-cache",
@@ -1776,4 +1770,64 @@ fn directories_with_logins_or_program_data_are_refused() {
         fs::create_dir_all(&path).unwrap();
         f.ok(&["project", "add", path.to_str().unwrap()]);
     }
+}
+
+#[test]
+fn share_and_unshare_apply_at_once_unless_work_is_running() {
+    let f = Fixture::new();
+    f.ok(&["--agent", "claude"]);
+    let (app, lib) = (f.work("app"), f.work("lib"));
+    assert!(f.err(&["share", &lib]).contains("--yes"));
+    assert_eq!(config(&f.env_dir())["projects"], serde_json::json!([]));
+    f.take_calls();
+
+    let shared = f.ok(&["share", &lib, "--read-only", "--yes"]);
+    assert!(shared.contains("(read-only)"), "{shared}");
+    assert!(f.take_calls().contains("rm dungeon-default"));
+    assert!(
+        f.read("create-args")
+            .contains("dst=/workspace/lib,readonly")
+    );
+
+    // Naming it again changes the access; nothing happens when it is the same.
+    f.ok(&["share", &lib, "-y"]);
+    assert!(!f.read("create-args").contains("readonly"));
+    f.take_calls();
+    assert!(f.ok(&["share", &lib]).contains("already shared"));
+    assert!(!f.take_calls().contains("rm dungeon-default"));
+
+    // Running work is never stopped without a terminal; the change is kept.
+    fs::write(f.fake.join("sessions"), "143 0 pts/0 01:02 claude\n").unwrap();
+    let later = f.ok(&["share", &app, "-y"]);
+    assert!(later.contains("Apply it with `dungeon reload`"), "{later}");
+    assert!(!f.take_calls().contains("rm dungeon-default"));
+    fs::remove_file(f.fake.join("sessions")).unwrap();
+
+    fs::create_dir(f.root.join("work/lib/sub")).unwrap();
+    let part = f.err(&["unshare", &format!("{lib}/sub")]);
+    assert!(part.contains("shared as a whole"), "{part}");
+    f.ok(&["unshare", &lib]);
+    let args = f.read("create-args");
+    assert!(args.contains("dst=/workspace/app") && !args.contains("dst=/workspace/lib"));
+    assert!(Path::new(&lib).is_dir());
+}
+
+#[test]
+fn help_is_short_and_lists_everything_only_on_request() {
+    let f = Fixture::new();
+    let short = f.ok(&["--help"]);
+    assert_eq!(short, f.ok(&["help"]));
+    assert!(short.contains("unshare PATH") && !short.contains("ssh-config"));
+    assert!(short.lines().count() < 30, "{short}");
+    let all = f.ok(&["help", "--all"]);
+    assert!(
+        all.contains("ssh-config") && all.contains("doctor"),
+        "{all}"
+    );
+    assert!(!all.contains("recreate"), "{all}");
+    assert!(
+        f.ok(&["help", "update", "agent"])
+            .contains("only the agents")
+    );
+    assert!(f.err(&["help", "nope"]).contains("no command"));
 }

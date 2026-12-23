@@ -93,18 +93,18 @@ opens with its guest CLI. OpenCode's uses the guest's shared background service.
 
 1. Inspect `dungeon-NAME`. A same-named container without the env label is refused.
 2. If the container exists but its `dev.dungeon.spec` digest differs from the
-   current create arguments, it stops with "run `dungeon reload --quick`". Interactive
+   current create arguments, it stops with "apply them with `dungeon reload`". Interactive
    `dungeon` first shows the difference from `created.json`, the arguments
    recorded at creation, and recreates after a typed `yes`. If declined, it
    opens the running guest with its old settings.
 3. If absent: build the image if missing, create the labeled volume if missing,
    create the mount points inside it with a short-lived container, then create the
-   container. `reload` does this before removing the old one.
+   container. `reload` and `update` do this before removing the old one.
 4. Start the container if it is not running.
 5. Install the public key in `~/.dungeon/authorized_keys` through `engine exec`.
    Read and validate the guest host key, then write `known_hosts` and `ssh_config`.
 
-`reload`:
+`update`:
 
 1. Show changed create arguments; on a terminal, ask unless `--yes`.
 2. Rebuild with `--pull --no-cache` (or pull a custom image) while the guest runs.
@@ -114,8 +114,9 @@ opens with its guest CLI. OpenCode's uses the guest's shared background service.
 6. Start the service again if it was running, and remove unused older images
    carrying Dungeon's image label.
 
-`reload --quick` skips steps 2, 4 and pruning. The hidden `recreate` is
-`reload --quick --yes`, and `update system` skips step 4. `update harness`
+`reload` skips steps 2, 4 and pruning. The hidden `recreate` is `reload --yes`, and
+`update system` skips step 4. `share` and `unshare` save the change, then do steps 3, 5
+and 6; while work is running and nobody can answer, they leave it for `reload`. `update agent`
 restarts the OpenCode service unless an agent is working.
 
 Running work is every top-level guest process except init, sshd, the OpenCode

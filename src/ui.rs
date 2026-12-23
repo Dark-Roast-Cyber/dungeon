@@ -60,7 +60,7 @@ pub(crate) fn banner() {
     }
     eprintln!(
         "{}",
-        paint(DIM, "A persistent guest for your coding agents.")
+        paint(DIM, "A persistent container for your coding agents.")
     );
 }
 

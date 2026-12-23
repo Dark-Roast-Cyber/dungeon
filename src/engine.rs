@@ -441,7 +441,7 @@ impl<'a> Guest<'a> {
             let source = env.mount_source(project);
             if project.mode == Mode::Copy && !source.is_dir() {
                 return Err(Error::new(format!(
-                    "the copy for project {} is missing at {}; it is never recopied. Run `dungeon project remove {} --delete-copy`",
+                    "the copy for project {} is missing at {}; it is never recopied. Run `dungeon discard {}`",
                     project.name,
                     source.display(),
                     project.name
@@ -520,9 +520,9 @@ impl<'a> Guest<'a> {
         let wanted = self.spec()?;
         if state != State::Absent && spec != wanted {
             return Err(Error::new(format!(
-                "environment configuration changed since {} was created; run {} (the home volume, logins and harnesses are kept)",
+                "settings changed since {} was created; apply them with {} (logins, sessions and agents are kept)",
                 self.container(),
-                crate::cli::hint(&self.env.name, "reload --quick")
+                crate::cli::hint(&self.env.name, "reload")
             )));
         }
         if state == State::Absent {
@@ -780,7 +780,7 @@ impl<'a> Guest<'a> {
         match self.state()?.0 {
             State::Running => Ok(()),
             _ => Err(Error::new(format!(
-                "environment {:?} is not running; run {}",
+                "dungeon {:?} is not running; run {}",
                 self.env.name,
                 crate::cli::hint(&self.env.name, "up")
             ))),
