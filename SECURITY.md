@@ -47,7 +47,8 @@ running `dungeon reload`.
 ### SELinux troubleshooting
 
 1. Check `dungeon -d NAME status` for configuration drift and project mode.
-   A read-only mount rejects writes. A copy never refreshes from the source.
+   A read-only mount rejects writes. A copy takes in host changes only when
+   `dungeon` or `--safe` reopens it, and only for files unchanged in the copy.
 2. Check numeric owners, permissions and ACLs on the path and its parents
    (`ls -ln`, `getfacl`). Host supplementary groups may differ from the guest's.
 3. Check `getenforce` and `ls -Z`. On Podman, confirm the requested options with

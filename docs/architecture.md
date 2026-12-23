@@ -64,8 +64,8 @@ The npm package is a launcher for the native binary and implements no behavior.
 succeeded. It does not record credentials or indicate current login status.
 
 `mode` is `live` (default when absent), `readonly` or `copy`. For a copy, `path`
-records the original source for display only; the mount source is
-`envs/NAME/copies/NAME`. A missing copy stops `up` with a message and is never recopied.
+records the original folder, which is compared on reopening, `diff` and `apply` and never
+mounted; the mount source is `envs/NAME/copies/NAME`. A missing copy stops `up` with a message and is never recopied.
 
 `Env::guest_path` decides where a project appears: its host path, or `/workspace/NAME` when
 that would hide guest system files or, for a copy, overlap another project. `up` links

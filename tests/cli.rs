@@ -41,7 +41,7 @@ case "$1" in
     case "$*" in
       *'echo "self $$"'*) echo "self 90"; cat "$s/sessions" 2>/dev/null || true ;;
       *"service stop"*) ;;
-      *"service restart"*|*"service start"*) ;;
+      *"service restart"*|*"service start"*) [ ! -e "$s/service-failed" ] ;;
       *"service status"*) [ ! -e "$s/service" ] || echo yes ;;
       *"grep -qxF"*) eval "key=\${$#}"
         [ ! -e "$s/grep-broken" ] || exit 127
@@ -319,6 +319,10 @@ fn bare_dungeon_creates_starts_and_opens_the_remembered_harness_without_sharing_
         "{calls}"
     );
     assert!(f.ok(&["status"]).starts_with("work: "));
+    // Only naming a dungeon records it, not being the only one.
+    f.ok(&["--yes", &f.work("lib")]);
+    let defaults = fs::read_to_string(f.defaults()).unwrap();
+    assert!(!defaults.contains("work/lib"), "{defaults}");
     // DUNGEON_ENV still wins. Elsewhere the only dungeon is used; with a second
     // one, plain commands mean `default` until another is chosen.
     let status = |cwd: &str, vars: &[(&str, &str)]| {
@@ -1782,6 +1786,51 @@ fn sharing_opencode_settings_replaces_the_import_and_hides_the_service_file() {
 }
 
 #[test]
+fn linked_dotfiles_do_not_expose_logins_or_the_service_file() {
+    let f = Fixture::new();
+    f.ok(&["init"]);
+    let dotfiles = f.home.join("dotfiles");
+    fs::create_dir_all(dotfiles.join("opencode")).unwrap();
+    fs::create_dir_all(dotfiles.join("ssh")).unwrap();
+    fs::create_dir(f.home.join(".config")).unwrap_or_default();
+    fs::write(dotfiles.join("opencode/service.json"), "{}").unwrap();
+    let link = |to: &str, from: &str| {
+        std::os::unix::fs::symlink(dotfiles.join(to), f.home.join(from)).unwrap();
+    };
+    link("opencode", ".config/opencode");
+    let all = dotfiles.to_str().unwrap();
+    f.ok(&["project", "add", all]);
+    f.ok(&["up"]);
+    let args = f.read("create-args");
+    assert!(
+        args.contains(&format!(",dst={all}/opencode/service.json\n")),
+        "{args}"
+    );
+    f.ok(&["project", "remove", all]);
+    link("ssh", ".ssh");
+    assert!(f.err(&["project", "add", all]).contains("refusing"));
+    link("claude", ".claude");
+    fs::create_dir(dotfiles.join("claude")).unwrap();
+    let claude = format!("{all}/claude");
+    assert!(f.err(&["project", "add", &claude]).contains("refusing"));
+}
+
+#[test]
+fn a_failed_copy_registers_nothing_and_a_failed_service_start_is_reported() {
+    let f = Fixture::new();
+    f.ok(&["--agent", "opencode"]);
+    fs::write(f.env_dir().join("baselines"), "in the way").unwrap();
+    f.err(&["project", "add", &f.work("lib"), "--safe"]);
+    assert_eq!(config(&f.env_dir())["projects"], serde_json::json!([]));
+    assert!(!f.env_dir().join("copies/lib").exists());
+
+    fs::write(f.fake.join("service"), "").unwrap();
+    assert!(!f.ok(&["reload"]).contains("did not start again"));
+    fs::write(f.fake.join("service-failed"), "").unwrap();
+    assert!(f.ok(&["reload"]).contains("did not start again"));
+}
+
+#[test]
 fn directories_with_logins_or_program_data_are_refused() {
     let f = Fixture::new();
     f.ok(&["init", "--ssh-port", "42999"]);
@@ -1836,6 +1885,8 @@ fn share_and_unshare_apply_at_once_unless_work_is_running() {
     assert!(later.contains("Apply it with `dungeon reload`"), "{later}");
     assert!(!f.take_calls().contains("rm dungeon-default"));
     fs::remove_file(f.fake.join("sessions")).unwrap();
+    let again = f.ok(&["share", &app, "-y"]);
+    assert!(again.contains("not applied yet"), "{again}");
 
     fs::create_dir(f.root.join("work/lib/sub")).unwrap();
     let part = f.err(&["unshare", &format!("{lib}/sub")]);

@@ -832,8 +832,10 @@ pub(crate) fn check_project_path(path: &Path) -> Result<()> {
             "refusing {text}: it is the host home or one of its ancestors; add a project directory instead"
         )));
     }
-    let root = root()?;
-    if path.starts_with(&root) || root.starts_with(path) {
+    // Project paths are canonical, so a login directory that is a link, as with
+    // dotfiles kept elsewhere, is compared at its real place too.
+    let places = |dir: PathBuf| fs::canonicalize(&dir).into_iter().chain([dir]);
+    if places(root()?).any(|root| path.starts_with(&root) || root.starts_with(path)) {
         return Err(Error::new(format!(
             "refusing {text}: it contains Dungeon's private configuration"
         )));
@@ -860,10 +862,14 @@ pub(crate) fn check_project_path(path: &Path) -> Result<()> {
     const LOGINS: &[&str] = &[".claude", ".codex"];
     let homes = [home.clone(), host_home()];
     let refused = homes.iter().any(|home| {
-        PRIVATE.iter().any(|dir| {
-            let dir = home.join(dir);
-            path.starts_with(&dir) || dir.starts_with(path)
-        }) || LOGINS.iter().any(|dir| path == home.join(dir))
+        PRIVATE
+            .iter()
+            .flat_map(|dir| places(home.join(dir)))
+            .any(|dir| path.starts_with(&dir) || dir.starts_with(path))
+            || LOGINS
+                .iter()
+                .flat_map(|dir| places(home.join(dir)))
+                .any(|dir| dir.starts_with(path))
     });
     if refused {
         return Err(Error::new(format!(

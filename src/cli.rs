@@ -504,6 +504,7 @@ pub(crate) fn run() -> Result<i32> {
     }
     ui::init(cli.verbose);
     let implicit = implicit_name(cli.path.as_deref())?;
+    let _ = NAMED.set(cli.dungeon.is_some());
     let name = cli.dungeon.unwrap_or_else(|| implicit.clone());
     let _ = IMPLICIT.set(implicit);
     crate::env::validate_name(&name)?;
@@ -749,6 +750,9 @@ fn or_all(harnesses: &[Harness]) -> Vec<Harness> {
 
 /// The dungeon plain `dungeon` selects here, for hints.
 static IMPLICIT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Whether `-d` named the dungeon, which is what makes a choice worth recording.
+static NAMED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 /// Without `-d`: `DUNGEON_ENV`, then the `dungeon` set in `defaults.json` for
 /// PATH or the working directory, then the only dungeon there is, then
@@ -1246,6 +1250,7 @@ fn open(
         created(&env);
     }
     if let Some(target) = target.as_deref().filter(|t| t.to_str().is_some())
+        && NAMED.get() == Some(&true)
         && settings.dungeon.as_deref().unwrap_or("default") != name
     {
         defaults
@@ -1563,7 +1568,13 @@ fn restart(guest: &Guest<'_>) -> Result<()> {
             .eq("yes");
     guest.replace()?;
     if service {
-        let _ = guest.script("opencode service start >/dev/null 2>&1", &[], None, 90);
+        let started = guest.script("opencode service start >/dev/null 2>&1", &[], None, 90);
+        if !started.is_ok_and(|(status, _)| status.success()) {
+            ui::warn(&format!(
+                "OpenCode's background service did not start again. Start it with {}.",
+                hint(&guest.env.name, "exec -- opencode service start")
+            ));
+        }
     }
     Ok(())
 }
@@ -1619,6 +1630,14 @@ fn share(name: &str, path: &Path, folder: Option<&str>, readonly: bool, yes: boo
             "{shown} is already shared with dungeon {name:?} ({}).",
             mode.access()
         ));
+        let guest = Guest::new(&env);
+        let (state, spec) = guest.state()?;
+        if state != State::Absent && spec != guest.spec()? {
+            ui::note(&format!(
+                "some settings are saved but not applied yet. Apply them with {}.",
+                hint(name, "reload")
+            ));
+        }
         return Ok(0);
     }
     let same = |p: &&mut crate::env::Project| p.path == path && p.mode != Mode::Copy;
@@ -2242,7 +2261,8 @@ fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
             if mode == Mode::Copy {
                 let target = env.copy_dir(&project);
                 let report = copy::copy_project(&project.path, &target)?;
-                let saved = save_baseline(&env, &project, &report.baseline).and(env.save());
+                let saved =
+                    save_baseline(&env, &project, &report.baseline).and_then(|()| env.save());
                 if let Err(e) = saved {
                     let _ = std::fs::remove_dir_all(&target);
                     return Err(e);

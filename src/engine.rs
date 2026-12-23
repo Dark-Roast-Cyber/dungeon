@@ -477,13 +477,26 @@ impl<'a> Guest<'a> {
         // own over a shared configuration directory. Without a host file there is
         // nothing to hide, and mounting one would create it on the host.
         let config = crate::import::guest_dir();
-        if let Some((_, source)) = env.supplier(&format!("{config}/{SERVICE_FILE}"))
-            && source.is_file()
+        let mut covered = std::collections::BTreeSet::new();
+        let place = format!("{config}/{SERVICE_FILE}");
+        if let Some((_, source)) = env.supplier(&place)
+            && source.symlink_metadata().is_ok_and(|meta| meta.is_file())
         {
+            covered.insert(place);
+        }
+        // The host's file may be elsewhere: linked dotfiles or XDG_CONFIG_HOME.
+        if let Ok(real) =
+            crate::import::source_dir().and_then(|dir| Ok(dir.join(SERVICE_FILE).canonicalize()?))
+            && let (Some(dir), Some(file)) = (real.parent(), real.file_name())
+            && let Some(dir) = env.mapped(dir)
+        {
+            covered.insert(format!("{dir}/{}", file.display()));
+        }
+        for place in covered {
             args.extend([
                 "--mount".into(),
                 format!(
-                    "type=bind,src={},dst={config}/{SERVICE_FILE}",
+                    "type=bind,src={},dst={place}",
                     path_text(&self.service_file())?
                 ),
             ]);

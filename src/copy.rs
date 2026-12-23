@@ -228,7 +228,7 @@ pub(crate) fn apply(
 ) -> Applied {
     let mut applied = Applied::default();
     for change in changes.iter().filter(|c| c.conflict.is_none()) {
-        match apply_one(source, copy, change) {
+        match apply_one(source, copy, change, baseline.get(&change.rel)) {
             Err(e) => applied.failed.push(format!("{}: {e}", change.rel)),
             Ok(()) => match &change.hash {
                 Some(hash) => {
@@ -245,7 +245,18 @@ pub(crate) fn apply(
     applied
 }
 
-fn apply_one(source: &Path, copy: &Path, change: &Change) -> Result<()> {
+fn apply_one(source: &Path, copy: &Path, change: &Change, base: Option<&String>) -> Result<()> {
+    // The review can stay open for minutes while the host file changes.
+    let unchanged = match host_state(source, &change.rel)? {
+        Host::Missing => base.is_none(),
+        Host::File(host) => Some(&host) == base,
+        Host::NotAFile => false,
+    };
+    if !unchanged {
+        return Err(Error::new(
+            "changed on the host after review; run the command again",
+        ));
+    }
     transfer(copy, source, &change.rel, change.hash.as_deref())
 }
 
@@ -663,6 +674,15 @@ mod tests {
         for name in [".git", ".npmrc", "sub", "escape"] {
             assert!(scan.skipped.iter().any(|(rel, _)| rel == name), "{name}");
         }
+
+        // A host file edited while the review was open is kept.
+        fs::write(src.join("gone.txt"), "edited").unwrap();
+        fs::write(src.join("made"), "in the way").unwrap();
+        let late = apply(&src, &target, &found[2..], &mut baseline);
+        assert_eq!((late.written, late.deleted, late.failed.len()), (0, 0, 2));
+        assert_eq!(fs::read_to_string(src.join("gone.txt")).unwrap(), "edited");
+        fs::write(src.join("gone.txt"), "old").unwrap();
+        fs::remove_file(src.join("made")).unwrap();
 
         // Content swapped after review is not written.
         fs::write(target.join("edit.txt"), "swapped").unwrap();
