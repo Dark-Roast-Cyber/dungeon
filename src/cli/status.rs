@@ -51,7 +51,7 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
         Ok(_) => ui::ok("your defaults can be read"),
         Err(e) => check(&mut problems, false, &e.to_string(), ""),
     }
-    if remote_session() {
+    if remote_session() && crate::windows::home().is_none() {
         ui::note(&format!(
             "you are connected over SSH. To use apps on the computer you are at, run {}.\n  \
              Signing in with a browser there takes an extra step, which `dungeon login` explains.",

@@ -557,23 +557,33 @@ guest, and desktop apps using the new paths.
 
 ### Windows through WSL (2026-12-23)
 
-45 unit, 39 CLI, 3 Windows-command and 3 install-helper tests and 11 Node tests passed,
+46 unit, 39 CLI, 3 Windows-command and 3 install-helper tests and 11 Node tests passed,
 with formatting and warnings-denied Clippy for Linux and `x86_64-pc-windows-gnu`.
 
-No Windows computer was used. Two stand-ins were:
+On Windows 11 Pro (10.0.26300, x64) without WSL at first, over SSH:
 
-- `dungeon.exe` under Wine 10 with a fake `wsl.exe`: setup, the sign-in entry, an update
-  check, arguments with quotes, backslashes and empty words, exit codes, and a piped
-  command that ends while the windowless `wsl.exe` keeps running.
-- Ubuntu 26.04 with systemd in a privileged container, prepared by `setup.sh`, with
-  `/mnt/c` as a plain folder. `share`, `up`, `connect local`, `exec`, `stop` and `destroy`
-  ran with Windows paths on rootless Podman 5.7. An edit appeared in the shared folder, SSH
-  worked with only the files written for Windows, a restart brought the dungeon back,
-  and `keep-awake` stayed with a running dungeon and ended after `stop`.
+- Without WSL, `dungeon` named the command to install it. That command only repeated
+  "not installed" over SSH, so WSL 3.0.5 was installed from Microsoft's signed package.
+  Before the required restart, setup stopped and asked for it.
+- The first `share` took 68 seconds including setup, and the first `up` 63 seconds. An
+  update of `dungeon.exe` refreshed the Linux program without a new setup.
+- Files, the executable bit and Git worked in a folder on `C:`, in both directions. Writing
+  2,000 small files took 4.7 seconds there and 0.5 in the dungeon's home.
+- `AppData`, `.ssh` and `C:\` were refused, in other letter cases too.
+- After `connect local`, Windows' own `ssh dungeon-default` logged in.
+- With every SSH login closed and nobody signed in to Windows, the dungeon was still
+  reachable after ten minutes. After `wsl --terminate`, the sign-in command alone brought
+  it back in 2 seconds.
+- Exit codes, quotes, empty arguments, Ctrl-C and terminal size came through. OpenCode was
+  installed, opened, ran a shell command in the shared folder and exited.
 
-This found that Ubuntu's Podman lacks `catatonit` by default and does not restart
-`unless-stopped` containers; `setup.sh` handles both.
+This found that `keep-awake` ended with the SSH session that started it, and that it kept
+scripts waiting that read Dungeon's output. Both are fixed and were checked again.
 
-Not exercised: real WSL, including `wsl --install --name`, idle shutdown, port forwarding,
-permissions and speed of Windows drives, sign-in, Windows' OpenSSH, and any desktop app.
-The `Windows live` workflow covers several of these but has never run.
+Before that, `dungeon.exe` ran under Wine with a fake `wsl.exe`, and `setup.sh` in an Ubuntu
+26.04 container with systemd. This found that Ubuntu's Podman lacks `catatonit` by default
+and does not restart `unless-stopped` containers; `setup.sh` handles both.
+
+Not exercised: signing in to Windows after a restart, days of use, sleep, OpenCode
+Desktop, VS Code, an agent's sign-in, other WSL distributions next to it, the WSL
+install command in a desktop terminal, and the `Windows live` workflow.

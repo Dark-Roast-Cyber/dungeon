@@ -705,7 +705,9 @@ pub(crate) fn tilde(path: &Path) -> String {
     let text = match path.strip_prefix(user_home()) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
         Ok(rest) => format!("~/{}", rest.display()),
-        Err(_) => path.display().to_string(),
+        Err(_) => {
+            crate::windows::paths::from_linux(path).unwrap_or_else(|| path.display().to_string())
+        }
     };
     crate::ui::clean(&text)
 }

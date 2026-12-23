@@ -294,7 +294,7 @@ Dungeon tries Podman before Docker. To choose explicitly, run
 
 ## Windows
 
-Status: built and tested without a real Windows computer so far. See
+Status: new, and tried on one Windows 11 computer. See
 [validation](validation.md#windows-through-wsl-2026-12-23).
 
 You need Windows 11 on x64 with WSL. If WSL is missing, Dungeon shows the command that
@@ -303,7 +303,8 @@ installs it. Unpack the Windows archive into a folder of its own, keep `dungeon.
 
 Then use `dungeon` in any terminal, as on Linux. The first run asks, then adds a WSL
 distribution named `dungeon` with Podman, and an entry that starts it when you sign in.
-Your other WSL distributions stay as they are. Commands take Windows paths:
+Your other WSL distributions stay as they are; without any, plain `wsl` opens this one.
+If Windows must restart first, Dungeon says so. Commands take Windows paths:
 
 ```powershell
 dungeon share C:\src\app
@@ -315,7 +316,8 @@ What differs from Linux:
 
 - **Paths.** `C:\src\app` is `/mnt/c/src/app` in the dungeon. Folders in your home are
   also at `~`: `C:\Users\you\src` is `~/src`.
-- **Speed.** Folders on Windows drives are slower, and agents can miss changes you make
+- **Speed.** Folders on Windows drives are slower (about 9 times when writing many small
+  files), and agents can miss changes you make
   there. For big repositories, keep the code in `\\wsl.localhost\dungeon\home\dungeon`,
   which Explorer and editors can open.
 - **Staying online.** Dungeons run while you are signed in to Windows and it is awake.

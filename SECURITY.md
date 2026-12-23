@@ -280,5 +280,5 @@ tunnel is open can drive an agent that can execute commands and write projects.
   an enforceable engine contract; Dungeon adds no proxy or policy language.
 - `update` and `update agent` install the latest packages from the npm registry, and
   `update` and `update system` pull the latest `debian:trixie-slim` and packages. Nothing is pinned or attested.
-- Docker rootless, Docker userns-remap, remote engines and macOS hosts are not supported. Windows has not been validated on a real computer.
+- Docker rootless, Docker userns-remap, remote engines and macOS hosts are not supported. Windows support is new and was validated on one computer.
 - Live validation is limited to the combination recorded in [validation](docs/validation.md).

@@ -9,6 +9,11 @@ use std::process::Command;
 const HOME: &str = "DUNGEON_WINDOWS_HOME";
 const DRIVES: &str = "DUNGEON_WINDOWS_DRIVES";
 
+/// Where Linux has the Windows drives; `None` on a Linux computer.
+pub(super) fn drives() -> Option<PathBuf> {
+    home().and(setting(DRIVES))
+}
+
 fn setting(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
         .map(PathBuf::from)
@@ -65,7 +70,7 @@ pub(crate) fn resume() -> Result<()> {
 
 /// Parser for path arguments: accepts Windows spelling behind `dungeon.exe`.
 pub(crate) fn path_argument(text: std::ffi::OsString) -> std::result::Result<PathBuf, String> {
-    match (home(), setting(DRIVES), text.to_str()) {
+    match (home(), drives(), text.to_str()) {
         (Some(home), Some(drives), Some(typed)) => paths::to_linux(typed, &home, &drives),
         _ => Ok(text.into()),
     }
@@ -80,8 +85,7 @@ pub(crate) fn folder_argument(text: &str) -> std::result::Result<String, String>
 /// Advice for sharing a folder that Linux reaches through the Windows file system.
 pub(crate) fn slow_folder(path: &Path) -> Option<String> {
     let user = crate::env::home().ok()?;
-    let drives = setting(DRIVES).filter(|_| home().is_some())?;
-    path.starts_with(drives).then(|| {
+    path.starts_with(drives()?).then(|| {
         format!(
             "agents work more slowly in folders on Windows drives and can miss files you change there. Code in \\\\wsl.localhost\\{}{} has neither problem.",
             super::DISTRO,

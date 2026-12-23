@@ -41,6 +41,20 @@ pub(crate) fn to_linux(text: &str, home: &Path, drives: &Path) -> Result<PathBuf
     }
 }
 
+/// The Windows spelling of a folder on a Windows drive, for messages.
+pub(crate) fn from_linux(path: &Path) -> Option<String> {
+    spell(path, &super::inside::drives()?)
+}
+
+fn spell(path: &Path, drives: &Path) -> Option<String> {
+    let rest = path.strip_prefix(drives).ok()?.to_str()?;
+    let (drive, rest) = rest.split_once('/').unwrap_or((rest, ""));
+    (drive.len() == 1).then(|| {
+        let rest = rest.replace('/', "\\");
+        format!("{}:\\{rest}", drive.to_ascii_uppercase())
+    })
+}
+
 /// `root/rel` spelled as it is on disk. Windows finds `c:\SRC` and `C:\src` alike, but
 /// Dungeon compares paths, for example to recognize shared and private folders.
 fn real_case(root: &Path, rel: &Path) -> Result<PathBuf, String> {
@@ -103,6 +117,16 @@ mod tests {
         }
         for refused in [r"\\server\share", r"\\wsl.localhost\Ubuntu\home", "C:app"] {
             assert!(at(refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn messages_show_the_windows_spelling() {
+        let at = |path: &str| spell(Path::new(path), Path::new("/mnt"));
+        assert_eq!(at("/mnt/c/src/my app").unwrap(), r"C:\src\my app");
+        assert_eq!(at("/mnt/d").unwrap(), r"D:\");
+        for linux in ["/home/dungeon/src", "/mnt", "/mnt/wsl/x"] {
+            assert_eq!(at(linux), None, "{linux}");
         }
     }
 

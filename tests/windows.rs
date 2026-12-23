@@ -79,6 +79,8 @@ fn private_windows_folders_are_refused() {
         let error = w.err(&["share", path, "--yes"]);
         assert!(error.contains("cannot be shared"), "{path}: {error}");
     }
+    let error = w.err(&["share", r"c:\", "--yes"]);
+    assert!(error.contains(r"C:\ cannot be shared"), "{error}");
     assert!(w.err(&["share", r"\\server\x"]).contains("on the network"));
 }
 

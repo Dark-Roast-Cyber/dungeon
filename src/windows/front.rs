@@ -30,7 +30,7 @@ pub(crate) struct Front {
 
 #[cfg(windows)]
 pub(crate) fn run() -> Result<i32> {
-    console::prepare();
+    console::ignore_interrupts();
     let args = std::env::args_os()
         .skip(1)
         .map(|arg| arg.into_string())
@@ -108,19 +108,16 @@ impl Front {
     /// WSL stops a distribution once no `wsl.exe` uses it. This one has no window and
     /// ends by itself when no dungeon runs; see `keep-awake` in setup.sh.
     fn keep_awake(&self) -> Result<()> {
-        let mut command = self.wsl(&[
+        let args = [
             "--distribution",
             DISTRO,
             "--exec",
             "/usr/local/lib/dungeon/keep-awake",
-        ]);
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        ];
         #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(&mut command, console::NO_WINDOW);
-        command.spawn()?;
+        console::start_alone(&self.wsl, &args)?;
+        #[cfg(not(windows))]
+        self.wsl(&args).spawn()?;
         Ok(())
     }
 
@@ -284,18 +281,51 @@ fn feed(mut command: Command, input: &[u8]) -> Result<()> {
     ))
 }
 
-/// The few Windows calls the standard library has no function for.
+/// The few Windows calls the standard library has no stable function for.
 #[cfg(windows)]
 mod console {
-    use std::os::windows::io::AsRawHandle;
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use std::ptr::{null, null_mut};
 
-    pub(super) const NO_WINDOW: u32 = 0x0800_0000;
-    const INHERIT: u32 = 1;
+    const NO_WINDOW: u32 = 0x0800_0000;
+    const LEAVE_JOB: u32 = 0x0100_0000;
+
+    /// `STARTUPINFOW`; only its size is filled in.
+    #[repr(C)]
+    struct Startup {
+        size: u32,
+        text: [*const u16; 3],
+        numbers: [u32; 8],
+        show: [u16; 2],
+        handles: [*mut c_void; 4],
+    }
+
+    /// `PROCESS_INFORMATION`
+    #[repr(C)]
+    struct Started {
+        process: *mut c_void,
+        thread: *mut c_void,
+        ids: [u32; 2],
+    }
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn SetConsoleCtrlHandler(handler: extern "system" fn(u32) -> i32, add: i32) -> i32;
-        fn SetHandleInformation(handle: *mut std::ffi::c_void, mask: u32, flags: u32) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn CreateProcessW(
+            program: *const u16,
+            command_line: *mut u16,
+            process_security: *const c_void,
+            thread_security: *const c_void,
+            inherit_handles: i32,
+            flags: u32,
+            environment: *const c_void,
+            folder: *const u16,
+            startup: *const Startup,
+            started: *mut Started,
+        ) -> i32;
     }
 
     /// Ctrl-C (0) and Ctrl-Break (1) are for the command in Linux; stay to return its
@@ -304,20 +334,58 @@ mod console {
         i32::from(event <= 1)
     }
 
-    pub(super) fn prepare() {
-        // SAFETY: the handler is a plain function, and the handles belong to this process
-        // for its whole life. Without the second call the windowless `wsl.exe` would hold
-        // on to a pipe, and `dungeon status | more` would never end.
-        unsafe {
-            SetConsoleCtrlHandler(ignore, 1);
-            for handle in [
-                std::io::stdin().as_raw_handle(),
-                std::io::stdout().as_raw_handle(),
-                std::io::stderr().as_raw_handle(),
-            ] {
-                SetHandleInformation(handle.cast(), INHERIT, 0);
+    pub(super) fn ignore_interrupts() {
+        // SAFETY: the handler is a plain function that lives as long as the process.
+        unsafe { SetConsoleCtrlHandler(ignore, 1) };
+    }
+
+    /// Start a program that outlives this one, without a window. `args` need no quoting.
+    ///
+    /// It gets none of our handles: holding on to a pipe, it would keep a script that
+    /// reads our output waiting. It also leaves our job, with which Windows' SSH server
+    /// ends everything started in a session.
+    pub(super) fn start_alone(program: &Path, args: &[&str]) -> std::io::Result<()> {
+        let wide = |text: &std::ffi::OsStr| text.encode_wide().chain([0]).collect::<Vec<u16>>();
+        let line = format!("\"{}\" {}", program.display(), args.join(" "));
+        let program = wide(program.as_os_str());
+        let startup = Startup {
+            size: size_of::<Startup>() as u32,
+            text: [null(); 3],
+            numbers: [0; 8],
+            show: [0; 2],
+            handles: [null_mut(); 4],
+        };
+        // Leaving is refused where the job forbids it.
+        for flags in [NO_WINDOW | LEAVE_JOB, NO_WINDOW] {
+            let mut line = wide(line.as_ref());
+            let mut started = Started {
+                process: null_mut(),
+                thread: null_mut(),
+                ids: [0; 2],
+            };
+            // SAFETY: the structures match the Windows definitions, every pointer is null
+            // or outlives the call, and the returned handles are closed once.
+            unsafe {
+                if CreateProcessW(
+                    program.as_ptr(),
+                    line.as_mut_ptr(),
+                    null(),
+                    null(),
+                    0,
+                    flags,
+                    null(),
+                    null(),
+                    &startup,
+                    &mut started,
+                ) != 0
+                {
+                    CloseHandle(started.thread);
+                    CloseHandle(started.process);
+                    return Ok(());
+                }
             }
         }
+        Err(std::io::Error::last_os_error())
     }
 }
 
