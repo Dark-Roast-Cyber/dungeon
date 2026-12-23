@@ -135,6 +135,9 @@ pub(crate) struct Config {
     /// Completed setup prompts, not a claim about current login status.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) auth_setup: Vec<Harness>,
+    /// `dungeon` offered to connect OpenCode Desktop to this dungeon.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) desktop_offered: bool,
 }
 
 impl Config {
@@ -710,6 +713,7 @@ mod tests {
                 opencode_config: None,
                 harnesses: vec![],
                 auth_setup: vec![],
+                desktop_offered: false,
             },
         }
     }

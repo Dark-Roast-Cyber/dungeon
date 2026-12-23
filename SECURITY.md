@@ -155,10 +155,13 @@ host shell commands. Configuration and engine output are never evaluated.
 - Dungeon's SSH commands use `ssh -F` with a private configuration
   (`IdentitiesOnly`, `IdentityAgent none`, `ForwardAgent no`). Dungeon never
   edits `~/.ssh`. Adding `Include ~/.config/dungeon/ssh_config` is the user's choice.
-- `connect opencode --remote` only prints text: an SSH config block using
-  `ProxyJump` through the host's own SSH server, and the pinned guest host key.
-  It publishes no port and copies no private key. Access from the other
-  computer depends on host SSH and on a key the user authorizes with `key --add`.
+- `connect opencode --remote`, also offered once by `dungeon`, only prints a
+  command. The user runs it on the other computer, where it edits that user's
+  `~/.ssh` and sends the public key through the host's own SSH server to
+  `key --add -`. It publishes no port and copies no private key. The guest host key
+  is pinned; that computer's SSH checks the host's own key as usual.
+  A DNS name is used only if it is a plain host name that resolves back to the
+  host's address, and a wrong answer still meets that SSH host key check.
 
 ## Credentials and configuration imports
 

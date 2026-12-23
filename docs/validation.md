@@ -440,3 +440,22 @@ stopped one.
 
 Not exercised: an actual host reboot, accepting the start-at-boot offer, an agent
 working in OpenCode during `reload`, and OpenCode Desktop reconnecting.
+
+### Connecting Desktop from another computer (2026-12-22)
+
+36 unit, 24 CLI and 3 install-helper tests passed, with formatting and
+warnings-denied Clippy. A unit test runs the printed command against a fake
+`ssh`: address fallback, a refused key changing nothing, and a second run
+replacing the port without repeating the `Include`. CLI tests cover the DNS name
+order and rejection of names that resolve elsewhere or are not host names.
+
+On Fedora with rootless Podman, `dungeon` under a pseudo-terminal offered the
+connection and then opened OpenCode. The printed command was pasted into an
+interactive Bash in a separate container acting as the other computer, with a
+temporary `sshd` on the host. It authorized the key through the DNS name, logged
+in to the guest through `ProxyJump`, and kept the existing SSH config. A second
+run with an unresolvable name used the IP address. Everything was removed.
+
+Not exercised: a separate physical computer, the host's own `sshd`, macOS, Git
+Bash on Windows, a passphrase-protected or newly created key, and OpenCode
+Desktop itself accepting the server name.

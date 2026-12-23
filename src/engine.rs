@@ -846,6 +846,7 @@ mod tests {
                 opencode_config: None,
                 harnesses: vec![],
                 auth_setup: vec![],
+                desktop_offered: false,
             },
         }
     }

@@ -149,8 +149,19 @@ pub(crate) fn read_public_key(path: &Path) -> Result<PublicKey> {
     if !meta.is_file() || meta.len() > 16 * 1024 {
         return Err(Error::new("expected one Ed25519 public key"));
     }
-    let text = std::fs::read_to_string(path)?;
-    let line = host_key_line(&text)
+    parse_public_key(&std::fs::read_to_string(path)?, path)
+}
+
+/// One public key from standard input, for `key --add -` over SSH.
+pub(crate) fn read_public_key_stdin() -> Result<PublicKey> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::io::stdin().take(16 * 1024).read_to_string(&mut text)?;
+    parse_public_key(&text, Path::new("-"))
+}
+
+fn parse_public_key(text: &str, path: &Path) -> Result<PublicKey> {
+    let line = host_key_line(text)
         .filter(|_| text.lines().count() == 1)
         .ok_or_else(|| Error::new("expected one Ed25519 public key"))?;
     let mut check = keygen();
@@ -628,6 +639,7 @@ mod tests {
                 opencode_config: None,
                 harnesses: vec![],
                 auth_setup: vec![],
+                desktop_offered: false,
             },
         }
     }

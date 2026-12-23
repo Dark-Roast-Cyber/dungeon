@@ -79,7 +79,9 @@ containers. See [installation and removal](docs/distribution.md).
    per task. Use `dungeon --verbose` to see the full build and npm output.
 2. Sign in inside the container or press Enter to skip. You can sign in later
    with `dungeon login claude`, for example.
-3. Run `dungeon ~/src/app` to open a project at `/workspace/app`. Dungeon
+3. Choose where OpenCode Desktop runs, or press Enter to skip. For another
+   computer, Dungeon prints one command to paste there.
+4. Run `dungeon ~/src/app` to open a project at `/workspace/app`. Dungeon
    asks before sharing a new directory. Running `dungeon` alone never shares
    the current directory automatically.
 
@@ -243,7 +245,7 @@ dungeon -d work connect attach       # OpenCode TUI attached over SSH (same as `
 # Set up an SSH client
 dungeon -d work connect opencode     # Print a line to paste into OpenCode Desktop's Add SSH server
 dungeon -d work connect vscode       # Open VS Code Remote SSH, or show its setup (same as `code`)
-dungeon -d work connect opencode --remote  # SSH config block for Desktop on another computer
+dungeon -d work connect opencode --remote  # One command to paste on another computer
 dungeon -d work connect info         # Show details plus an optional ~/.ssh alias
 dungeon -d work connect key [FILE.pub]  # Optional: authorize your own Ed25519 key (same as `key --add`)
 ```
@@ -265,12 +267,21 @@ Dungeon doesn't register the server. If a client won't accept `-F`, run
 `connect info`. It prints the host, port, user, key file and pinned host-key
 fingerprint, plus an optional `Include` alias.
 
-If OpenCode Desktop runs on another computer, `connect opencode --remote`
-prints an SSH config block for that computer on stdout. It reaches the guest
-through this host with `ProxyJump`, so guest SSH stays on host loopback. The
-steps on stderr cover pinning the guest host key there and authorizing that
-computer's own public key with `key --add`. Run it from the SSH session you
-opened from that computer to fill in the `ProxyJump` address.
+If OpenCode Desktop runs on another computer, `dungeon` offers once to print
+one command for it; `connect opencode --remote` prints it again. Paste it into a
+terminal on that computer (macOS, Linux, or Git Bash on Windows). It:
+
+1. sends that computer's Ed25519 public key to the dungeon through this host's
+   SSH server, creating a key there first if it has none,
+2. writes `dungeon-NAME.conf` and `dungeon-NAME.known_hosts` in its `~/.ssh` and
+   adds one `Include` line to `~/.ssh/config`,
+3. tests the login and shows the server name to enter in Desktop.
+
+The command tries this host's DNS name first, if it has one that resolves back to
+it, and then its IP address. Guest SSH stays on host loopback. Running the
+command again is safe, and refreshes the port and host key. To undo it, delete
+the two files there and run `dungeon -d NAME key --clear-extra` here, which
+revokes every added key.
 
 `connect key` shows the same fields for your own key, with the private key path
 inferred from the `.pub` name and a self-contained `ssh` test command. On a

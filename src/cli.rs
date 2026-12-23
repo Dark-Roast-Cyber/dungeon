@@ -196,7 +196,8 @@ enum Cmd {
         #[arg(long)]
         rotate: bool,
         /// Authorize an additional Ed25519 public key, for example for an SSH
-        /// GUI client; without FILE.pub, choose one from ~/.ssh
+        /// GUI client; `-` reads it from standard input; without FILE.pub,
+        /// choose one from ~/.ssh
         #[arg(
             long,
             value_name = "FILE.pub",
@@ -285,8 +286,8 @@ enum ConnectCmd {
     },
     /// Setup: print an `ssh -F` line to paste into OpenCode Desktop (nothing is registered)
     Opencode {
-        /// Desktop runs on another computer: print an SSH config block for it that
-        /// reaches the guest through this host (ProxyJump)
+        /// Desktop runs on another computer: print one command to paste there that
+        /// authorizes it and sets up SSH through this host
         #[arg(long)]
         remote: bool,
     },
@@ -308,7 +309,7 @@ enum ConnectCmd {
 impl From<Client> for ConnectCmd {
     fn from(client: Client) -> Self {
         match client {
-            Client::Opencode => ConnectCmd::Opencode { remote: false },
+            Client::Opencode => ConnectCmd::Opencode { remote: over_ssh() },
             Client::Attach => ConnectCmd::Attach { port: 4096 },
             Client::Vscode => ConnectCmd::Vscode { path: None },
             Client::Ssh => ConnectCmd::Ssh { args: vec![] },
@@ -670,6 +671,15 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             add,
             clear_extra,
         } => {
+            if let Some(Some(file)) = &add
+                && file == Path::new("-")
+            {
+                let key = ssh::read_public_key_stdin()?;
+                ssh::ensure_key(env)?;
+                ssh::authorize(env, &key)?;
+                refresh_access(&guest, Some(&key))?;
+                return Ok(0);
+            }
             if let Some(file) = add {
                 let print_own = file.is_some();
                 let key = personal_key(env, file)?;
@@ -781,6 +791,7 @@ fn new_env(
             opencode_config: Some(ConfigMode::Follow),
             harnesses: vec![],
             auth_setup: vec![],
+            desktop_offered: false,
         },
     })
 }
@@ -1059,10 +1070,13 @@ fn open(
             }
         }
     }
-    let guest = Guest::new(&env);
     if !yes {
         offer_boot(env.config.engine)?;
+        if harness == Harness::Opencode {
+            offer_desktop(&mut env)?;
+        }
     }
+    let guest = Guest::new(&env);
     // The guest's own client opens this directory on the background service
     // OpenCode Desktop also uses, so a session outlives this terminal.
     let code = guest.exec(&[harness.command().into()], &workdir, &[])?;
@@ -1249,6 +1263,9 @@ fn reload(guest: &Guest<'_>, image: bool, harnesses: bool, yes: bool) -> Result<
         "Reloaded {}; the home volume was kept. Open connections need to reconnect.",
         guest.container()
     ));
+    if !guest.env.config.desktop_offered {
+        desktop_note(guest.env);
+    }
     Ok(0)
 }
 
@@ -2286,32 +2303,7 @@ fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
     }
     match to {
         ConnectCmd::Opencode { remote: true } => remote_client(env),
-        ConnectCmd::Opencode { remote: false } => {
-            let info = hint(&env.name, "connect info");
-            // Only the command goes to stdout, so it can be piped to a clipboard tool.
-            let Some(config) = shell_path(&ssh::config_path(env)) else {
-                eprintln!(
-                    "The SSH config path cannot be pasted as one command; use {info} for the fields."
-                );
-                return Ok(1);
-            };
-            {
-                use std::io::Write;
-                let mut out = std::io::stdout().lock();
-                writeln!(out, "ssh -F {config} {}", ssh::alias(env))?;
-                out.flush()?;
-            }
-            ui::section("OpenCode Desktop: Add SSH server");
-            eprintln!(
-                "Paste the line above into \"Host or SSH command\". Server name (optional): {}\n\
-                 It uses Dungeon's key and pinned host key for this dungeon, with no SSH agent.\n\
-                 If the client rejects -F, use {info} for the fields or an SSH config alias.\n\
-                 Desktop on another computer: {}",
-                ssh::alias(env),
-                hint(&env.name, "connect opencode --remote")
-            );
-            Ok(0)
-        }
+        ConnectCmd::Opencode { remote: false } => local_client(env),
         ConnectCmd::Info => {
             client_details(env, "SSH details", &ssh::key_path(env), false);
             eprintln!(
@@ -2494,66 +2486,108 @@ fn shell_word(text: &str) -> String {
     }
 }
 
-/// `USER@ADDRESS` of this host as the connecting computer reached it, from
-/// the current SSH session; placeholders otherwise.
-fn jump_host() -> String {
-    let user = std::env::var("USER").ok().filter(|user| {
-        !user.is_empty()
-            && user
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
-    });
-    let address = std::env::var("SSH_CONNECTION")
-        .ok()
-        .and_then(|text| text.split_whitespace().nth(2)?.parse().ok())
-        .map(|address: std::net::IpAddr| match address {
-            std::net::IpAddr::V4(v4) => v4.to_string(),
-            std::net::IpAddr::V6(v6) => format!("[{v6}]"),
-        });
-    format!(
-        "{}@{}",
-        user.as_deref().unwrap_or("USER"),
-        address.as_deref().unwrap_or("THIS_HOST")
-    )
-}
-
-/// An SSH config block for a client on another computer. The guest port
-/// stays on this host's loopback; the client reaches it through host SSH.
-fn remote_client(env: &Env) -> Result<i32> {
-    use std::io::Write;
-    let alias = ssh::alias(env);
-    let host_key = ssh::pinned_host_key(env).ok_or_else(|| {
-        Error::new(format!(
-            "the guest host key is not pinned yet; run {} first",
-            hint(&env.name, "up")
-        ))
-    })?;
+/// The line OpenCode Desktop on this computer accepts as an SSH server.
+fn local_client(env: &Env) -> Result<i32> {
+    let info = hint(&env.name, "connect info");
+    // Only the command goes to stdout, so it can be piped to a clipboard tool.
+    let Some(config) = shell_path(&ssh::config_path(env)) else {
+        eprintln!(
+            "The SSH config path cannot be pasted as one command; use {info} for the fields."
+        );
+        return Ok(1);
+    };
     {
+        use std::io::Write;
         let mut out = std::io::stdout().lock();
-        writeln!(
-            out,
-            "Host {alias}\n  HostName 127.0.0.1\n  Port {}\n  User dungeon\n  ProxyJump {}\n  \
-             HostKeyAlias {alias}\n  IdentityFile ~/.ssh/id_ed25519\n  IdentitiesOnly yes\n  \
-             CheckHostIP no\n  ForwardAgent no",
-            env.config.ssh_port,
-            jump_host()
-        )?;
+        writeln!(out, "ssh -F {config} {}", ssh::alias(env))?;
         out.flush()?;
     }
-    ui::section("OpenCode Desktop on another computer");
+    ui::section("OpenCode Desktop: Add SSH server");
     eprintln!(
-        "1. On that computer, append the block above to ~/.ssh/config. Check ProxyJump\n   \
-         (how it reaches this host) and IdentityFile (its own Ed25519 key).\n\
-         2. Pin this dungeon's host key there. Add this line to its ~/.ssh/known_hosts:\n     \
-         {alias} {host_key}\n\
-         3. Authorize its public key here. Copy the .pub file to this host, then run\n   \
-         {}\n\
-         4. Test with `ssh {alias}` there, then enter {alias} in OpenCode Desktop's\n   \
-         \"Host or SSH command\" field.\n\
-         Nothing was changed on either computer. Guest SSH stays on this host's loopback.",
-        hint(&env.name, "key --add FILE.pub")
+        "Paste the line above into \"Host or SSH command\". Server name (optional): {}\n\
+         It uses Dungeon's key and pinned host key for this dungeon, with no SSH agent.\n\
+         If the client rejects -F, use {info} for the fields or an SSH config alias.\n\
+         Desktop on another computer: {}",
+        ssh::alias(env),
+        hint(&env.name, "connect opencode --remote")
     );
     Ok(0)
+}
+
+/// True inside an SSH session, where the user's own computer is another one.
+fn over_ssh() -> bool {
+    std::env::var_os("SSH_CONNECTION").is_some_and(|value| !value.is_empty())
+}
+
+/// One command for another computer. The guest port stays on this host's
+/// loopback; that computer reaches it through host SSH.
+fn remote_client(env: &Env) -> Result<i32> {
+    use std::io::Write;
+    let command = crate::remote::command(env)?;
+    ui::section("Connect OpenCode Desktop on another computer");
+    eprintln!(
+        "Paste this whole block into a terminal on that computer (on Windows, Git Bash).\n\
+         It authorizes that computer's SSH key here, sets up `ssh {}` there and tests it.\n",
+        ssh::alias(env)
+    );
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{command}")?;
+    out.flush()?;
+    drop(out);
+    eprintln!();
+    Ok(0)
+}
+
+/// Offer once per dungeon to connect OpenCode Desktop, before the terminal is
+/// handed to the harness.
+fn offer_desktop(env: &mut Env) -> Result<()> {
+    if env.config.desktop_offered || !interactive() {
+        return Ok(());
+    }
+    ui::section("Connect OpenCode Desktop");
+    eprintln!(
+        "Use this dungeon from the Desktop app as well as this terminal.\n  \
+         1  Desktop is on another computer\n  \
+         2  Desktop is on this computer"
+    );
+    let names: [&[&str]; 2] = [&["another", "remote"], &["this", "local"]];
+    let choice = loop {
+        ui::prompt("Choose [1-2, Enter to skip]: ")?;
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if let Some(choice) = menu_choice(answer.trim(), names.len(), &names) {
+            break choice;
+        }
+    };
+    // Setup problems must not stop the harness from opening.
+    let shown = match choice {
+        Some(0) => remote_client(env),
+        Some(_) => local_client(env),
+        None => Ok(0),
+    };
+    if let Err(e) = &shown {
+        ui::warn(&format!("could not prepare the connection: {e}"));
+    }
+    env.config.desktop_offered = true;
+    env.save()?;
+    desktop_note(env);
+    if choice.is_some() {
+        ui::prompt("Press Enter when you are ready to open OpenCode here ")?;
+        std::io::stdin().read_line(&mut String::new())?;
+    }
+    Ok(())
+}
+
+fn desktop_note(env: &Env) {
+    let rest = if over_ssh() {
+        "connect opencode --remote"
+    } else {
+        "connect opencode"
+    };
+    ui::note(&format!(
+        "connect OpenCode Desktop at any time with {}",
+        ui::command(&hint(&env.name, rest))
+    ));
 }
 
 fn require_ssh(env: &Env) -> Result<()> {

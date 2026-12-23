@@ -31,8 +31,10 @@
 - `import opencode --add ENTRY...` extends the current selection.
 - The import review counts Markdown, JSON, YAML and text files per directory and
   lists everything else. `--verbose` lists every file.
-- `connect opencode --remote` prints a `ProxyJump` SSH config block for OpenCode
-  Desktop on another computer.
+- `dungeon` offers once per dungeon to connect OpenCode Desktop.
+  `connect opencode --remote` prints one command to paste on another computer: it
+  authorizes that computer's key, sets up SSH by DNS name or IP address, and
+  tests the login. `key --add -` reads a public key from standard input.
 - Safe mode: `dungeon --safe PATH` opens the agent in a private copy.
   `dungeon diff` lists what it changed, `dungeon apply` writes that to PATH
   after a typed `yes`, and `dungeon discard` deletes the copy. `.git`,

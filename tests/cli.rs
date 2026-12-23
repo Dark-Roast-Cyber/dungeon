@@ -1530,29 +1530,60 @@ fn connect_routes_to_existing_handlers_and_starts_only_initialized_guests() {
     let g = Fixture::new();
     let setup = g.ok(&["-d", "work", "init", "--ssh-port", "42996"]);
     assert!(setup.contains("`dungeon -d work connect`"), "{setup}");
-    let remote = g.run_in(
-        &["-d", "work", "connect", "opencode", "--remote"],
-        "work/app",
-        &[
-            ("USER", "synthetic"),
-            ("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22"),
-        ],
-    );
-    assert!(remote.status.success());
+    let over_ssh = [
+        ("USER", "synthetic"),
+        ("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22"),
+    ];
+    let connect = ["-d", "work", "connect", "opencode", "--remote"];
+    let targets = || {
+        let out = g.run_in(&connect, "work/app", &over_ssh);
+        assert!(out.status.success());
+        let script = String::from_utf8(out.stdout).unwrap();
+        // Only the pasteable command is on stdout.
+        assert!(script.starts_with("sh -c '\n") && script.ends_with("\n'\n"));
+        assert!(script.contains("  Port 42996\n"), "{script}");
+        assert!(script.contains("dungeon-work ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQ9"));
+        assert!(script.contains(" -d work key --add -\""), "{script}");
+        let line = script.lines().find(|l| l.starts_with("for target in "));
+        line.unwrap().to_string()
+    };
+    let address_only = "for target in synthetic@192.0.2.2; do";
+    assert_eq!(targets(), address_only, "no DNS name");
+    // The DNS name comes first, but only when it resolves back here.
+    let getent = |name: &str, back: &str| {
+        let body = format!(
+            "#!/bin/sh\ncase \"$*\" in\n  '-s dns hosts 192.0.2.2') echo '192.0.2.2 {name}' ;;\n  \
+             '-s dns ahosts '*) echo '{back} STREAM' ;;\nesac\n"
+        );
+        g.tool("getent", &body);
+    };
+    getent("host.example.test", "192.0.2.2");
     assert_eq!(
-        String::from_utf8_lossy(&remote.stdout),
-        "Host dungeon-work\n  HostName 127.0.0.1\n  Port 42996\n  User dungeon\n  \
-         ProxyJump synthetic@192.0.2.2\n  HostKeyAlias dungeon-work\n  \
-         IdentityFile ~/.ssh/id_ed25519\n  IdentitiesOnly yes\n  CheckHostIP no\n  ForwardAgent no\n"
+        targets(),
+        "for target in synthetic@host.example.test synthetic@192.0.2.2; do"
     );
-    let steps = String::from_utf8_lossy(&remote.stderr);
-    assert!(
-        steps.contains("dungeon-work ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQ9")
-            && steps.contains("`dungeon -d work key --add FILE.pub`"),
-        "{steps}"
-    );
-    let local = g.run(&["-d", "work", "connect", "opencode", "--remote"]);
-    assert!(String::from_utf8_lossy(&local.stdout).contains("ProxyJump USER@THIS_HOST\n"));
+    getent("host.example.test", "192.0.2.9");
+    assert_eq!(targets(), address_only, "resolves elsewhere");
+    getent("$(id).example.test", "192.0.2.2");
+    assert_eq!(targets(), address_only, "not a host name");
+    let unnamed = g.run_in(&connect, "work/app", &over_ssh[1..]);
+    assert!(!unnamed.status.success() && unnamed.stdout.is_empty());
+
+    // The printed command authorizes the other computer's key over stdin.
+    let mut add = Command::new(env!("CARGO_BIN_EXE_dungeon"))
+        .args(["-d", "work", "key", "--add", "-"])
+        .env_clear()
+        .env("HOME", &g.home)
+        .env("FAKE", &g.fake)
+        .env("PATH", &g.tools)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let line = format!("{key} me\n");
+    std::io::Write::write_all(&mut add.stdin.take().unwrap(), line.as_bytes()).unwrap();
+    assert!(add.wait().unwrap().success());
+    let extra = g.home.join(".config/dungeon/envs/work/extra_keys");
+    assert_eq!(fs::read_to_string(extra).unwrap(), format!("{key}\n"));
     let named = g.run(&["-d", "work", "connect", "opencode"]);
     assert!(named.status.success());
     let work = g.home.join(".config/dungeon/envs/work/ssh_config");
