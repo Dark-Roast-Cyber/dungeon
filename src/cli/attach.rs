@@ -2,12 +2,10 @@
 
 use super::*;
 
-#[cfg(unix)]
 pub(super) const SERVE: &str = r#"umask 077
 pid="$HOME/.dungeon/opencode-serve.pid"
 echo $$ > "$pid"
 exec opencode serve --hostname 127.0.0.1 --port "$1""#;
-#[cfg(unix)]
 pub(super) const STOP_SERVE: &str = r#"pid="$HOME/.dungeon/opencode-serve.pid"
 [ -s "$pid" ] || exit 0
 kill "$(cat "$pid")" 2>/dev/null || true
@@ -17,7 +15,6 @@ pub(super) fn client_path() -> Result<PathBuf> {
     Ok(crate::env::root()?.join("client/bin/opencode"))
 }
 
-#[cfg(unix)]
 pub(super) fn client_version(path: &Path) -> Option<String> {
     let out = std::process::Command::new(path)
         .arg("--version")
@@ -27,7 +24,6 @@ pub(super) fn client_version(path: &Path) -> Option<String> {
     (out.status.success() && !version.is_empty()).then(|| version.to_owned())
 }
 
-#[cfg(unix)]
 pub(super) fn attach_client(guest_version: &str) -> Result<(PathBuf, String)> {
     let client = client_path()?;
     if let Some(version) = client_version(&client)
@@ -74,7 +70,6 @@ pub(super) fn attach_client(guest_version: &str) -> Result<(PathBuf, String)> {
     Ok((client, version))
 }
 
-#[cfg(unix)]
 pub(super) fn attach(guest: &Guest<'_>, port: u16, workdir: &str) -> Result<i32> {
     use std::io::Read;
     let env = guest.env;
@@ -165,7 +160,6 @@ pub(super) fn attach(guest: &Guest<'_>, port: u16, workdir: &str) -> Result<i32>
 }
 
 /// `opencode v2.6.3` and `2.6.3` both compare as `2.6.3`.
-#[cfg(unix)]
 pub(super) fn version_number(text: &str) -> &str {
     text.split_whitespace()
         .last()
@@ -173,13 +167,7 @@ pub(super) fn version_number(text: &str) -> &str {
         .trim_start_matches('v')
 }
 
-#[cfg(not(unix))]
-pub(super) fn attach(_: &Guest<'_>, _: u16, _: &str) -> Result<i32> {
-    Err(Error::new("attach works on Linux only"))
-}
-
 /// True once the authenticated OpenCode API answers through the tunnel.
-#[cfg(unix)]
 pub(super) fn server_ready(port: u16, password: &str) -> bool {
     use std::io::{Read, Write};
     let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) else {
@@ -197,7 +185,6 @@ pub(super) fn server_ready(port: u16, password: &str) -> bool {
 }
 
 /// Let the foreground client receive Ctrl-C while Dungeon survives to clean up.
-#[cfg(unix)]
 pub(super) fn ignore_interrupts() {
     extern "C" fn noop(_: libc::c_int) {}
     // SAFETY: installs an async-signal-safe empty handler; children reset it on exec.

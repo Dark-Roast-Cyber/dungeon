@@ -291,3 +291,47 @@ built with `--build-arg DUNGEON_HOME=$HOME`.
 
 Dungeon tries Podman before Docker. To choose explicitly, run
 `dungeon -d work init --engine docker` before the first launch.
+
+## Windows
+
+Status: built and tested without a real Windows computer so far. See
+[validation](validation.md#windows-through-wsl-2026-12-23).
+
+You need Windows 11 on x64 with WSL. If WSL is missing, Dungeon shows the command that
+installs it. Unpack the Windows archive into a folder of its own, keep `dungeon.exe` and
+`dungeon-linux` together, and add that folder to your `PATH`.
+
+Then use `dungeon` in any terminal, as on Linux. The first run asks, then adds a WSL
+distribution named `dungeon` with Podman, and an entry that starts it when you sign in.
+Your other WSL distributions stay as they are. Commands take Windows paths:
+
+```powershell
+dungeon share C:\src\app
+dungeon                      # in C:\src\app
+dungeon connect              # SSH names for OpenCode Desktop, VS Code and terminals
+```
+
+What differs from Linux:
+
+- **Paths.** `C:\src\app` is `/mnt/c/src/app` in the dungeon. Folders in your home are
+  also at `~`: `C:\Users\you\src` is `~/src`.
+- **Speed.** Folders on Windows drives are slower, and agents can miss changes you make
+  there. For big repositories, keep the code in `\\wsl.localhost\dungeon\home\dungeon`,
+  which Explorer and editors can open.
+- **Staying online.** Dungeons run while you are signed in to Windows and it is awake.
+  After a restart they come back when you sign in, including ones you had stopped.
+- **`connect`** writes the SSH settings itself, in `.ssh\dungeon`, and adds one `Include`
+  line to `.ssh\config`. There is nothing to paste.
+- **OpenCode settings.** They can be imported. Sharing them live does not make the dungeon
+  use them yet.
+- **Not available yet:** connecting from another computer, tab completion, and `attach`.
+
+To remove everything, including all dungeons and any code kept in that distribution:
+
+```powershell
+wsl --unregister dungeon
+reg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v Dungeon /f
+Remove-Item -Recurse $env:LOCALAPPDATA\dungeon, $HOME\.ssh\dungeon
+```
+
+Then delete the `Include dungeon/config` line from `.ssh\config`.

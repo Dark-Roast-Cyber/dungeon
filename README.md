@@ -23,8 +23,8 @@ Dungeon 0.4.0 is a [Linux engineering preview](https://github.com/Dark-Roast-Cyb
 - an OpenSSH client (`ssh`, `ssh-keygen`);
 - optionally npm, if you want Dungeon to manage the host OpenCode client for `attach`.
 
-Only Linux hosts are supported. CI builds the macOS and Windows binaries
-and checks their versions. The Linux x64 archive requires glibc 2.39 or
+Windows support is new and not yet released; see [Windows](docs/guide.md#windows).
+macOS is not supported; CI only builds that binary and checks its version. The Linux x64 archive requires glibc 2.39 or
 newer. On older systems, use the source build below.
 
 **Linux x64 release archive.** Paste this whole block. It stops at the first

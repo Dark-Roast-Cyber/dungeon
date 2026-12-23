@@ -553,7 +553,7 @@ pub(super) fn approve_mount(
         env.name
     );
     ui::warn(EDITS_REAL_FILES);
-    settings_warning(env, project);
+    folder_warnings(env, project);
     if *state != State::Absent {
         eprintln!("{RESTARTS}");
     }
@@ -567,7 +567,12 @@ pub(super) fn approve_mount(
 pub(super) const EDITS_REAL_FILES: &str = "Agents edit your real files there, not a copy.";
 
 /// What sharing a settings directory means beyond sharing source code.
-pub(super) fn settings_warning(env: &Env, project: &crate::env::Project) {
+pub(super) fn folder_warnings(env: &Env, project: &crate::env::Project) {
+    if project.mode != Mode::Copy
+        && let Some(advice) = crate::windows::inside::slow_folder(&project.path)
+    {
+        ui::later(&advice);
+    }
     if !crate::env::is_settings(&project.path) || project.mode == Mode::Copy {
         return;
     }
@@ -603,7 +608,7 @@ pub(super) fn offer_folder(env: &mut Env, cwd: Option<&Path>) -> Result<()> {
     ui::warn(EDITS_REAL_FILES);
     if import::confirm("Type yes to share it, or press Enter to skip: ")? {
         let project = env.add_project(dir, None, Mode::Live)?.clone();
-        settings_warning(env, &project);
+        folder_warnings(env, &project);
     }
     Ok(())
 }

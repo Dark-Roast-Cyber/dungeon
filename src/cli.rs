@@ -1,3 +1,5 @@
+//! Runs the typed command: picks the dungeon it means and dispatches to `cli/*.rs`.
+
 mod args;
 mod attach;
 mod completion;
@@ -33,7 +35,7 @@ pub(crate) fn run() -> Result<i32> {
     clap_complete::CompleteEnv::with_factory(Cli::command)
         .var(COMPLETE)
         .complete();
-    let cli = Cli::from_arg_matches(&Cli::command().override_help(HELP).get_matches())
+    let cli = Cli::from_arg_matches(&Cli::command().override_help(crate::HELP).get_matches())
         .unwrap_or_else(|e| e.exit());
     if let Some(Cmd::Help { all, command }) = &cli.command {
         return help(*all, command);
@@ -193,7 +195,7 @@ fn help(all: bool, names: &[String]) -> Result<i32> {
             .ok_or_else(|| Error::new(format!("no command {name:?}; see `dungeon help --all`")))?;
     }
     if names.is_empty() && !all {
-        print!("{HELP}");
+        print!("{}", crate::HELP);
         return Ok(0);
     }
     let text = command.render_help();
@@ -390,6 +392,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             print_own_key(env);
             Ok(0)
         }
+        Cmd::Code { .. } if crate::windows::home().is_some() => connect_windows(env, &cwd),
         Cmd::Code { path } => {
             require_ssh(env)?;
             let shared = crate::env::root()?.join("ssh_config");
@@ -512,13 +515,8 @@ fn on_path(program: &str) -> bool {
             let Ok(meta) = dir.join(program).metadata() else {
                 return false;
             };
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                meta.is_file() && meta.permissions().mode() & 0o111 != 0
-            }
-            #[cfg(not(unix))]
-            meta.is_file()
+            use std::os::unix::fs::PermissionsExt;
+            meta.is_file() && meta.permissions().mode() & 0o111 != 0
         })
     })
 }
@@ -582,7 +580,7 @@ fn shell_word(text: &str) -> String {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     #[test]
     fn agent_menu_accepts_numbers_names_and_enter() {
@@ -634,7 +632,6 @@ mod tests {
             "'/home/me/my cfg/envs/w/ssh_config'"
         );
         assert!(super::shell_path(std::path::Path::new("/a/\x1b[31m")).is_none());
-        #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt;
             let lossy = std::ffi::OsStr::from_bytes(b"/k/\xff");

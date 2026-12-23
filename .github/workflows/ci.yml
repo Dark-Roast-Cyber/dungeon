@@ -64,6 +64,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - run: cargo clippy --locked -- -D warnings
+        if: runner.os == 'Windows'
       - run: cargo build --release --locked
       - run: target/release/dungeon --version
         if: runner.os != 'Windows'
@@ -79,16 +81,12 @@ jobs:
           cp target/release/dungeon LICENSE README.md dist/package/
           cp target/release/dungeon "dist/native/${{ matrix.target }}/dungeon"
           tar -C dist/package -czf "dist/dungeon-${version}-${{ matrix.target }}.tar.gz" dungeon LICENSE README.md
-      - name: Package Windows archive
+      - name: Collect the Windows program
         if: matrix.archive == 'zip'
-        shell: pwsh
+        shell: bash
         run: |
-          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
-          New-Item -ItemType Directory -Force -Path dist/package | Out-Null
-          New-Item -ItemType Directory -Force -Path "dist/native/${{ matrix.target }}" | Out-Null
-          Copy-Item target/release/dungeon.exe,LICENSE,README.md dist/package/
-          Copy-Item target/release/dungeon.exe "dist/native/${{ matrix.target }}/dungeon.exe"
-          Compress-Archive -Path dist/package/* -DestinationPath "dist/dungeon-$version-${{ matrix.target }}.zip"
+          mkdir -p "dist/native/${{ matrix.target }}"
+          cp target/release/dungeon.exe "dist/native/${{ matrix.target }}/"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-${{ matrix.target }}
@@ -114,6 +112,16 @@ jobs:
           pattern: native-*
           path: dist
           merge-multiple: true
+      - name: Package Windows archive
+        run: |
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          sh scripts/package-windows.sh dist/native/win32-x64/dungeon.exe dist/native/linux-x64/dungeon "dist/dungeon-$version-win32-x64.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-archive
+          path: dist/dungeon-*-win32-x64.zip
+          if-no-files-found: error
+          retention-days: 7
       - run: node npm/stage-packages.mjs dist/native npm/staged
       - name: Pack staged npm packages
         shell: bash

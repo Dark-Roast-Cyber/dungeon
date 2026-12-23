@@ -84,13 +84,16 @@ pub(crate) fn fingerprint(env: &Env) -> Option<String> {
 }
 
 pub(crate) fn render_config(env: &Env) -> String {
-    let quote = |p: PathBuf| format!("\"{}\"", p.display());
+    let text = |path: PathBuf| path.display().to_string();
+    render_host(env, &text(key_path(env)), &text(known_hosts(env)))
+}
+
+/// The `Host` block for a dungeon, with these paths of its key and pinned host key.
+pub(crate) fn render_host(env: &Env, key: &str, known: &str) -> String {
     format!(
-        "Host {alias}\n  HostName 127.0.0.1\n  Port {port}\n  User dungeon\n  IdentityFile {key}\n  IdentitiesOnly yes\n  IdentityAgent none\n  UserKnownHostsFile {known}\n  StrictHostKeyChecking yes\n  CheckHostIP no\n  PreferredAuthentications publickey\n  PasswordAuthentication no\n  KbdInteractiveAuthentication no\n  ForwardAgent no\n  ForwardX11 no\n",
+        "Host {alias}\n  HostName 127.0.0.1\n  Port {port}\n  User dungeon\n  IdentityFile \"{key}\"\n  IdentitiesOnly yes\n  IdentityAgent none\n  UserKnownHostsFile \"{known}\"\n  StrictHostKeyChecking yes\n  CheckHostIP no\n  PreferredAuthentications publickey\n  PasswordAuthentication no\n  KbdInteractiveAuthentication no\n  ForwardAgent no\n  ForwardX11 no\n",
         alias = alias(env),
         port = env.config.ssh_port,
-        key = quote(key_path(env)),
-        known = quote(known_hosts(env)),
     )
 }
 
@@ -103,7 +106,9 @@ pub(crate) fn write_config(env: &Env) -> Result<()> {
         root.join("ssh_config").display(),
         root.display()
     );
-    write_private(&root.join("ssh_config"), include.as_bytes())
+    write_private(&root.join("ssh_config"), include.as_bytes())?;
+    crate::windows::ssh::refresh();
+    Ok(())
 }
 
 /// Validate a guest host key line read through the engine.
@@ -599,7 +604,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn key_choices_skip_symlinks_and_files_without_exactly_one_ed25519_key() {
         let dir = tempfile::tempdir().unwrap();

@@ -35,7 +35,10 @@ export function stagePackages(nativeRoot, outputRoot) {
     cpSync(resolve("LICENSE"), join(packageDir, "LICENSE"));
     cpSync(resolve("README.md"), join(packageDir, "README.md"));
 
-    if (target !== "win32-x64") {
+    if (target === "win32-x64") {
+      // dungeon.exe runs the Linux program in WSL and expects it next to itself.
+      cpSync(join(nativeRoot, "linux-x64", "dungeon"), join(binDir, "dungeon-linux"));
+    } else {
       chmodSync(join(binDir, binary), 0o755);
     }
   }

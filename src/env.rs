@@ -368,7 +368,6 @@ pub(crate) fn validate_name(name: &str) -> Result<()> {
 pub(crate) fn private_dir(path: &Path) -> Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
-    #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(path)?;
     Ok(())
@@ -499,7 +498,7 @@ impl Env {
     /// below home, target), so `~` paths match the host too. Hidden directories hold the guest's own
     /// settings, and a project inside another one is already reachable.
     fn home_links(&self) -> Vec<(String, String)> {
-        let home = host_home();
+        let home = user_home();
         if Path::new(guest_home()) == home {
             return vec![];
         }
@@ -703,12 +702,20 @@ pub(crate) fn workspace_path(project: &Project) -> String {
 
 /// A host path for display, with `~` for the home.
 pub(crate) fn tilde(path: &Path) -> String {
-    let text = match path.strip_prefix(host_home()) {
+    let text = match path.strip_prefix(user_home()) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
         Ok(rest) => format!("~/{}", rest.display()),
         Err(_) => path.display().to_string(),
     };
     crate::ui::clean(&text)
+}
+
+/// The home the user knows as `~`: the Windows one behind `dungeon.exe`, where
+/// Dungeon itself lives in another home in Linux.
+pub(crate) fn user_home() -> PathBuf {
+    crate::windows::home()
+        .map(|home| fs::canonicalize(&home).unwrap_or(home))
+        .unwrap_or_else(host_home)
 }
 
 /// The host home as project paths spell it (they are canonical).
@@ -839,7 +846,7 @@ pub(crate) fn check_project_path(path: &Path) -> Result<()> {
         )));
     }
     let home = home()?;
-    if home.starts_with(path) {
+    if home.starts_with(path) || user_home().starts_with(path) {
         return Err(Error::new(format!(
             "{shown} cannot be shared: that would give agents your whole home. Share a folder inside it"
         )));
@@ -857,6 +864,7 @@ pub(crate) fn check_project_path(path: &Path) -> Result<()> {
         ".ssh",
         ".gnupg",
         ".aws",
+        ".azure",
         ".docker",
         ".kube",
         ".cache",
@@ -869,10 +877,12 @@ pub(crate) fn check_project_path(path: &Path) -> Result<()> {
         ".local/share/containers",
         ".local/share/keyrings",
         ".local/state/opencode",
+        // Program data and logins on Windows.
+        "AppData",
     ];
     // These hold logins themselves; directories below them can be shared.
     const LOGINS: &[&str] = &[".claude", ".codex"];
-    let homes = [home.clone(), host_home()];
+    let homes = [home.clone(), host_home(), user_home()];
     let refused = homes.iter().any(|home| {
         PRIVATE
             .iter()
@@ -894,7 +904,7 @@ pub(crate) fn check_project_path(path: &Path) -> Result<()> {
 /// True for a directory of settings, such as `~/.config/opencode`, that programs
 /// on the host load.
 pub(crate) fn is_settings(path: &Path) -> bool {
-    path.strip_prefix(host_home())
+    path.strip_prefix(user_home())
         .ok()
         .and_then(|rest| rest.to_str())
         .is_some_and(|rest| rest.starts_with('.'))

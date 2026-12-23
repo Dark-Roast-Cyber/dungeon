@@ -47,6 +47,14 @@ New options follow [#19](https://github.com/Dark-Roast-Cyber/dungeon/issues/19):
 closed, typed fields in the existing configuration, shown before they apply and
 never granted by project content.
 
+7. **Windows on a real computer.** Run the `Windows live` workflow, then check a dungeon
+   that stays online for days, sign-in after a restart, OpenCode Desktop, and the speed of
+   a repository on `C:`. After that: connecting from another computer, PowerShell
+   completion and live OpenCode settings.
+8. **Restart with Podman before 5.8.** Its `podman-restart.service` starts only `always`
+   containers, so dungeons there stay stopped after a reboot although `config boot`
+   reports success. The Windows setup works around it; Linux hosts need a check.
+
 ## Open questions
 
 - **Shared logins across dungeons.** Only through a harness's supported

@@ -26,6 +26,7 @@ developer / VS Code / host OpenCode UI
 - `update`: rebuild the source-installed CLI using its installer receipt.
 - `copy`: safe-mode project copy (`--safe`, `project add --copy`), its hash baseline, refresh and reviewed write-back, all walked without following symlinks.
 - `ui`: stderr rendering only: headings, progress for long commands, the import review.
+- `windows/`: Dungeon on Windows; see [below](#windows). It holds all of `dungeon.exe`.
 - `image/`: the guest recipe (`Containerfile`, `sshd_config`, `entrypoint`, `session`, `tmux.conf`),
   embedded in the binary and written to a temporary build context.
 
@@ -145,6 +146,29 @@ are deferred, not implemented. A future option must fail closed:
 - shown in `status` as requested and effective;
 - documented as available only after live validation is recorded in
   [validation](validation.md).
+
+## Windows
+
+`dungeon.exe` is a front end for the same Linux program. `src/windows/mod.rs` has the
+overview. `front.rs` creates the WSL distribution `dungeon` from Ubuntu 26.04, runs
+`setup.sh` in it, and repeats that script whenever the shipped files change, without
+restarting anything. It passes each command on as one encoded word holding the arguments,
+the folder and the Windows home. The Linux program decodes it and starts itself again
+with `DUNGEON_WINDOWS_HOME` set, which is how the rest of the code knows about Windows:
+
+- `cli/args.rs` translates path arguments only; arguments for an agent stay untouched.
+- `env::user_home` is the Windows home. It is `~` in messages, the source of imports, and
+  protected like the Linux home.
+- `connect` writes `~/.ssh/dungeon` in the Windows home, and `up`, `key` and `destroy`
+  keep it current.
+
+WSL stops a distribution shortly after its last `wsl.exe` ends, even with services running.
+So each command leaves a windowless `wsl.exe` running `keep-awake`, of which one stays
+until no container and no command runs. WSL's own idle timeouts are not changed because
+they apply to all distributions.
+
+The alternative, WSL's built-in containers (`wslc`), would be a second engine with
+unconfirmed support for the options Dungeon needs.
 
 ## Guest image
 

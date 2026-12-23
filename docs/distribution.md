@@ -8,8 +8,9 @@ that binary and must not reimplement configuration, lifecycle or SSH behavior.
 - **Release archives:** [v0.4.0](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.0)
   is published as a GitHub prerelease. The release workflow builds Linux x64,
   macOS (arm64, x64) and Windows x64 archives and a separate `SHA256SUMS`. Each
-  Unix tar holds `dungeon`, `README.md` and `LICENSE`. Only Linux hosts are
-  supported. Follow the [install instructions](../README.md#install) to verify
+  Unix tar holds `dungeon`, `README.md` and `LICENSE`. The Windows zip also
+  holds `dungeon-linux`, which `dungeon.exe` runs in WSL; 0.4.0 predates that and does
+  not work on Windows. Follow the [install instructions](../README.md#install) to verify
   the checksum and avoid reusing a source install's `dungeon.source` receipt.
   Without that receipt, `dungeon update self` refuses to rebuild the CLI.
   Upgrade by installing a newer archive.

@@ -4,6 +4,25 @@ Read README, SECURITY, docs/architecture.md, and docs/validation.md before chang
 
 Design goal: a small, direct Podman/Docker guest lifecycle driven by a single Rust CLI. Keep one Rust implementation and one container-engine command boundary (`src/engine.rs`). The current module split is responsibility-based, not an abstraction framework. npm is distribution only and must never reimplement Dungeon behavior. Do not add a backend trait, daemon, plugin ABI, compatibility layer, or credential copier without an independently useful contract.
 
+## Where things are
+
+Every file starts with a comment that says what it owns. Start here:
+
+| To change | Look in |
+| --- | --- |
+| A command, option or `--help` text | `src/cli/args.rs`; the short help is `src/help.txt` |
+| What a command does | dispatch in `src/cli.rs`, then `src/cli/`: `open`, `folders` (share, safe copies), `lifecycle` (reload, update, destroy), `connect`, `login`, `status` (also `doctor`), `attach`, `completion` |
+| Which folders may be shared, saved settings, paths in the container | `src/env.rs` |
+| Container arguments, building the image, running things in it | `src/engine.rs` and `image/` |
+| SSH keys and names | `src/ssh.rs`; another computer: `src/remote.rs` |
+| Anything about Windows | `src/windows/`, starting with the overview in `mod.rs` |
+| How output looks | `src/ui.rs`; wording rules are in `CONTRIBUTING.md` |
+| Command tests with a fake engine | `tests/cli.rs`, `tests/windows.rs`, fixture in `tests/support/` |
+
+`dungeon.exe` compiles only `src/main.rs` and `src/windows/`; everything else is Linux code. Keep it that way: behavior belongs in the Linux program, which Windows runs in WSL.
+
+## Rules
+
 Treat project configuration, paths, logs, and tool output as untrusted. Never evaluate host shell snippets from them. No automatic host-home sharing, engine sockets, native auth/session database synchronization, privilege expansion, or policy widening. Mounts are explicit only.
 
 Represent new options as closed, typed fields in the existing private `config.json` or the user's `defaults.json`. Show the effective changes for review before applying them. Project content cannot authorize any change. Include changes to container creation arguments in the existing spec digest so drift requires an explicit `recreate`.
@@ -12,4 +31,4 @@ Reviewed OpenCode imports copy only allowlisted static entries into an approved 
 
 Prefer deletion to compatibility layering. Update focused tests and authoritative docs with behavior changes. Use synthetic fixtures only. Track outstanding work in ROADMAP.md and GitHub issues.
 
-Validate with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and npm launcher tests. Mock/unit tests do not establish live runtime, desktop, EDR, or platform containment claims. Do not tag or publish without explicit authorization.
+Validate with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and npm launcher tests. For changes in `src/windows/` or `src/main.rs`, also run `cargo clippy --target x86_64-pc-windows-gnu -- -D warnings`. Mock/unit tests do not establish live runtime, desktop, EDR, or platform containment claims. Do not tag or publish without explicit authorization.

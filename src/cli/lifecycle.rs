@@ -471,6 +471,7 @@ pub(super) fn destroy(guest: &Guest<'_>, yes: bool) -> Result<i32> {
     guest.remove_container()?;
     guest.remove_volume()?;
     std::fs::remove_dir_all(&env.dir)?;
+    crate::windows::ssh::refresh();
     ui::ok(&format!("Deleted dungeon {:?}.", env.name));
     let mut defaults = Defaults::load()?;
     if defaults.forget(&env.name) {

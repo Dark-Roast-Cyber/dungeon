@@ -72,7 +72,11 @@ fn destination(user: &str, host: &str, port: u16) -> String {
 }
 
 /// How to open each selected agent, and VS Code, once `ssh ALIAS` works.
-fn openings(harnesses: &[Harness], alias: &str, folder: &str) -> Vec<(&'static str, String)> {
+pub(crate) fn openings(
+    harnesses: &[Harness],
+    alias: &str,
+    folder: &str,
+) -> Vec<(&'static str, String)> {
     let mut rows = Vec::new();
     let terminal = |agent: Harness| {
         let command = agent.command();

@@ -868,7 +868,6 @@ impl<'a> Guest<'a> {
     }
 
     /// Start a detached guest process with selected variables from Dungeon's environment.
-    #[cfg(unix)]
     pub(crate) fn spawn_detached(
         &self,
         script: &str,
@@ -1031,7 +1030,6 @@ pub(crate) fn exit_code(status: ExitStatus) -> i32 {
     if let Some(code) = status.code() {
         return code;
     }
-    #[cfg(unix)]
     if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
         return 128 + signal;
     }
@@ -1049,7 +1047,6 @@ fn path_text(path: &std::path::Path) -> Result<&str> {
         })
 }
 
-#[cfg(unix)]
 pub(crate) fn host_ids() -> Result<(u32, u32)> {
     // SAFETY: getuid/getgid have no preconditions and cannot fail.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
@@ -1059,12 +1056,7 @@ pub(crate) fn host_ids() -> Result<(u32, u32)> {
     Ok((uid, gid))
 }
 
-#[cfg(not(unix))]
-pub(crate) fn host_ids() -> Result<(u32, u32)> {
-    Err(Error::new("dungeons run on Linux only"))
-}
-
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::env::{Config, Project, SCHEMA};

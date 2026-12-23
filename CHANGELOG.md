@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Windows, not yet tried on a real computer: `dungeon.exe` sets up its own WSL
+  distribution and runs the same commands there, with Windows paths. See the
+  [guide](docs/guide.md#windows).
 - Changed: projects appear at their host path in the guest, and the guest's own home
   has the host home's path, so `~/PATH`, Git worktrees and copied paths work on both
   sides. `/workspace/NAME` and `/home/dungeon` remain as links. Existing dungeons

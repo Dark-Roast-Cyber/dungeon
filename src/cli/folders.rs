@@ -78,7 +78,7 @@ pub(super) fn share(
     if mode == Mode::Live {
         ui::warn(EDITS_REAL_FILES);
     }
-    settings_warning(&env, &project);
+    folder_warnings(&env, &project);
     let guest = Guest::new(&env);
     if existed && guest.state()?.0 != State::Absent {
         eprintln!("{RESTARTS}");
@@ -178,7 +178,7 @@ pub(super) fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
                 );
             } else {
                 env.save()?;
-                settings_warning(&env, &project);
+                folder_warnings(&env, &project);
             }
             eprintln!(
                 "Added {} ({}). The dungeon sees it after {}.",

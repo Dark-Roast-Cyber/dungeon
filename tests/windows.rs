@@ -1,0 +1,122 @@
+//! Commands as `dungeon.exe` passes them to the Linux program, with a folder standing in
+//! for the Windows drives. `src/windows/front.rs` tests the other half; neither
+//! establishes behavior on Windows itself.
+#![cfg(target_os = "linux")]
+
+mod support;
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Output;
+use support::Fixture;
+
+struct Windows {
+    linux: Fixture,
+    home: PathBuf,
+}
+
+impl Windows {
+    fn new() -> Self {
+        let linux = Fixture::new();
+        let home = linux.root.join("drives/c/Users/Me");
+        for dir in ["src/app", ".ssh", "AppData/Local"] {
+            fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        Self { linux, home }
+    }
+
+    fn run(&self, cwd: &str, args: &[&str]) -> Output {
+        let request = serde_json::json!({
+            "args": args, "cwd": cwd, "home": r"C:\Users\me", "vars": {},
+            "drives": self.linux.root.join("drives"),
+        });
+        let word = data_encoding::BASE64URL_NOPAD.encode(request.to_string().as_bytes());
+        self.linux.run(&["--from-windows", &word])
+    }
+
+    fn ok(&self, cwd: &str, args: &[&str]) -> String {
+        let out = self.run(cwd, args);
+        let text = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {text}");
+        text.into_owned()
+    }
+
+    fn err(&self, args: &[&str]) -> String {
+        let out = self.run(r"C:\", args);
+        assert!(!out.status.success(), "{args:?}");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    }
+
+    fn ssh(&self, name: &str) -> String {
+        fs::read_to_string(self.home.join(".ssh").join(name)).unwrap()
+    }
+}
+
+#[test]
+fn folders_are_named_the_windows_way() {
+    let w = Windows::new();
+    // Relative to the folder it was typed in, in whatever letter case.
+    let text = w.ok(r"c:\users\ME\src", &["share", r".\app", "--yes"]);
+    assert!(text.contains("Shared ~/src/app"), "{text}");
+    assert!(text.contains("more slowly"), "{text}");
+    let text = w.ok(r"C:\", &["share", r"~\SRC\APP", "--yes"]);
+    assert!(text.contains("already shared"), "{text}");
+    w.ok(r"C:\", &["unshare", r"C:\Users\Me\src\app"]);
+    // An unreachable current folder does not stop other commands.
+    assert!(w.ok(r"\\server\x", &["status"]).contains("cannot reach"));
+}
+
+#[test]
+fn private_windows_folders_are_refused() {
+    let w = Windows::new();
+    for path in [
+        "~",
+        r"C:\",
+        r"c:\USERS",
+        r"C:\users\me\.SSH",
+        r"~\appdata\Local",
+    ] {
+        let error = w.err(&["share", path, "--yes"]);
+        assert!(error.contains("cannot be shared"), "{path}: {error}");
+    }
+    assert!(w.err(&["share", r"\\server\x"]).contains("on the network"));
+}
+
+#[test]
+fn connect_sets_up_ssh_for_windows_programs_and_keeps_it_current() {
+    let w = Windows::new();
+    fs::write(w.home.join(".ssh/config"), "Host *\n  User other\n").unwrap();
+    w.ok(r"C:\", &["share", r"~\src\app", "--yes"]);
+    w.ok(r"C:\", &["up"]);
+    assert!(
+        !w.home.join(".ssh/dungeon").exists(),
+        "set up only when asked"
+    );
+    for _ in 0..2 {
+        let text = w.ok(r"C:\", &["connect", "local"]);
+        assert!(
+            text.contains("VS Code") && text.contains("dungeon-default"),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        w.ssh("config"),
+        "Include dungeon/config\n\nHost *\n  User other\n"
+    );
+    let config = w.ssh("dungeon/config");
+    assert!(config.contains("Host dungeon-default\n"), "{config}");
+    assert!(
+        config.contains(r#"IdentityFile "~/.ssh/dungeon/default""#),
+        "{config}"
+    );
+    assert_eq!(w.ssh("dungeon/default"), "synthetic-private\n");
+    assert!(
+        w.ssh("dungeon/default.known_hosts")
+            .starts_with("[127.0.0.1]:")
+    );
+
+    assert!(w.err(&["connect", "remote"]).contains("not supported yet"));
+    w.ok(r"C:\", &["destroy", "--yes"]);
+    assert!(!w.home.join(".ssh/dungeon/default").exists());
+    assert!(!w.ssh("dungeon/config").contains("Host "));
+}

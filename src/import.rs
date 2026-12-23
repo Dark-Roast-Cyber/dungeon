@@ -75,7 +75,10 @@ pub(crate) fn unloadable(env: &Env) -> Vec<String> {
 }
 
 pub(crate) fn source_dir() -> Result<PathBuf> {
-    Ok(config_home()?.join("opencode"))
+    Ok(match crate::windows::home() {
+        Some(home) => home.join(".config/opencode"),
+        None => config_home()?.join("opencode"),
+    })
 }
 
 /// Names that are never copied, wherever they appear.
@@ -121,7 +124,7 @@ impl Selection {
     /// is not shared with the guest. OpenCode would retry loading it forever.
     /// Only literal imports are found; nothing is executed.
     fn leave_out_broken(&mut self, source: &Path, env: &Env) -> Result<()> {
-        let home = crate::env::home()?;
+        let home = crate::env::user_home();
         let mut broken = std::collections::BTreeMap::new();
         for (rel, _) in &self.files {
             let mut parts = rel.components();
@@ -566,7 +569,7 @@ pub(crate) fn remove(env: &mut Env) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -319,7 +319,6 @@ pub(crate) fn refresh(source: &Path, copy: &Path, baseline: &mut Manifest) -> Re
 
 /// Copy `rel` from one tree to the other, or remove it there when `expected`
 /// is `None`. Neither side's symlinks are followed.
-#[cfg(unix)]
 fn transfer(from: &Path, to: &Path, rel: &str, expected: Option<&str>) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let (target_dir, name) = open_parent(to, rel, expected.is_some())?;
@@ -348,11 +347,6 @@ fn transfer(from: &Path, to: &Path, rel: &str, expected: Option<&str>) -> Result
         .set_permissions(fs::Permissions::from_mode(mode))?;
     temp.persist(&target).map_err(|e| e.error)?;
     Ok(())
-}
-
-#[cfg(not(unix))]
-fn transfer(_: &Path, _: &Path, _: &str, _: Option<&str>) -> Result<()> {
-    Err(Error::new("project write-back needs a Linux host"))
 }
 
 /// Names that look like credentials or secrets. They are never copied.
@@ -413,7 +407,6 @@ pub(crate) fn copy_project(source: &Path, target: &Path) -> Result<Report> {
     Ok(report)
 }
 
-#[cfg(unix)]
 pub(crate) fn open_dir(path: &Path) -> std::io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     OpenOptions::new()
@@ -422,7 +415,6 @@ pub(crate) fn open_dir(path: &Path) -> std::io::Result<File> {
         .open(path)
 }
 
-#[cfg(unix)]
 pub(crate) fn open_file(path: &Path) -> std::io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     OpenOptions::new()
@@ -431,25 +423,9 @@ pub(crate) fn open_file(path: &Path) -> std::io::Result<File> {
         .open(path)
 }
 
-#[cfg(not(unix))]
-pub(crate) fn open_dir(_: &Path) -> std::io::Result<File> {
-    Err(std::io::Error::other("project copies need a Linux host"))
-}
-
-#[cfg(not(unix))]
-pub(crate) fn open_file(_: &Path) -> std::io::Result<File> {
-    Err(std::io::Error::other("project copies need a Linux host"))
-}
-
 /// Resolve names relative to an open directory rather than a racy path.
 pub(crate) fn fd_path(dir: &File) -> PathBuf {
-    #[cfg(unix)]
     let fd = std::os::fd::AsRawFd::as_raw_fd(dir);
-    #[cfg(not(unix))]
-    let fd = {
-        let _ = dir;
-        -1
-    };
     PathBuf::from(format!("/proc/self/fd/{fd}"))
 }
 
@@ -527,7 +503,6 @@ fn walk(dir: &File, rel: &Path, out: &Path, depth: usize, report: &mut Report) -
                 .open(out.join(&name))?;
             report.bytes += std::io::copy(&mut file, &mut target)?;
             report.files += 1;
-            #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
                 let mode = file.metadata()?.permissions().mode() & 0o755;

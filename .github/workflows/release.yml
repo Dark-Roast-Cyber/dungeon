@@ -66,14 +66,12 @@ jobs:
           mkdir -p dist/package
           cp target/release/dungeon LICENSE README.md dist/package/
           tar -C dist/package -czf "dist/dungeon-${version}-${{ matrix.target }}.tar.gz" dungeon LICENSE README.md
-      - name: Package Windows archive
+      - name: Collect the Windows program
         if: matrix.archive == 'zip'
-        shell: pwsh
+        shell: bash
         run: |
-          $version = $env:GITHUB_REF_NAME.TrimStart('v')
-          New-Item -ItemType Directory -Force -Path dist/package | Out-Null
-          Copy-Item target/release/dungeon.exe,LICENSE,README.md dist/package/
-          Compress-Archive -Path dist/package/* -DestinationPath "dist/dungeon-$version-${{ matrix.target }}.zip"
+          mkdir -p dist
+          cp target/release/dungeon.exe "dist/dungeon-${{ matrix.target }}.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ matrix.target }}
@@ -101,6 +99,15 @@ jobs:
           pattern: release-*
           path: dist
           merge-multiple: true
+      - name: Package Windows archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          mkdir linux
+          tar -xzf "dist/dungeon-$version-linux-x64.tar.gz" -C linux dungeon
+          sh scripts/package-windows.sh dist/dungeon-win32-x64.exe linux/dungeon "dist/dungeon-$version-win32-x64.zip"
+          rm dist/dungeon-win32-x64.exe
       - name: Create checksums
         shell: bash
         run: |

@@ -1,34 +1,13 @@
 //! Command-line arguments and the everyday help text.
 
 use super::*;
+use crate::windows::inside;
+use clap::builder::{OsStringValueParser, TypedValueParser};
 
-/// The everyday commands. `dungeon help --all` lists everything.
-pub(super) const HELP: &str = "\
-A persistent container for your coding agents
-
-Usage: dungeon [PATH]        open your agent, here or in PATH
-
-  share PATH     share a folder with the dungeon (--read-only to protect it)
-  unshare PATH   stop sharing it
-  connect        use it from desktop apps, VS Code or another computer
-  status         what is running, shared and signed in
-  reload         restart it to apply changes
-  update         update the agents and the system
-  stop           stop it; everything is kept
-
-Safe mode, on a private copy of a folder:
-  dungeon --safe PATH, then: diff, apply or discard
-
-Options:
-  -d NAME        use another dungeon, with its own home and logins
-  --agent NAME   open opencode, claude or codex
-  -y, --yes      skip approval prompts; stopping running work still asks
-  -v, --verbose  show full build and install output
-
-Options of one command:  dungeon COMMAND --help
-Everything:              dungeon help --all
-Tab completion:          dungeon completion install
-";
+/// A file or folder; on Windows it may be typed the Windows way.
+fn path_argument() -> impl TypedValueParser<Value = PathBuf> {
+    OsStringValueParser::new().try_map(|text| inside::path_argument(text).map_err(Error::new))
+}
 
 #[derive(Parser)]
 #[command(
@@ -79,7 +58,7 @@ pub(super) struct Cli {
     #[arg(long)]
     pub(super) safe: bool,
     /// Folder to open; it is shared only when named here (or with `share`)
-    #[arg(value_hint = clap::ValueHint::DirPath)]
+    #[arg(value_hint = clap::ValueHint::DirPath, value_parser = path_argument())]
     pub(super) path: Option<PathBuf>,
     #[command(subcommand)]
     pub(super) command: Option<Cmd>,
@@ -112,7 +91,7 @@ pub(super) enum Cmd {
     )]
     Share {
         /// Folder to share. Share it again to change its access
-        #[arg(value_hint = clap::ValueHint::DirPath)]
+        #[arg(value_hint = clap::ValueHint::DirPath, value_parser = path_argument())]
         path: PathBuf,
         /// Let the dungeon read the folder but not change it
         #[arg(long, alias = "readonly")]
@@ -128,7 +107,7 @@ pub(super) enum Cmd {
     #[command(arg_required_else_help = true)]
     Unshare {
         /// Folder, or its name in `dungeon project list`
-        #[arg(add = ArgValueCandidates::new(shared_folders))]
+        #[arg(add = ArgValueCandidates::new(shared_folders), value_parser = inside::folder_argument)]
         path: String,
     },
     /// Use this dungeon from apps and terminals on this or another computer
@@ -228,7 +207,7 @@ pub(super) enum Cmd {
         #[arg(long, value_enum)]
         engine: Option<EngineChoice>,
         /// Folder to share read/write (repeatable)
-        #[arg(long = "project", value_name = "PATH")]
+        #[arg(long = "project", value_name = "PATH", value_parser = path_argument())]
         projects: Vec<PathBuf>,
         /// Use a custom image built FROM Dungeon's own image
         #[arg(long)]
@@ -334,6 +313,7 @@ pub(super) enum Cmd {
         #[arg(
             long,
             value_name = "FILE.pub",
+            value_parser = path_argument(),
             num_args = 0..=1,
             conflicts_with_all = ["rotate", "clear_extra"]
         )]
@@ -423,6 +403,7 @@ pub(super) enum ProjectCmd {
     #[command(arg_required_else_help = true)]
     Add {
         /// Folder to share
+        #[arg(value_parser = path_argument())]
         path: PathBuf,
         /// Name for Dungeon commands (default: folder name)
         #[arg(long)]
@@ -438,6 +419,7 @@ pub(super) enum ProjectCmd {
     #[command(arg_required_else_help = true)]
     Remove {
         /// Folder, or its name in `dungeon project list`
+        #[arg(value_parser = inside::folder_argument)]
         project: String,
         /// Required for a copy: delete the copy and any changes in it
         #[arg(long)]
@@ -478,7 +460,7 @@ pub(super) enum ConnectCmd {
     /// Setup (optional): allow your own Ed25519 key (same as `key --add`)
     Key {
         /// Public key file (default: choose from ~/.ssh)
-        #[arg(value_name = "FILE.pub")]
+        #[arg(value_name = "FILE.pub", value_parser = path_argument())]
         file: Option<PathBuf>,
     },
 }

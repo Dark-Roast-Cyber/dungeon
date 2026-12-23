@@ -427,7 +427,7 @@ fn build_step(line: &str) -> Option<(u32, u32)> {
     (n >= 1 && n <= m).then_some((n, m))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

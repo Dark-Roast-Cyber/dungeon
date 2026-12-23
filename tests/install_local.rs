@@ -1,3 +1,4 @@
+//! `scripts/install-local.sh` and `dungeon update self`, against a throwaway checkout.
 #![cfg(target_os = "linux")]
 
 use std::fs;

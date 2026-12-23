@@ -5,6 +5,9 @@ use super::*;
 /// Menu order: the preferred client from `defaults.json` first.
 pub(super) fn menu_order(preferred: Option<Client>) -> Vec<Client> {
     let mut order: Vec<Client> = Client::MENU.to_vec();
+    if crate::windows::home().is_some() {
+        order.retain(|c| *c != Client::Remote);
+    }
     if let Some(first) = preferred {
         order.retain(|c| *c != first);
         order.insert(0, first);
@@ -22,7 +25,7 @@ pub(super) fn choose_public_key(name: &str, authorized: &str) -> Result<ssh::Pub
             "choosing a key needs a terminal. To name one instead, run {add}"
         )));
     }
-    let dir = crate::env::home()?.join(".ssh");
+    let dir = crate::env::user_home().join(".ssh");
     let keys = ssh::public_keys(&dir);
     if keys.is_empty() {
         return Err(Error::new(format!(
@@ -112,6 +115,15 @@ pub(super) fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
         guest.up()?;
     }
     match to {
+        ConnectCmd::Remote if crate::windows::home().is_some() => Err(Error::new(format!(
+            "reaching a dungeon on Windows from another computer is not supported yet. On this computer, use {}",
+            hint(name, "connect local")
+        ))),
+        ConnectCmd::Local | ConnectCmd::Opencode | ConnectCmd::Vscode { .. } | ConnectCmd::Info
+            if crate::windows::home().is_some() =>
+        {
+            connect_windows(env, &open_folder(env))
+        }
         ConnectCmd::Remote => connect_computer(&guest, true, &open_folder(env)),
         ConnectCmd::Local => connect_computer(&guest, false, &open_folder(env)),
         ConnectCmd::Opencode => opencode_line(env),
@@ -355,18 +367,37 @@ pub(super) fn connect_computer(guest: &Guest<'_>, remote: bool, folder: &str) ->
     Ok(0)
 }
 
+/// Set up SSH for Windows programs and show how to open each agent. Nothing to paste:
+/// Dungeon can write the Windows user's SSH files itself.
+pub(super) fn connect_windows(env: &Env, folder: &str) -> Result<i32> {
+    let home = crate::windows::home().ok_or_else(|| Error::new("this is not Windows"))?;
+    crate::windows::ssh::set_up(&home)?;
+    let alias = ssh::alias(env);
+    ui::ok(&format!(
+        "Windows apps and terminals can now reach this dungeon as {alias}."
+    ));
+    eprintln!("Its settings are in ~/.ssh/dungeon, and one line in ~/.ssh/config names them.");
+    ui::section(&format!("Open {folder} from"));
+    for (app, how) in crate::remote::openings(&env.config.harnesses, &alias, folder) {
+        eprintln!("  {}  {how}", ui::dim(&format!("{app:<17}")));
+    }
+    Ok(0)
+}
+
 /// Offer once per dungeon to connect a computer's apps, before the terminal is
 /// handed to the harness.
 pub(super) fn offer_connect(env: &mut Env, folder: &str) -> Result<()> {
     if env.config.connect_offered || !interactive() {
         return Ok(());
     }
-    let places = &Client::MENU[..2];
+    let windows = crate::windows::home().is_some();
+    let places = &Client::MENU[usize::from(windows)..2];
     ui::section("Also use this dungeon from desktop apps or other terminals?");
     show_menu(places, None);
+    let valid = if windows { "1" } else { "1-2" };
     let names: Vec<&[&str]> = places.iter().map(|c| c.names()).collect();
     let choice = loop {
-        ui::prompt("Choose [1-2, Enter to skip]: ")?;
+        ui::prompt(&format!("Choose [{valid}, Enter to skip]: "))?;
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer)?;
         if let Some(choice) = menu_choice(answer.trim(), places.len(), &names) {
@@ -376,7 +407,12 @@ pub(super) fn offer_connect(env: &mut Env, folder: &str) -> Result<()> {
     if let Some(choice) = choice {
         // Setup problems must not stop the harness from opening.
         let remote = places[choice] == Client::Remote;
-        if let Err(e) = connect_computer(&Guest::new(env), remote, folder) {
+        let done = if windows {
+            connect_windows(env, folder)
+        } else {
+            connect_computer(&Guest::new(env), remote, folder)
+        };
+        if let Err(e) = done {
             ui::warn(&format!("could not set up the connection: {e}"));
         }
     }

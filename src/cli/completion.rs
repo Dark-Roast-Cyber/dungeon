@@ -35,6 +35,11 @@ fi
 ";
 
 fn setup() -> Result<Setup> {
+    if crate::windows::home().is_some() {
+        return Err(Error::new(
+            "tab completion is not available in Windows terminals yet; `dungeon COMMAND --help` shows a command's options",
+        ));
+    }
     let shell = std::env::var("SHELL").unwrap_or_default();
     let dir = |name: &str, default: &str| match std::env::var_os(name).map(PathBuf::from) {
         Some(path) if path.is_absolute() => Ok(path),

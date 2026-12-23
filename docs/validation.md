@@ -554,3 +554,26 @@ and a skill script kept its executable bit.
 
 Not exercised: Docker, homes outside `/home`, safe copies at the host path in a live
 guest, and desktop apps using the new paths.
+
+### Windows through WSL (2026-12-23)
+
+45 unit, 39 CLI, 3 Windows-command and 3 install-helper tests and 11 Node tests passed,
+with formatting and warnings-denied Clippy for Linux and `x86_64-pc-windows-gnu`.
+
+No Windows computer was used. Two stand-ins were:
+
+- `dungeon.exe` under Wine 10 with a fake `wsl.exe`: setup, the sign-in entry, an update
+  check, arguments with quotes, backslashes and empty words, exit codes, and a piped
+  command that ends while the windowless `wsl.exe` keeps running.
+- Ubuntu 26.04 with systemd in a privileged container, prepared by `setup.sh`, with
+  `/mnt/c` as a plain folder. `share`, `up`, `connect local`, `exec`, `stop` and `destroy`
+  ran with Windows paths on rootless Podman 5.7. An edit appeared in the shared folder, SSH
+  worked with only the files written for Windows, a restart brought the dungeon back,
+  and `keep-awake` stayed with a running dungeon and ended after `stop`.
+
+This found that Ubuntu's Podman lacks `catatonit` by default and does not restart
+`unless-stopped` containers; `setup.sh` handles both.
+
+Not exercised: real WSL, including `wsl --install --name`, idle shutdown, port forwarding,
+permissions and speed of Windows drives, sign-in, Windows' OpenSSH, and any desktop app.
+The `Windows live` workflow covers several of these but has never run.

@@ -233,6 +233,24 @@ reboot also needs the user's `podman-restart.service` and lingering. `dungeon co
 enables whichever is missing, only after a typed `yes`. They apply to all of the
 user's containers with a restart policy, not only Dungeon's.
 
+## Windows
+
+`dungeon.exe` runs the Linux program in a WSL distribution used only for Dungeon, so the
+container settings above apply there unchanged. Additionally:
+
+- The distribution cannot start Windows programs (`interop` is off). It does see the
+  Windows drives with your rights, as any WSL distribution does. Containers see only the
+  folders you share.
+- WSL distributions run in one virtual machine. Another distribution's root user can
+  reach this one, so they are not a boundary against each other.
+- Your Windows home, `AppData` and login folders such as `.ssh` cannot be shared, in any
+  letter case.
+- `connect` copies Dungeon's own private key for each dungeon to `.ssh\dungeon` in your
+  Windows home, because Windows' SSH refuses keys inside WSL. It opens only that dungeon.
+- Setup adds a `Run` entry for your user, which starts `dungeon.exe --at-sign-in`. It
+  downloads Ubuntu through `wsl.exe` and packages from Ubuntu. No administrator rights
+  are used, except by you to install WSL itself.
+
 ## OpenCode attachment
 
 `dungeon` runs the guest's own OpenCode client on the guest's background service.
@@ -262,5 +280,5 @@ tunnel is open can drive an agent that can execute commands and write projects.
   an enforceable engine contract; Dungeon adds no proxy or policy language.
 - `update` and `update agent` install the latest packages from the npm registry, and
   `update` and `update system` pull the latest `debian:trixie-slim` and packages. Nothing is pinned or attested.
-- Docker rootless, Docker userns-remap, remote engines, macOS and Windows hosts are not supported.
+- Docker rootless, Docker userns-remap, remote engines and macOS hosts are not supported. Windows has not been validated on a real computer.
 - Live validation is limited to the combination recorded in [validation](docs/validation.md).
