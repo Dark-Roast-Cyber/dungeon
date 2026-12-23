@@ -78,6 +78,13 @@ enum Cmd {
         /// Host loopback port for guest SSH
         #[arg(long)]
         ssh_port: Option<u16>,
+        /// Cap guest processes and threads (default: the engine's own default)
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(64..))]
+        pids_limit: Option<u32>,
+        /// Keep live projects' .git/config and .git/hooks read-only in the guest,
+        /// for repositories you don't trust (default: off)
+        #[arg(long)]
+        git_guard: bool,
     },
     /// Manage live project directories
     #[command(subcommand)]
@@ -173,14 +180,15 @@ enum Cmd {
     },
     /// Forward a guest loopback port to host loopback over SSH (foreground)
     #[command(
-        after_help = "Example: a service on guest 127.0.0.1:3000 in the running dungeon `work`:\n\
+        after_help = "Example: a service on guest localhost:3000 in the running dungeon `work`:\n\
                       \x20 dungeon -d work tunnel 3000 --local-port 13000\n\
                       Then connect to 127.0.0.1:13000 on the host.\n\n\
                       The host port defaults to the guest port. If it is in use, SSH exits;\n\
-                      choose a free --local-port. The service must listen on guest 127.0.0.1\n\
-                      (IPv4). The tunnel only requests a forward and does not check that the\n\
-                      service is ready. Press Ctrl-C to stop. Other local users can reach the\n\
-                      host port, so keep the service's own authentication."
+                      choose a free --local-port. The guest side connects to localhost, so a\n\
+                      service on guest 127.0.0.1 or ::1 works. The tunnel only requests a\n\
+                      forward and does not check that the service is ready. Press Ctrl-C to\n\
+                      stop. Other local users can reach the host port, so keep the service's\n\
+                      own authentication."
     )]
     Tunnel {
         /// Guest port
@@ -358,7 +366,11 @@ pub(crate) fn run() -> Result<i32> {
             projects,
             image,
             ssh_port,
-        } => init(&name, engine, projects, image, ssh_port),
+            pids_limit,
+            git_guard,
+        } => init(
+            &name, engine, projects, image, ssh_port, pids_limit, git_guard,
+        ),
         Cmd::List => list(),
         Cmd::Connect { to } => connect(&name, to),
         Cmd::Project(cmd) => project(&name, cmd),
@@ -536,7 +548,8 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             require_ssh(env)?;
             print!("{}", ssh::render_config(env));
             eprintln!(
-                "Written to {}. For VS Code or plain `ssh {}`, add this line to your SSH config:\n  Include {}\n\
+                "Written to {}. For VS Code or plain `ssh {}`, add this line near the top\n\
+                 of your SSH config, before any Host or Match block:\n  Include {}\n\
                  For a client that uses your own key, run {}.",
                 ssh::config_path(env).display(),
                 ssh::alias(env),
@@ -574,7 +587,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             let shared = crate::env::root()?.join("ssh_config");
             let setup = format!(
                 "VS Code needs the Remote - SSH extension and one of these (Dungeon edits neither):\n  \
-                 add `Include {shared}` to ~/.ssh/config, or\n  \
+                 add `Include {shared}` near the top of ~/.ssh/config, before any Host block, or\n  \
                  set the Remote.SSH: Config File setting to {shared}\n\
                  then connect to host {}.",
                 ssh::alias(env),
@@ -598,7 +611,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             require_ssh(env)?;
             let local = local_port.unwrap_or(port);
             eprintln!(
-                "Requesting SSH forward from host 127.0.0.1:{local} to guest 127.0.0.1:{port}. Ctrl-C to stop."
+                "Requesting SSH forward from host 127.0.0.1:{local} to guest localhost:{port}. Ctrl-C to stop."
             );
             ssh::ssh(
                 env,
@@ -607,7 +620,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
                     "-o".into(),
                     "ExitOnForwardFailure=yes".into(),
                     "-L".into(),
-                    format!("127.0.0.1:{local}:127.0.0.1:{port}"),
+                    format!("127.0.0.1:{local}:localhost:{port}"),
                 ],
             )
         }
@@ -651,6 +664,8 @@ fn new_env(
                 Some(port) => port,
                 None => crate::env::free_ssh_port()?,
             },
+            pids_limit: None,
+            git_guard: false,
             projects: vec![],
             opencode_import: vec![],
             opencode_config: Some(ConfigMode::Follow),
@@ -665,6 +680,12 @@ fn created(env: &Env) {
     ui::ok(&format!("Created dungeon {:?}", env.name));
     ui::kv("Engine", env.config.engine.program());
     ui::kv("SSH", format!("127.0.0.1:{}", env.config.ssh_port));
+    if let Some(limit) = env.config.pids_limit {
+        ui::kv("Processes", format!("at most {limit}"));
+    }
+    if env.config.git_guard {
+        ui::kv("Git guard", "live .git/config and hooks read-only");
+    }
     ui::kv("Config", env.dir.display());
     ui::kv("Image", env.config.image.as_deref().unwrap_or("built in"));
     ui::note(&format!(
@@ -679,8 +700,12 @@ fn init(
     projects: Vec<PathBuf>,
     image: Option<String>,
     ssh_port: Option<u16>,
+    pids_limit: Option<u32>,
+    git_guard: bool,
 ) -> Result<i32> {
-    create(name, engine, projects, image, ssh_port)?;
+    create(
+        name, engine, projects, image, ssh_port, pids_limit, git_guard,
+    )?;
     eprintln!(
         "Next: {} (or {}, then {}).",
         ui::command(&hint(name, "")),
@@ -697,6 +722,8 @@ fn create(
     projects: Vec<PathBuf>,
     image: Option<String>,
     ssh_port: Option<u16>,
+    pids_limit: Option<u32>,
+    git_guard: bool,
 ) -> Result<()> {
     if exists(name)? {
         return Err(Error::new(format!("dungeon {name:?} already exists")));
@@ -707,6 +734,8 @@ fn create(
         None => Defaults::load()?.image,
     };
     let mut env = new_env(name, engine, image, ssh_port)?;
+    env.config.pids_limit = pids_limit;
+    env.config.git_guard = git_guard;
     for path in &projects {
         env.add_project(path, None, Mode::Live)?;
     }
@@ -1401,7 +1430,7 @@ fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
         if !import::confirm(&format!("Type yes to create dungeon {name:?}: "))? {
             return Err(Error::new("cancelled; nothing changed"));
         }
-        create(name, None, vec![], None, None)?;
+        create(name, None, vec![], None, None, None, false)?;
     }
     let env = Env::load(name)?;
     let env = &env;
@@ -1440,7 +1469,8 @@ fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
             client_details(env, "SSH details", &ssh::key_path(env), false);
             eprintln!(
                 "\nOptional alias `{alias}` (Dungeon never edits ~/.ssh):\n  \
-                 add `Include {}` to ~/.ssh/config, then run `ssh {alias}`,\n  \
+                 add `Include {}` near the top of ~/.ssh/config (before any Host block),\n  \
+                 then run `ssh {alias}`,\n  \
                  or without it: ssh -F {} {alias}",
                 crate::env::root()?.join("ssh_config").display(),
                 shell_word(&ssh::config_path(env).display().to_string()),

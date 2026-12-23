@@ -22,7 +22,9 @@ node scripts/check-release.mjs
 ```
 
 Changes to `image/` or engine arguments also need a live check on a real engine,
-recorded in [validation](docs/validation.md).
+recorded in [validation](docs/validation.md). `scripts/live-check.sh podman|docker
+[dungeon binary]` creates a throwaway guest, reads its effective settings back
+and destroys it; CI runs it for both engines.
 
 Keep changes independently reviewable. Include a concrete contract or failure mode
 when proposing abstractions, new engines or broader mounts. Never commit real

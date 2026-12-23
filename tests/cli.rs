@@ -606,6 +606,7 @@ fn up_creates_a_loopback_guest_with_persistent_home_and_pinned_host_key() {
     f.init();
     f.ok(&["up"]);
     let args = f.read("create-args");
+    assert!(!args.contains("--pids-limit"), "no process cap by default");
     let lines: Vec<&str> = args.lines().collect();
     for expected in [
         "127.0.0.1:42999:2222",
@@ -637,6 +638,52 @@ fn up_creates_a_loopback_guest_with_persistent_home_and_pinned_host_key() {
     );
     let mode = fs::metadata(f.env_dir()).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o700);
+}
+
+#[test]
+fn process_limit_is_opt_in_at_init() {
+    let f = Fixture::new();
+    assert!(f.err(&["init", "--pids-limit", "10"]).contains("10"));
+    f.ok(&["init", "--ssh-port", "42999", "--pids-limit", "8192"]);
+    assert_eq!(config(&f.env_dir())["pids_limit"], 8192);
+    f.ok(&["up"]);
+    assert!(
+        f.read("create-args")
+            .lines()
+            .any(|l| l == "--pids-limit=8192")
+    );
+}
+
+#[test]
+fn git_guard_is_opt_in_at_init() {
+    let plain = Fixture::new();
+    fs::create_dir_all(Path::new(&plain.work("app")).join(".git")).unwrap();
+    fs::write(Path::new(&plain.work("app")).join(".git/config"), "").unwrap();
+    plain.init();
+    plain.ok(&["up"]);
+    assert!(
+        !plain.read("create-args").contains("/.git"),
+        "no guard by default"
+    );
+
+    let f = Fixture::new();
+    let app = f.work("app");
+    fs::create_dir_all(Path::new(&app).join(".git")).unwrap();
+    fs::write(Path::new(&app).join(".git/config"), "").unwrap();
+    f.ok(&[
+        "init",
+        "--project",
+        &app,
+        "--ssh-port",
+        "42999",
+        "--git-guard",
+    ]);
+    assert_eq!(config(&f.env_dir())["git_guard"], true);
+    f.ok(&["up"]);
+    let args = f.read("create-args");
+    let lines: Vec<&str> = args.lines().collect();
+    let config = format!("type=bind,src={app}/.git/config,dst=/workspace/app/.git/config,readonly");
+    assert!(lines.contains(&config.as_str()), "{args}");
 }
 
 #[test]
@@ -915,14 +962,14 @@ fn ssh_commands_use_only_the_private_config() {
     assert!(forward.status.success() && forward.stdout.is_empty());
     let message = String::from_utf8_lossy(&forward.stderr);
     assert!(message.contains("Requesting SSH forward"));
-    assert!(message.contains("127.0.0.1:18080") && message.contains("127.0.0.1:8080"));
+    assert!(message.contains("127.0.0.1:18080") && message.contains("localhost:8080"));
     assert!(!message.contains("http://"));
     let calls = f.read("ssh-calls");
     let config = f.env_dir().join("ssh_config").display().to_string();
     assert!(calls.contains(&format!("-F {config} dungeon-default uname -a")));
     assert!(calls.contains(&format!("-F {config} dungeon-default -vvv true")));
-    assert!(calls.contains("-L 127.0.0.1:3000:127.0.0.1:3000"));
-    let forward = "-N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:8080";
+    assert!(calls.contains("-L 127.0.0.1:3000:localhost:3000"));
+    let forward = "-N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:localhost:8080";
     assert!(calls.contains(&format!("-F {config} dungeon-default {forward}")));
     let printed = f.ok(&["ssh-config"]);
     assert!(printed.contains("Host dungeon-default") && printed.contains("Include"));
