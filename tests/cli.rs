@@ -319,15 +319,20 @@ fn bare_dungeon_creates_starts_and_opens_the_remembered_harness_without_sharing_
         "{calls}"
     );
     assert!(f.ok(&["status"]).starts_with("work: "));
-    // Other directories and DUNGEON_ENV still select as before.
-    for (cwd, vars) in [
-        ("work/lib", vec![]),
-        ("work/app", vec![("DUNGEON_ENV", "default")]),
-    ] {
-        let other = f.run_in(&["status"], cwd, &vars);
-        assert!(!other.status.success());
-        assert!(!String::from_utf8_lossy(&other.stdout).starts_with("work: "));
-    }
+    // DUNGEON_ENV still wins. Elsewhere the only dungeon is used; with a second
+    // one, plain commands mean `default` until another is chosen.
+    let status = |cwd: &str, vars: &[(&str, &str)]| {
+        let out = f.run_in(&["status"], cwd, vars);
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert!(!status("work/app", &[("DUNGEON_ENV", "default")]).starts_with("work: "));
+    assert!(status("work/lib", &[]).starts_with("work: "));
+    f.ok(&["-d", "other", "init"]);
+    assert!(!status("work/lib", &[]).starts_with("work: "));
+    assert!(f.err(&["config", "default", "nope"]).contains("no dungeon"));
+    f.ok(&["config", "default", "work"]);
+    assert!(status("work/lib", &[]).starts_with("work: "));
+    assert!(f.ok(&["config"]).contains("Dungeon  work"));
 }
 
 #[test]
@@ -565,14 +570,8 @@ fn defaults_pick_image_and_harnesses_and_named_update_refreshes_them() {
         );
     }
     let status = f.ok(&["-d", "work", "status", "-v"]);
-    assert!(
-        status.contains("`dungeon -d work login claude`"),
-        "{status}"
-    );
-    assert!(
-        status.contains("`dungeon -d work update agent codex`"),
-        "{status}"
-    );
+    assert!(status.contains("`dungeon login claude`"), "{status}");
+    assert!(status.contains("`dungeon update agent codex`"), "{status}");
 }
 
 #[test]
@@ -911,10 +910,7 @@ fn named_env_copy_is_isolated_persistent_and_removed_only_explicitly() {
     );
 
     let refused = f.err(&["-e", "work", "project", "remove", "scratch"]);
-    assert!(
-        refused.contains("`dungeon -d work discard scratch`"),
-        "{refused}"
-    );
+    assert!(refused.contains("`dungeon discard scratch`"), "{refused}");
     assert!(copy.join("main.rs").is_file());
     assert!(
         f.err(&["-e", "work", "project", "remove", "app", "--delete-copy"])
@@ -1670,7 +1666,7 @@ fn connect_routes_to_existing_handlers_and_starts_only_initialized_guests() {
         "\"Host or SSH command\"",
         "Server name (optional): dungeon-work",
         "Dungeon's key",
-        "`dungeon -d work connect info`",
+        "`dungeon connect info`",
     ] {
         assert!(hints.contains(expected), "{expected}: {hints}");
     }

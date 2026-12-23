@@ -32,6 +32,8 @@
 - Containers restart unless stopped, and `dungeon config boot` starts them after a
   reboot. Existing dungeons need one `reload` for this.
 - `dungeon config` shows your defaults; `dungeon config agent NAME` changes the agent.
+- With one dungeon, commands use it without `-d`. `dungeon config default NAME` chooses
+  one when you have several.
 - The first run offers to share the current folder, and picks an agent by number.
 
 - Sign-in from an SSH session explains how to finish with a browser on another

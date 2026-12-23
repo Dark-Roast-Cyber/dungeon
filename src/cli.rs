@@ -38,7 +38,7 @@ More: dungeon help --all, or dungeon help COMMAND
     disable_help_subcommand = true
 )]
 struct Cli {
-    /// Dungeon name [env: DUNGEON_ENV] [default: default]
+    /// Dungeon name [env: DUNGEON_ENV] (default: see `dungeon config`)
     #[arg(
         short = 'd',
         long = "dungeon",
@@ -223,7 +223,7 @@ enum Cmd {
     /// Same as `reload --yes`
     #[command(hide = true)]
     Recreate,
-    /// Show your defaults, or change the agent `dungeon` opens and start at boot
+    /// Show or change your default agent, default dungeon and start at boot
     Config {
         #[command(subcommand)]
         change: Option<ConfigCmd>,
@@ -321,6 +321,11 @@ enum ConfigCmd {
     Agent {
         #[arg(value_enum, value_name = "AGENT")]
         agent: Harness,
+    },
+    /// Choose the dungeon that commands use without -d
+    Default {
+        #[arg(value_name = "DUNGEON")]
+        name: String,
     },
     /// Start running dungeons again after this computer restarts
     Boot,
@@ -661,7 +666,8 @@ fn or_all(harnesses: &[Harness]) -> Vec<Harness> {
 static IMPLICIT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// Without `-d`: `DUNGEON_ENV`, then the `dungeon` set in `defaults.json` for
-/// PATH or the working directory, then `default`. Project files are not read.
+/// PATH or the working directory, then the only dungeon there is, then
+/// `default`. Project files are not read.
 fn implicit_name(path: Option<&Path>) -> Result<String> {
     if let Ok(name) = std::env::var("DUNGEON_ENV") {
         return Ok(name);
@@ -672,10 +678,17 @@ fn implicit_name(path: Option<&Path>) -> Result<String> {
             .ok()
             .and_then(|p| std::fs::canonicalize(p).ok()),
     };
-    Ok(Defaults::load()?
-        .resolve(dir.as_deref())
-        .dungeon
-        .unwrap_or_else(|| "default".into()))
+    Ok(fallback_name(&Defaults::load()?.resolve(dir.as_deref())))
+}
+
+fn fallback_name(defaults: &Defaults) -> String {
+    if let Some(name) = &defaults.dungeon {
+        return name.clone();
+    }
+    match crate::env::list().unwrap_or_default().as_slice() {
+        [only] => only.clone(),
+        _ => "default".into(),
+    }
 }
 
 /// A command line for this dungeon, with `-d NAME` unless plain `dungeon` selects it.
@@ -1280,17 +1293,32 @@ fn configure(change: Option<ConfigCmd>) -> Result<i32> {
             defaults.save()?;
             ui::ok(&format!("`dungeon` now opens {}.", agent.name()));
         }
+        Some(ConfigCmd::Default { name }) => {
+            crate::env::validate_name(&name)?;
+            if !exists(&name)? {
+                return Err(Error::new(format!(
+                    "there is no dungeon {name:?}; see `dungeon list`"
+                )));
+            }
+            ui::ok(&format!("Commands without -d now use dungeon {name:?}."));
+            defaults.dungeon = Some(name);
+            defaults.save()?;
+        }
         Some(ConfigCmd::Boot) => return start_at_boot(),
         None => {
             println!(
-                "Agent  {} (change: `dungeon config agent NAME`)",
+                "Agent    {} (change: `dungeon config agent NAME`)",
                 defaults.harness.map_or("not chosen yet", Harness::name)
+            );
+            println!(
+                "Dungeon  {} (change: `dungeon config default NAME`)",
+                fallback_name(&defaults)
             );
             let boot = Engine::select(EngineChoice::Auto)
                 .ok()
                 .and_then(crate::engine::boot_missing);
             println!(
-                "Boot   {}",
+                "Boot     {}",
                 match boot {
                     Some(missing) if missing.is_empty() =>
                         "running dungeons start again after a reboot",
@@ -1299,7 +1327,7 @@ fn configure(change: Option<ConfigCmd>) -> Result<i32> {
                     None => "decided by the container engine",
                 }
             );
-            println!("File   {}", crate::env::tilde(&Defaults::path()?));
+            println!("File     {}", crate::env::tilde(&Defaults::path()?));
         }
     }
     Ok(0)
