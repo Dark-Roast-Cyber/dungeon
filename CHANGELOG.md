@@ -20,7 +20,8 @@
   `--read-only`, and apply it at once. `project add` and `project remove` still work.
 - `dungeon reload` applies changed settings. `dungeon update` also updates the agents
   and rebuilds the system image; `dungeon update agent` updates only the agents.
-- `dungeon status` is a few plain lines and the next step; `-v` shows the details.
+- `dungeon status` is a few plain lines, what a reload would change, the next step and
+  your other dungeons; `-v` shows the details. Installing names dungeons to reload.
 - Changed settings are described in words, `--verbose` shows the container options, and
   notes that can wait appear after the agent closes.
 - `dungeon help` shows the everyday commands and `dungeon help --all` the rest.

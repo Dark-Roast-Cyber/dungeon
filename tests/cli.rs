@@ -331,7 +331,11 @@ fn bare_dungeon_creates_starts_and_opens_the_remembered_harness_without_sharing_
     assert!(!status("work/lib", &[]).starts_with("work: "));
     assert!(f.err(&["config", "default", "nope"]).contains("no dungeon"));
     f.ok(&["config", "default", "work"]);
-    assert!(status("work/lib", &[]).starts_with("work: "));
+    let both = status("work/lib", &[]);
+    assert!(
+        both.starts_with("work: ") && both.contains("\nOther dungeons (use -d NAME):\n  other "),
+        "{both}"
+    );
     assert!(f.ok(&["config"]).contains("Dungeon  work"));
 }
 
@@ -756,7 +760,7 @@ fn added_projects_need_recreate_which_keeps_the_home_volume() {
     f.ok(&["project", "remove", "lib"]);
     assert!(
         f.ok(&["status"])
-            .contains("Settings changed. Apply them with `dungeon reload`")
+            .contains("work/lib\nApply changed settings with `dungeon reload`")
     );
 
     // Changes are described; raw container options only appear with --verbose.
@@ -1889,5 +1893,23 @@ fn version_names_the_release_and_the_commit_it_was_built_from() {
     assert!(
         rest.is_empty() || (rest.starts_with(" (") && rest.ends_with(')')),
         "{version}"
+    );
+}
+
+#[test]
+fn status_handles_a_missing_dungeon_and_names_those_needing_a_reload() {
+    let f = Fixture::new();
+    let missing = f.ok(&["status"]);
+    assert!(
+        missing.contains("does not exist yet") && !f.env_dir().exists(),
+        "{missing}"
+    );
+    f.init();
+    f.ok(&["up"]);
+    assert_eq!(f.ok(&["status", "--outdated"]), "");
+    f.ok(&["project", "add", &f.work("lib")]);
+    assert_eq!(
+        f.ok(&["status", "--outdated"]),
+        "Dungeon \"default\" needs `dungeon reload`.\n"
     );
 }

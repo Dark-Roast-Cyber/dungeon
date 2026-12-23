@@ -96,4 +96,9 @@ fi
 trap - EXIT HUP INT TERM
 record_source
 printf 'Installed %s\n' "$destination"
-printf '%s\n' 'Add the bin directory to PATH if needed, then run dungeon.'
+case ":$PATH:" in
+    *":$bin_dir:"*) ;;
+    *) printf 'Add %s to PATH, then run dungeon.\n' "$bin_dir" ;;
+esac
+# Read-only: a new build may come with a new guest image or settings.
+"$destination" status --outdated 2>/dev/null || true

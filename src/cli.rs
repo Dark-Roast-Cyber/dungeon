@@ -131,6 +131,9 @@ enum Cmd {
         /// Also show the image, storage, SSH key and settings details
         #[arg(short, long)]
         verbose: bool,
+        /// Only name dungeons that need a reload; used after installing
+        #[arg(long, hide = true)]
+        outdated: bool,
     },
     /// Apply changed settings by restarting the dungeon. Logins, sessions and the
     /// home are kept
@@ -521,6 +524,15 @@ pub(crate) fn run() -> Result<i32> {
         } => init(&name, engine, projects, image, ssh_port),
         Cmd::List => list(),
         Cmd::Config { change } => configure(change),
+        Cmd::Status { outdated: true, .. } => outdated(),
+        Cmd::Status { .. } if !exists(&name)? => {
+            println!(
+                "{name}: does not exist yet\nCreate it with {}.",
+                hint(&name, "")
+            );
+            other_dungeons(&name)?;
+            Ok(0)
+        }
         Cmd::Doctor => doctor(&name),
         Cmd::Diff { project } => {
             let env = Env::load(&name)?;
@@ -746,7 +758,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         Cmd::Reload { yes, .. } => reload(&guest, false, false, yes),
         Cmd::Recreate => reload(&guest, false, false, true),
         Cmd::Destroy { yes } => destroy(&guest, yes),
-        Cmd::Status { verbose } => {
+        Cmd::Status { verbose, .. } => {
             if verbose || ui::verbose() {
                 status_details(&guest)
             } else {
@@ -1734,18 +1746,21 @@ fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec<String> {
             .find(|(s, ..)| *s == source)
             .map(|(_, target, readonly)| (target.to_string(), readonly))
     };
+    let moved = new
+        .iter()
+        .any(|arg| arg.starts_with("type=volume,") && !old.contains(arg));
     let mut lines = Vec::new();
     for arg in old.iter().filter(|arg| !new.contains(arg)) {
         if let Some((source, ..)) = bind(arg) {
             if find(new, source).is_none() {
-                lines.push(format!("- {}", name(source)));
+                lines.push(format!("Removed: {}", name(source)));
             }
         } else if !["type=volume,", "127.0.0.1:"]
             .iter()
             .any(|known| arg.starts_with(known))
             && Some(arg) != old.last()
         {
-            lines.push(format!("- container option {arg}"));
+            lines.push(format!("Removed container option {arg}"));
         }
     }
     for arg in new.iter().filter(|arg| !old.contains(arg)) {
@@ -1757,8 +1772,10 @@ fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec<String> {
                     access(readonly),
                     access(before)
                 ),
+                // Dungeon's own files inside the home move with it.
+                Some(_) if moved && Path::new(source).starts_with(&env.dir) => continue,
                 Some(_) => format!("{} is now at {target}", name(source)),
-                None => format!("+ {} ({})", name(source), access(readonly)),
+                None => format!("Added: {} ({})", name(source), access(readonly)),
             }
         } else if arg.starts_with("type=volume,") {
             format!("The dungeon's home is now at {}", guest_home())
@@ -1767,7 +1784,7 @@ fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec<String> {
         } else if Some(arg) == new.last() {
             "New system image".into()
         } else {
-            format!("+ container option {arg}")
+            format!("Added container option {arg}")
         });
     }
     lines
@@ -3200,10 +3217,10 @@ fn status(guest: &Guest<'_>) -> Result<i32> {
     }
     let name = &env.name;
     let next = if state != State::Absent && spec != guest.spec()? {
-        format!(
-            "Settings changed. Apply them with {}.",
-            hint(name, "reload")
-        )
+        for line in changed_briefly(guest, &spec)? {
+            println!("{line}");
+        }
+        format!("Apply changed settings with {}.", hint(name, "reload"))
     } else if !running {
         format!("Start it with {}.", hint(name, ""))
     } else if !reachable {
@@ -3224,6 +3241,79 @@ fn status(guest: &Guest<'_>) -> Result<i32> {
         format!("Use it from other apps with {}.", hint(name, "connect"))
     };
     println!("{next}");
+    other_dungeons(name)?;
+    Ok(0)
+}
+
+/// What a reload would change, as a heading and up to five lines.
+fn changed_briefly(guest: &Guest<'_>, spec: &str) -> Result<Vec<String>> {
+    let Some(old) = guest.recorded_args(spec) else {
+        return Ok(vec!["Settings changed.".into()]);
+    };
+    let changes = describe_changes(guest.env, &old, &guest.create_args()?);
+    let mut lines = vec!["Settings changed:".to_string()];
+    lines.extend(
+        changes
+            .iter()
+            .take(5)
+            .map(|line| format!("  {}", ui::clean(line))),
+    );
+    if changes.len() > 5 {
+        lines.push(format!("  and {} more", changes.len() - 5));
+    }
+    Ok(lines)
+}
+
+/// One line per dungeon other than `current`.
+fn other_dungeons(current: &str) -> Result<()> {
+    let others: Vec<String> = crate::env::list()?
+        .into_iter()
+        .filter(|name| name != current)
+        .collect();
+    if others.is_empty() {
+        return Ok(());
+    }
+    println!("\nOther dungeons (use -d NAME):");
+    for name in others {
+        let line = Env::load(&name).and_then(|env| {
+            let state = match Guest::new(&env).state()?.0 {
+                State::Absent => "not started".to_string(),
+                State::Running => "running".into(),
+                State::Stopped => "stopped".into(),
+                State::Other(other) => other,
+            };
+            let shares: Vec<String> = env
+                .config
+                .projects
+                .iter()
+                .map(|p| crate::env::tilde(&p.path))
+                .collect();
+            Ok(if shares.is_empty() {
+                state
+            } else {
+                format!("{state}, shares {}", shares.join(", "))
+            })
+        });
+        match line {
+            Ok(line) => println!("  {name:<8} {line}"),
+            Err(e) => println!("  {name:<8} not usable: {e}"),
+        }
+    }
+    Ok(())
+}
+
+/// Name dungeons whose container does not match this build or their settings.
+fn outdated() -> Result<i32> {
+    for name in crate::env::list()? {
+        let stale = Env::load(&name).and_then(|env| {
+            let guest = Guest::new(&env);
+            let (state, spec) = guest.state()?;
+            Ok(state != State::Absent && spec != guest.spec()?)
+        });
+        if stale.unwrap_or(false) {
+            println!("Dungeon {name:?} needs {}.", hint(&name, "reload"));
+        }
+    }
     Ok(0)
 }
 
