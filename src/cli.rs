@@ -491,9 +491,14 @@ const STOP_SERVE: &str = r#"pid="$HOME/.dungeon/opencode-serve.pid"
 kill "$(cat "$pid")" 2>/dev/null || true
 rm -f "$pid""#;
 
+/// Set by the shell script; a general name could turn a command into a silent no-op.
+const COMPLETE: &str = "_DUNGEON_COMPLETE";
+
 pub(crate) fn run() -> Result<i32> {
     // Answers the shell and exits when it asks for completions.
-    clap_complete::CompleteEnv::with_factory(Cli::command).complete();
+    clap_complete::CompleteEnv::with_factory(Cli::command)
+        .var(COMPLETE)
+        .complete();
     let cli = Cli::from_arg_matches(&Cli::command().override_help(HELP).get_matches())
         .unwrap_or_else(|e| e.exit());
     if let Some(Cmd::Help { all, command }) = &cli.command {
@@ -645,7 +650,7 @@ fn completion(shell: &str) -> Result<i32> {
         .completer(shell)
         .ok_or_else(|| Error::new(format!("no completion for {shell:?}")))?;
     let mut script = Vec::new();
-    shell.write_registration("COMPLETE", "dungeon", "dungeon", "dungeon", &mut script)?;
+    shell.write_registration(COMPLETE, "dungeon", "dungeon", "dungeon", &mut script)?;
     print!("{}", String::from_utf8_lossy(&script));
     Ok(0)
 }
@@ -1168,6 +1173,7 @@ fn open(
     let copied = here
         .and_then(|dir| env.copied(dir))
         .filter(|_| here.is_some_and(|dir| safe || env.mapped(dir).is_none()));
+    let mut unsaved = Unsaved(None);
     let mut safe_project = None;
     let workdir = if let Some((project, dir)) = copied {
         if !safe && target.is_some() {
@@ -1198,6 +1204,7 @@ fn open(
         let project = env.add_project(dir, None, Mode::Copy)?.clone();
         approve_copy(&env, &project, existed, &state, yes)?;
         let report = copy::copy_project(&project.path, &env.copy_dir(&project))?;
+        unsaved.0 = Some(env.copy_dir(&project));
         save_baseline(&env, &project, &report.baseline)?;
         eprintln!(
             "Copied {} file(s); skipped {} (credential-like names, symlinks and special files).",
@@ -1246,6 +1253,7 @@ fn open(
     let approved = recreate;
     recreate |= apply_config(&mut env, config, previous, harness)?;
     env.save()?;
+    unsaved.0 = None;
     if !existed {
         created(&env);
     }
@@ -1523,9 +1531,10 @@ fn reload(guest: &Guest<'_>, image: bool, harnesses: bool, yes: bool) -> Result<
         guest.build_image(true)?;
     }
     // Checked after the build, which can take minutes, right before stopping.
+    let sessions = guest.sessions()?;
     if !approve_stop(
         true,
-        &guest.sessions()?,
+        &sessions,
         &format!("Type yes to stop them and reload {}: ", guest.container()),
     )? {
         return Err(Error::new(
@@ -1533,10 +1542,25 @@ fn reload(guest: &Guest<'_>, image: bool, harnesses: bool, yes: bool) -> Result<
         ));
     }
     // Installing first keeps the gap short; the home volume carries it over.
-    if running && !wanted.is_empty() && install(guest, &wanted)? != 0 {
-        return Err(Error::new(
-            "agent update failed; the running dungeon was not replaced",
-        ));
+    if running && !wanted.is_empty() {
+        if install(guest, &wanted)? != 0 {
+            return Err(Error::new(
+                "agent update failed; the running dungeon was not replaced",
+            ));
+        }
+        // Work may have started during the install, which can take minutes.
+        let now = guest.sessions()?;
+        if now.len() > sessions.len()
+            && !approve_stop(
+                true,
+                &now,
+                &format!("Type yes to stop them and reload {}: ", guest.container()),
+            )?
+        {
+            return Err(Error::new(
+                "not approved; the agents are updated, but the dungeon was not restarted",
+            ));
+        }
     }
     restart(guest)?;
     if !running && !wanted.is_empty() && install(guest, &wanted)? != 0 {
@@ -1580,10 +1604,17 @@ fn restart(guest: &Guest<'_>) -> Result<()> {
 }
 
 /// Apply approved sharing now. Running work is stopped only after a typed `yes`;
-/// otherwise the change waits for the next `reload`.
-fn apply_sharing(env: &Env) -> Result<()> {
+/// otherwise the change waits for the next `reload`. `done` is said only once true.
+fn apply_sharing(env: &Env, done: &str) -> Result<()> {
+    let pending = || {
+        ui::warn(&format!(
+            "Saved, but not applied: the running dungeon keeps its old folders and access. Apply it with {}.",
+            hint(&env.name, "reload")
+        ));
+    };
     let guest = Guest::new(env);
     if guest.state()?.0 == State::Absent {
+        ui::ok(done);
         ui::note(&format!("{} starts the dungeon.", hint(&env.name, "")));
         return Ok(());
     }
@@ -1599,18 +1630,40 @@ fn apply_sharing(env: &Env) -> Result<()> {
             )?
     };
     if now {
-        restart(&guest)?;
+        restart(&guest).inspect_err(|_| pending())?;
+        ui::ok(done);
         ui::ok(&format!(
             "Restarted dungeon {:?}. Open connections need to reconnect.",
             env.name
         ));
     } else {
+        pending();
+    }
+    Ok(())
+}
+
+/// Say so when the container still has older settings than the saved ones.
+fn note_unapplied(env: &Env) -> Result<()> {
+    let guest = Guest::new(env);
+    let (state, spec) = guest.state()?;
+    if state != State::Absent && spec != guest.spec()? {
         ui::note(&format!(
-            "saved, but not applied while work is running. Apply it with {}.",
+            "some settings are saved but not applied yet. Apply them with {}.",
             hint(&env.name, "reload")
         ));
     }
     Ok(())
+}
+
+/// A copy no configuration names yet; deleted if opening it stops before saving.
+struct Unsaved(Option<PathBuf>);
+
+impl Drop for Unsaved {
+    fn drop(&mut self) {
+        if let Some(dir) = &self.0 {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
 }
 
 fn share(name: &str, path: &Path, folder: Option<&str>, readonly: bool, yes: bool) -> Result<i32> {
@@ -1630,14 +1683,7 @@ fn share(name: &str, path: &Path, folder: Option<&str>, readonly: bool, yes: boo
             "{shown} is already shared with dungeon {name:?} ({}).",
             mode.access()
         ));
-        let guest = Guest::new(&env);
-        let (state, spec) = guest.state()?;
-        if state != State::Absent && spec != guest.spec()? {
-            ui::note(&format!(
-                "some settings are saved but not applied yet. Apply them with {}.",
-                hint(name, "reload")
-            ));
-        }
+        note_unapplied(&env)?;
         return Ok(0);
     }
     let same = |p: &&mut crate::env::Project| p.path == path && p.mode != Mode::Copy;
@@ -1663,8 +1709,7 @@ fn share(name: &str, path: &Path, folder: Option<&str>, readonly: bool, yes: boo
     if !existed {
         created(&env);
     }
-    ui::ok(&format!("Shared {shown} ({})", mode.access()));
-    apply_sharing(&env)?;
+    apply_sharing(&env, &format!("Shared {shown} ({}).", mode.access()))?;
     Ok(0)
 }
 
@@ -1682,7 +1727,10 @@ fn unshare(name: &str, target: &str) -> Result<i32> {
                     "{target} is part of {parent}, which is shared as a whole. Unshare that folder, or cover this one with {}",
                     hint(name, "share PATH --read-only")
                 )),
-                None => e,
+                None => {
+                    note_unapplied(&env)?;
+                    e
+                }
             });
         }
     };
@@ -1697,11 +1745,11 @@ fn unshare(name: &str, target: &str) -> Result<i32> {
     }
     let removed = env.config.projects.remove(index);
     env.save()?;
-    ui::ok(&format!(
+    let done = format!(
         "Stopped sharing {}. Its files are not touched.",
         crate::env::tilde(&removed.path)
-    ));
-    apply_sharing(&env)?;
+    );
+    apply_sharing(&env, &done)?;
     Ok(0)
 }
 
@@ -2785,6 +2833,11 @@ fn destroy(guest: &Guest<'_>, yes: bool) -> Result<i32> {
     guest.remove_volume()?;
     std::fs::remove_dir_all(&env.dir)?;
     eprintln!("Destroyed {:?}.", env.name);
+    let mut defaults = Defaults::load()?;
+    if defaults.forget(&env.name) {
+        defaults.save()?;
+        ui::note("removed it from your defaults.");
+    }
     Ok(0)
 }
 
@@ -3342,22 +3395,14 @@ fn status(guest: &Guest<'_>) -> Result<i32> {
     Ok(0)
 }
 
-/// What a reload would change, as a heading and up to five lines.
+/// What a reload would change, under a heading.
 fn changed_briefly(guest: &Guest<'_>, spec: &str) -> Result<Vec<String>> {
     let Some(old) = guest.recorded_args(spec) else {
         return Ok(vec!["Settings changed.".into()]);
     };
     let changes = describe_changes(guest.env, &old, &guest.create_args()?);
     let mut lines = vec!["Settings changed:".to_string()];
-    lines.extend(
-        changes
-            .iter()
-            .take(5)
-            .map(|line| format!("  {}", ui::clean(line))),
-    );
-    if changes.len() > 5 {
-        lines.push(format!("  and {} more", changes.len() - 5));
-    }
+    lines.extend(changes.iter().map(|line| format!("  {}", ui::clean(line))));
     Ok(lines)
 }
 

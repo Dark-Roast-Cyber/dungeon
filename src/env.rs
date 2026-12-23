@@ -247,6 +247,18 @@ pub(crate) struct Defaults {
 }
 
 impl Defaults {
+    /// Drop every selection of a destroyed dungeon, so plain `dungeon` does not
+    /// create it again. True when something changed.
+    pub(crate) fn forget(&mut self, name: &str) -> bool {
+        let mut changed = self.dungeon.take_if(|d| d == name).is_some();
+        self.projects.retain(|_, project| {
+            let forgot = project.forget(name);
+            changed |= forgot;
+            !forgot || serde_json::to_value(&*project).is_ok_and(|v| v != serde_json::json!({}))
+        });
+        changed
+    }
+
     pub(crate) fn path() -> Result<PathBuf> {
         Ok(root()?.join("defaults.json"))
     }

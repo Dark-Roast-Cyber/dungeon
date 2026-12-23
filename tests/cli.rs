@@ -56,6 +56,7 @@ case "$1" in
           case " $* " in *" $h "*) grep -qx "$h" "$s/installed" 2>/dev/null || echo "$h" ;; esac
         done ;;
       *"npm install"*) echo "synthetic npm progress"
+        [ ! -e "$s/work-starts" ] || echo "143 0 pts/0 01:02 claude" > "$s/sessions"
         [ ! -e "$s/npm-failed" ] || { echo "synthetic npm error" >&2; exit 1; }
         for p in "$@"; do case "$p" in
           @opencode/cli@*) echo opencode ;; @anthropic-ai/claude-code@*) echo claude ;; @openai/codex@*) echo codex ;;
@@ -341,6 +342,12 @@ fn bare_dungeon_creates_starts_and_opens_the_remembered_harness_without_sharing_
         "{both}"
     );
     assert!(f.ok(&["config"]).contains("Dungeon  work"));
+
+    // A destroyed dungeon is not selected, and so not created again.
+    f.ok(&["-d", "work", "destroy", "--yes"]);
+    let defaults = fs::read_to_string(f.defaults()).unwrap();
+    assert!(!defaults.contains("work"), "{defaults}");
+    assert!(status("work/app", &[]).starts_with("other: "));
 }
 
 #[test]
@@ -1816,13 +1823,25 @@ fn linked_dotfiles_do_not_expose_logins_or_the_service_file() {
 }
 
 #[test]
-fn a_failed_copy_registers_nothing_and_a_failed_service_start_is_reported() {
+fn failures_leave_no_half_made_copy_stopped_work_or_silent_service() {
     let f = Fixture::new();
     f.ok(&["--agent", "opencode"]);
     fs::write(f.env_dir().join("baselines"), "in the way").unwrap();
     f.err(&["project", "add", &f.work("lib"), "--safe"]);
     assert_eq!(config(&f.env_dir())["projects"], serde_json::json!([]));
     assert!(!f.env_dir().join("copies/lib").exists());
+
+    f.err(&["--safe", "--yes", &f.work("lib")]);
+    assert!(!f.env_dir().join("copies/lib").exists());
+    fs::remove_file(f.env_dir().join("baselines")).unwrap();
+
+    // Work that starts during the install is not stopped unasked.
+    fs::write(f.fake.join("work-starts"), "").unwrap();
+    f.take_calls();
+    assert!(f.err(&["update"]).contains("sessions are running"));
+    assert!(!f.take_calls().contains("rm dungeon-default"));
+    fs::remove_file(f.fake.join("work-starts")).unwrap();
+    fs::remove_file(f.fake.join("sessions")).unwrap();
 
     fs::write(f.fake.join("service"), "").unwrap();
     assert!(!f.ok(&["reload"]).contains("did not start again"));
@@ -1885,6 +1904,7 @@ fn share_and_unshare_apply_at_once_unless_work_is_running() {
     assert!(later.contains("Apply it with `dungeon reload`"), "{later}");
     assert!(!f.take_calls().contains("rm dungeon-default"));
     fs::remove_file(f.fake.join("sessions")).unwrap();
+    assert!(later.contains("keeps its old folders") && !later.contains("Shared "));
     let again = f.ok(&["share", &app, "-y"]);
     assert!(again.contains("not applied yet"), "{again}");
 
@@ -1974,7 +1994,10 @@ fn completion_offers_commands_dungeons_and_shared_folders() {
         let index = (words.len() - 1).to_string();
         let mut args = vec!["--"];
         args.extend(words);
-        let vars = [("COMPLETE", "bash"), ("_CLAP_COMPLETE_INDEX", &index)];
+        let vars = [
+            ("_DUNGEON_COMPLETE", "bash"),
+            ("_CLAP_COMPLETE_INDEX", &index),
+        ];
         let out = f.run_in(&args, "work/app", &vars);
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
