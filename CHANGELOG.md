@@ -22,6 +22,8 @@
   and rebuilds the system image; `dungeon update agent` updates only the agents.
 - `dungeon status` is a few plain lines, what a reload would change, the next step and
   your other dungeons; `-v` shows the details. Installing names dungeons to reload.
+- Messages say what something means for you, whose files or home they are about, and what
+  to run next. Restart prompts name the folders agents can edit.
 - Changed settings are described in words, `--verbose` shows the container options, and
   notes that can wait appear after the agent closes.
 - `dungeon completion bash|zsh|fish` adds tab completion for commands, dungeons and

@@ -336,7 +336,9 @@ fn read_with_mode(root: &Path, rel: &Path) -> Result<(Vec<u8>, bool)> {
 pub(crate) fn confirm(prompt: &str) -> Result<bool> {
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() {
-        return Err(Error::new("approval required: rerun with --yes"));
+        return Err(Error::new(
+            "this needs your confirmation. Run it in a terminal, or add --yes",
+        ));
     }
     ui::prompt(prompt)?;
     let mut line = String::new();
@@ -382,7 +384,7 @@ pub(crate) fn refresh(env: &mut Env) -> Result<bool> {
         selection.warn_extensions(env);
         if !env.config.opencode_import.is_empty()
             && confirm(
-                "No static OpenCode entries remain. Type yes to remove the copy and restart the dungeon: ",
+                "Your OpenCode settings here are gone. Type yes to remove them from the dungeon too and restart it: ",
             )?
         {
             remove(env)?;
@@ -400,14 +402,14 @@ pub(crate) fn refresh(env: &mut Env) -> Result<bool> {
         &source,
         selection,
         false,
-        "Approval replaces the dungeon's copy and restarts it.\nDecline to keep current settings.",
+        "Your OpenCode settings changed. Yes updates the dungeon's copy and restarts it.\nAny other answer keeps the copy it has.",
     )?;
     if changed {
         env.config.opencode_config = Some(crate::env::ConfigMode::Follow);
     } else if env.config.opencode_import.is_empty() {
         env.config.opencode_config = Some(crate::env::ConfigMode::None);
         eprintln!(
-            "Skipping imports. To enable them, run {}.",
+            "Not copied. The dungeon uses its own OpenCode settings. To copy yours later, run {}.",
             ui::command(&crate::cli::hint(&env.name, "--config follow"))
         );
     }
@@ -418,7 +420,7 @@ pub(crate) fn refresh(env: &mut Env) -> Result<bool> {
 pub(crate) fn import(env: &mut Env, requested: &[String], yes: bool, add: bool) -> Result<()> {
     if shared(env) {
         return Err(Error::new(
-            "this dungeon shares ~/.config/opencode, so it already uses your current settings; there is nothing to import",
+            "there is nothing to import: this dungeon shares ~/.config/opencode, so it already uses your settings",
         ));
     }
     let source = source_dir()?;
@@ -429,14 +431,13 @@ pub(crate) fn import(env: &mut Env, requested: &[String], yes: bool, add: bool) 
     };
     let mut selection = select(&source, &requested)?;
     selection.leave_out_broken(&source, env)?;
-    if !publish(
-        env,
-        &source,
-        selection,
-        yes,
-        "Approval replaces what was imported before.",
-    )? {
-        return Err(Error::new("import not approved; nothing changed"));
+    let replaces = if env.config.opencode_import.is_empty() {
+        "The dungeon gets its own copy. Agents cannot change your settings."
+    } else {
+        "This replaces the copy the dungeon has now. Agents cannot change your settings."
+    };
+    if !publish(env, &source, selection, yes, replaces)? {
+        return Err(Error::new("cancelled; nothing changed"));
     }
     Ok(())
 }
@@ -464,8 +465,8 @@ fn merged(source: &Path, current: &[String], added: &[String]) -> Result<Vec<Str
 
 fn opt_in(env: &Env, names: &[String]) -> String {
     format!(
-        "Plugins and tools may depend on unavailable host paths or packages.\n\
-         To opt in, add them to the reviewed entries:\n  {}",
+        "They may need files or packages that are only on this computer.\n\
+         To include them anyway:\n  {}",
         ui::command(&crate::cli::hint(
             &env.name,
             &format!("import opencode --add {}", names.join(" "))
@@ -482,17 +483,21 @@ fn publish(
 ) -> Result<bool> {
     if selection.entries.is_empty() {
         selection.warn_extensions(env);
-        return Err(Error::new("nothing to import: no reviewed entries exist"));
+        return Err(Error::new(
+            "there is nothing to import: none of the chosen settings exist on this computer",
+        ));
     }
-    let mut warnings = vec!["Check for embedded secrets, host paths and commands.".to_string()];
+    let mut warnings = vec![
+        "Agents can read everything listed here. Check it for passwords and keys.".to_string(),
+    ];
     if selection
         .entries
         .iter()
         .any(|e| EXTENSIONS.contains(&e.as_str()))
     {
         warnings.push(
-            "Imported plugins and custom tools run in the dungeon.\n\
-             Host dependencies and node_modules are not copied."
+            "Plugins and custom tools will run in the dungeon.\n\
+             Packages they need, such as node_modules, are not copied."
                 .into(),
         );
     }
@@ -501,19 +506,17 @@ fn publish(
         .iter()
         .filter(|e| EXPLICIT_ONLY.contains(&e.as_str()))
     {
-        warnings.push(format!(
-            "{entry} may embed provider API keys.\nReview it before approving."
-        ));
+        warnings.push(format!("{entry} may contain API keys. Check it first."));
     }
     if !selection.broken.is_empty() {
         warnings.push(format!(
-            "Left out, because the dungeon does not have the files they load:\n{}",
+            "Left out, because they load files the dungeon does not have:\n{}",
             ui::clean_lines(&selection.broken)
         ));
     }
     let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
     ui::review(&ui::Review {
-        title: "OpenCode static configuration",
+        title: "Copy your OpenCode settings into the dungeon",
         source,
         destination: "~/.config/opencode in the dungeon (read-only)",
         entries: &selection.entries,
@@ -527,11 +530,11 @@ fn publish(
         ),
         notes: &[
             approval,
-            "Logins are not imported; sign in inside the dungeon.",
+            "Logins are not copied. Sign in separately in the dungeon.",
         ],
         warnings: &warnings,
     });
-    if !yes && !confirm("Type yes to import these settings: ")? {
+    if !yes && !confirm("Type yes to copy these settings: ")? {
         return Ok(false);
     }
     let parent = env.dir.join("import");
@@ -549,7 +552,7 @@ fn publish(
     fs::rename(staging.keep(), &target)?;
     let _ = fs::remove_dir_all(&old);
     env.config.opencode_import = selection.entries;
-    ui::ok("OpenCode settings imported.");
+    ui::ok("Copied your OpenCode settings.");
     Ok(true)
 }
 
@@ -559,7 +562,7 @@ pub(crate) fn remove(env: &mut Env) -> Result<()> {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
     }
-    ui::ok("Imported OpenCode settings removed.");
+    ui::ok("Removed the copy of your OpenCode settings.");
     Ok(())
 }
 

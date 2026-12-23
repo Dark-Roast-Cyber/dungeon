@@ -37,8 +37,9 @@ pub(super) fn attach_client(guest_version: &str) -> Result<(PathBuf, String)> {
     }
     if !on_path("npm") {
         let path = PathBuf::from("opencode");
-        let version = client_version(&path)
-            .ok_or_else(|| Error::new("attach requires npm or a local OpenCode client"))?;
+        let version = client_version(&path).ok_or_else(|| {
+            Error::new("attach needs npm, or OpenCode installed on this computer")
+        })?;
         return Ok((path, version));
     }
     // Neither the package spec nor npm's working directory comes from the guest or project.
@@ -47,7 +48,7 @@ pub(super) fn attach_client(guest_version: &str) -> Result<(PathBuf, String)> {
     let package = format!("{}@latest", Harness::Opencode.package());
     ui::section("Launch");
     ui::note(&format!(
-        "The dungeon runs OpenCode {guest_version}. Installing the latest client into Dungeon's private directory to match; OpenCode on your PATH is not changed."
+        "The dungeon runs OpenCode {guest_version}. Installing a matching client for Dungeon's own use; your OpenCode is not changed."
     ));
     let status = ui::run(
         std::process::Command::new("npm")
@@ -56,16 +57,16 @@ pub(super) fn attach_client(guest_version: &str) -> Result<(PathBuf, String)> {
             .arg(&prefix)
             .args(["--no-fund", "--no-audit", &package]),
         ui::Task {
-            running: "Installing private OpenCode client on host",
-            done: "Installed private OpenCode client on host",
-            failed: "Could not install the private OpenCode client on host",
+            running: "Installing a matching OpenCode client",
+            done: "Installed a matching OpenCode client",
+            failed: "Could not install a matching OpenCode client",
             output: "Install output:",
             build_steps: false,
         },
     )?;
     if !status.success() {
         return Err(Error::new(
-            "could not install the stable OpenCode client; use `dungeon run opencode` instead",
+            "could not install the OpenCode client; use `dungeon run opencode` instead",
         ));
     }
     let version = client_version(&client)
@@ -141,7 +142,10 @@ pub(super) fn attach(guest: &Guest<'_>, port: u16, workdir: &str) -> Result<i32>
             std::thread::sleep(std::time::Duration::from_millis(250));
         }
         ui::ok(&format!("Attached to OpenCode in the dungeon at {url}"));
-        eprintln!("  {}", ui::dim("Password-protected, host loopback only."));
+        eprintln!(
+            "  {}",
+            ui::dim("It needs a password and is closed to other computers.")
+        );
         ignore_interrupts();
         let status = std::process::Command::new(&client)
             .args(["--server", &url])
@@ -171,7 +175,7 @@ pub(super) fn version_number(text: &str) -> &str {
 
 #[cfg(not(unix))]
 pub(super) fn attach(_: &Guest<'_>, _: u16, _: &str) -> Result<i32> {
-    Err(Error::new("attach is supported on Linux hosts only"))
+    Err(Error::new("attach works on Linux only"))
 }
 
 /// True once the authenticated OpenCode API answers through the tunnel.

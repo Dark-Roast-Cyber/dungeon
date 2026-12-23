@@ -29,9 +29,9 @@ pub(crate) enum Mode {
 impl Mode {
     pub(crate) fn describe(self) -> &'static str {
         match self {
-            Mode::Live => "live, read/write",
-            Mode::Readonly => "live, read-only",
-            Mode::Copy => "isolated copy, read/write",
+            Mode::Live => "read/write",
+            Mode::Readonly => "read-only",
+            Mode::Copy => "safe copy",
         }
     }
 
@@ -400,7 +400,7 @@ impl Env {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Err(Error::new(format!(
-                    "dungeon {name:?} does not exist; create it with `dungeon -d {name}` or `dungeon -d {name} init`"
+                    "dungeon {name:?} does not exist. Create it with `dungeon -d {name}`, or see `dungeon list`"
                 )));
             }
             Err(e) => return Err(e.into()),
@@ -635,7 +635,7 @@ impl Env {
         let path =
             fs::canonicalize(path).map_err(|e| Error::new(format!("{}: {e}", path.display())))?;
         if !path.is_dir() {
-            return Err(Error::new(format!("{} is not a directory", path.display())));
+            return Err(Error::new(format!("{} is not a folder", path.display())));
         }
         check_project_path(&path)?;
         // One live mount per host directory; copies of it may coexist under other names.
@@ -646,10 +646,7 @@ impl Env {
                 .iter()
                 .any(|p| p.path == path && p.mode != Mode::Copy)
         {
-            return Err(Error::new(format!(
-                "{} is already a live project",
-                path.display()
-            )));
+            return Err(Error::new(format!("{} is already shared", path.display())));
         }
         let name = match name {
             Some(name) => name.to_string(),
@@ -672,7 +669,7 @@ impl Env {
         validate_project_name(&name)?;
         if self.config.projects.iter().any(|p| p.name == name) {
             return Err(Error::new(format!(
-                "the name {name:?} is already used; choose another with `dungeon share PATH --name NAME`"
+                "another shared folder is already named {name:?}. Give this one its own name with `dungeon share PATH --name NAME`"
             )));
         }
         self.config.projects.push(Project { path, name, mode });
@@ -694,7 +691,7 @@ impl Env {
                 "{target:?} is not shared with this dungeon"
             ))),
             _ => Err(Error::new(format!(
-                "{target:?} matches several shared folders or copies; use the name"
+                "{target:?} matches several shared folders or copies. Use its name from `dungeon project list`"
             ))),
         }
     }
@@ -831,17 +828,20 @@ pub(crate) fn safe_path_text(text: &str) -> bool {
 pub(crate) fn check_project_path(path: &Path) -> Result<()> {
     let text = path.to_str().filter(|t| safe_path_text(t)).ok_or_else(|| {
         Error::new(format!(
-            "{} must be UTF-8 without commas, quotes or control characters",
+            "{} cannot be shared: its path has a comma, quote or unusual character",
             path.display()
         ))
     })?;
+    let shown = tilde(path);
     if !path.is_absolute() || text == "/" {
-        return Err(Error::new(format!("refusing project path {text}")));
+        return Err(Error::new(format!(
+            "{shown} cannot be shared; name a folder inside it"
+        )));
     }
     let home = home()?;
     if home.starts_with(path) {
         return Err(Error::new(format!(
-            "refusing {text}: it is the host home or one of its ancestors; add a project directory instead"
+            "{shown} cannot be shared: that would give agents your whole home. Share a folder inside it"
         )));
     }
     // Project paths are canonical, so a login directory that is a link, as with
@@ -849,7 +849,7 @@ pub(crate) fn check_project_path(path: &Path) -> Result<()> {
     let places = |dir: PathBuf| fs::canonicalize(&dir).into_iter().chain([dir]);
     if places(root()?).any(|root| path.starts_with(&root) || root.starts_with(path)) {
         return Err(Error::new(format!(
-            "refusing {text}: it contains Dungeon's private configuration"
+            "{shown} cannot be shared: it holds Dungeon's own settings and keys"
         )));
     }
     // Refused with everything below and above them: logins, keys and databases.
@@ -885,7 +885,7 @@ pub(crate) fn check_project_path(path: &Path) -> Result<()> {
     });
     if refused {
         return Err(Error::new(format!(
-            "refusing {text}: it holds logins, keys or program data. Name the settings directory you need, such as ~/.config/opencode"
+            "{shown} cannot be shared: it holds logins, keys or program data. Share only the settings folder you need, such as ~/.config/opencode"
         )));
     }
     Ok(())

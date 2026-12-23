@@ -9,25 +9,22 @@ pub(super) fn apply_import(env: &Env, yes: bool) -> Result<()> {
     let guest = Guest::new(env);
     let recreate = ui::command(&hint(&env.name, "reload"));
     if guest.state()?.0 == State::Absent {
-        eprintln!("The next start of {} uses it.", guest.container());
+        eprintln!("The dungeon uses them when it starts.");
     } else if !yes
         && std::io::stdin().is_terminal()
         && approve_stop(
             false,
             &guest.sessions()?,
-            &format!(
-                "Type yes to restart {} now (logins, sessions and agents are kept): ",
-                guest.container()
-            ),
+            "Type yes to restart the dungeon now: ",
         )?
     {
         guest.replace()?;
-        eprintln!(
-            "Restarted {}; logins, sessions and agents were kept.",
-            guest.container()
-        );
+        ui::ok(&format!(
+            "Restarted dungeon {:?}. Reconnect any open apps.",
+            env.name
+        ));
     } else {
-        eprintln!("Apply this configuration with {recreate}.");
+        eprintln!("Not in effect yet. Restart the dungeon with {recreate}.");
     }
     Ok(())
 }
@@ -84,13 +81,13 @@ pub(super) fn saved_in() -> Result<String> {
 
 pub(super) fn created(env: &Env) {
     eprintln!();
-    ui::ok(&format!("Created dungeon {:?}", env.name));
+    ui::ok(&format!("Created dungeon {:?}.", env.name));
     if !ui::verbose() {
         return;
     }
     ui::kv("Engine", env.config.engine.program());
     ui::kv("SSH", format!("127.0.0.1:{}", env.config.ssh_port));
-    ui::kv("Config", env.dir.display());
+    ui::kv("Config", crate::env::tilde(&env.dir));
     ui::kv("Image", env.config.image.as_deref().unwrap_or("built in"));
 }
 
@@ -103,7 +100,7 @@ pub(super) fn init(
 ) -> Result<i32> {
     create(name, engine, projects, image, ssh_port)?;
     eprintln!(
-        "Next: {} (or {}, then {}).",
+        "Open an agent with {}. To only start it, use {}, then sign in with {}.",
         ui::command(&hint(name, "")),
         ui::command(&hint(name, "up")),
         ui::command(&hint(name, "login AGENT"))
@@ -137,7 +134,7 @@ pub(super) fn create(
     for project in &env.config.projects {
         eprintln!(
             "  {} -> {}",
-            project.path.display(),
+            crate::env::tilde(&project.path),
             env.guest_path(project)
         );
     }
@@ -159,15 +156,12 @@ pub(super) fn open(
         Some(path) => {
             let target = std::fs::canonicalize(path).map_err(|e| {
                 Error::new(format!(
-                    "{}: {e} (not a directory or a dungeon command; see `dungeon --help`)",
+                    "{}: {e}. This is neither a folder nor a command; see `dungeon help`",
                     path.display()
                 ))
             })?;
             if !target.is_dir() {
-                return Err(Error::new(format!(
-                    "{} is not a directory",
-                    target.display()
-                )));
+                return Err(Error::new(format!("{} is not a folder", target.display())));
             }
             Some(target)
         }
@@ -195,7 +189,7 @@ pub(super) fn open(
         && env.config.image.as_ref() != Some(image)
     {
         ui::later(&format!(
-            "defaults select image {image}, but dungeon {name:?} keeps {}; an existing dungeon's image never changes.",
+            "your defaults name the image {image}, but dungeon {name:?} keeps {}. Only new dungeons use the default.",
             env.config.image.as_deref().unwrap_or("the built-in image")
         ));
     }
@@ -219,27 +213,28 @@ pub(super) fn open(
     let workdir = if let Some((project, dir)) = copied {
         if !safe && target.is_some() {
             return Err(Error::new(format!(
-                "{} is a safe copy in dungeon {name:?}. Reopen it with {}, or write it back with {} and remove the copy to mount the directory live",
-                project.path.display(),
+                "dungeon {name:?} works on a safe copy of {}. Open the copy with {}. To share the real folder instead, apply its changes with {} and delete it with {}",
+                crate::env::tilde(&project.path),
                 hint(name, "--safe PATH"),
-                hint(name, &format!("apply {}", project.name))
+                hint(name, &format!("apply {}", project.name)),
+                hint(name, &format!("discard {}", project.name))
             )));
         }
         refresh_copy(&env, &project)?;
         ui::note(&format!(
-            "safe mode: working on a copy of {}. {} lists changes; {} writes them back.",
-            project.path.display(),
+            "safe mode: agents work on a copy of {}. See changes with {}; bring them back with {}.",
+            crate::env::tilde(&project.path),
             hint(name, "diff"),
             hint(name, "apply")
         ));
         safe_project = Some(project);
         dir
     } else if safe {
-        let dir = here.ok_or_else(|| Error::new("--safe needs a directory"))?;
+        let dir = here.ok_or_else(|| Error::new("--safe needs a folder"))?;
         if env.mapped(dir).is_some() {
             return Err(Error::new(format!(
-                "{} is already mounted live in dungeon {name:?}, so a copy would not protect it. Use another dungeon: `dungeon -d NAME --safe PATH`",
-                dir.display()
+                "dungeon {name:?} already shares the real {}, so a copy would not protect it. Use another dungeon: `dungeon -d NAME --safe PATH`",
+                crate::env::tilde(dir)
             )));
         }
         let project = env.add_project(dir, None, Mode::Copy)?.clone();
@@ -248,8 +243,8 @@ pub(super) fn open(
         unsaved.0 = Some(env.copy_dir(&project));
         save_baseline(&env, &project, &report.baseline)?;
         eprintln!(
-            "Copied {} file(s); skipped {} (credential-like names, symlinks and special files).",
-            report.files,
+            "Copied {}. Left out {}: names that look like credentials, links and special files.",
+            ui::count(report.files, "file"),
             report.skipped.len()
         );
         recreate = true;
@@ -309,7 +304,7 @@ pub(super) fn open(
             .dungeon = Some(name.into());
         defaults.save()?;
         ui::later(&format!(
-            "plain `dungeon` in {} now selects dungeon {name:?}.{}",
+            "in {}, `dungeon` now opens dungeon {name:?}.{}",
             crate::env::tilde(target),
             saved_in()?
         ));
@@ -318,7 +313,7 @@ pub(super) fn open(
         defaults.harness = Some(harness);
         defaults.save()?;
         ui::later(&format!(
-            "`dungeon` now opens {} by default.{}",
+            "`dungeon` now opens {}. Change it with `dungeon config agent NAME`.{}",
             harness.name(),
             saved_in()?
         ));
@@ -332,7 +327,7 @@ pub(super) fn open(
             recreate = approve_stop(
                 true,
                 &guest.sessions()?,
-                &format!("Type yes to stop them and restart {}: ", guest.container()),
+                "Type yes to stop this work and restart the dungeon: ",
             )?;
             keep = !recreate;
         } else if spec != guest.spec()? {
@@ -342,15 +337,15 @@ pub(super) fn open(
     }
     if keep && state == State::Running {
         ui::later(&format!(
-            "this dungeon still runs with its old settings. Apply the new ones with {}.",
+            "the running dungeon does not have the new changes yet. Apply them with {}.",
             hint(name, "reload")
         ));
     } else if recreate && state != State::Absent {
         guest.replace()?;
-        eprintln!(
-            "Restarted {}; logins, sessions and agents were kept.",
-            guest.container()
-        );
+        ui::ok(&format!(
+            "Restarted dungeon {:?}. Reconnect any open apps.",
+            env.name
+        ));
     } else if state != State::Running || spec != guest.spec()? {
         guest.up()?;
     }
@@ -386,24 +381,29 @@ pub(super) fn approve_copy(
     yes: bool,
 ) -> Result<()> {
     eprintln!(
-        "Safe mode: a private copy of {} appears at {} in dungeon {:?}{}.\n\
-         Agents read and edit only the copy. Nothing reaches {} until you approve it with {}.\n\
-         Credential-like names and symlinks are not copied.",
-        project.path.display(),
+        "Safe mode: agents work on a private copy of {}, at {} in {} {:?}.\n\
+         Nothing changes in {} until you run {}.\n\
+         Links and names that look like credentials are left out of the copy.",
+        crate::env::tilde(&project.path),
         env.guest_path(project),
+        if existed {
+            "dungeon"
+        } else {
+            "the new dungeon"
+        },
         env.name,
-        if existed { "" } else { " (created now)" },
-        project.path.display(),
+        crate::env::tilde(&project.path),
         hint(&env.name, "apply")
     );
     if *state != State::Absent {
-        eprintln!(
-            "This restarts dungeon {:?}. Logins, sessions and agents are kept.",
-            env.name
-        );
+        eprintln!("{RESTARTS}");
     }
-    if !approve_stop(yes, &Guest::new(env).sessions()?, "Type yes to copy it: ")? {
-        return Err(Error::new("not approved; nothing changed"));
+    if !approve_stop(
+        yes,
+        &Guest::new(env).sessions()?,
+        "Type yes to make the copy: ",
+    )? {
+        return Err(Error::new("cancelled; nothing changed"));
     }
     Ok(())
 }
@@ -432,14 +432,14 @@ pub(super) fn suggest_dungeon(current: &str, cwd: &Path) {
     if others.is_empty() {
         if crate::env::check_project_path(cwd).is_ok() {
             ui::later(&format!(
-                "this folder is not shared, so the agent could not see it. Share it with {}.",
+                "the agent could not see this folder, because it is not shared. Share it with {}.",
                 ui::command(&hint(current, "share ."))
             ));
         }
     } else {
         ui::later(&format!(
-            "this folder is not shared with dungeon {current:?}. It is shared with: {}\n  \
-             Add `.` once (`dungeon -d NAME .`) to make plain `dungeon` select that one here.",
+            "dungeon {current:?} could not see this folder. These dungeons can: {}.\n  \
+             To always use one of them here, run `dungeon -d NAME .` once.",
             others.join(", ")
         ));
     }
@@ -457,7 +457,7 @@ pub(super) fn apply_config(
             use std::io::IsTerminal;
             if !std::io::stdin().is_terminal() {
                 return Err(Error::new(
-                    "configuration review requires a terminal; --yes only approves the project mount",
+                    "reviewing your OpenCode settings needs a terminal; --yes only covers sharing the folder",
                 ));
             }
             let entries = env.config.opencode_import.clone();
@@ -493,38 +493,43 @@ pub(super) fn approve_mount(
     yes: bool,
 ) -> Result<()> {
     eprintln!(
-        "Share {} with dungeon {:?}{} ({}).",
+        "Share {} ({}) with {} {:?}.",
         crate::env::tilde(&project.path),
-        env.name,
-        if existed { "" } else { " (created now)" },
-        project.mode.access()
+        project.mode.access(),
+        if existed {
+            "dungeon"
+        } else {
+            "the new dungeon"
+        },
+        env.name
     );
-    ui::warn("Its agents can change these files immediately.");
+    ui::warn(EDITS_REAL_FILES);
     settings_warning(env, project);
     if *state != State::Absent {
-        eprintln!(
-            "This restarts the dungeon. Logins, sessions and agents are kept; changes outside its home are lost."
-        );
+        eprintln!("{RESTARTS}");
     }
     if !approve_stop(yes, &Guest::new(env).sessions()?, "Type yes to share it: ")? {
-        return Err(Error::new("not approved; nothing changed"));
+        return Err(Error::new("cancelled; nothing changed"));
     }
     Ok(())
 }
+
+/// Said whenever a folder is shared read/write, in the same words.
+pub(super) const EDITS_REAL_FILES: &str = "Agents edit your real files there, not a copy.";
 
 /// What sharing a settings directory means beyond sharing source code.
 pub(super) fn settings_warning(env: &Env, project: &crate::env::Project) {
     if !crate::env::is_settings(&project.path) || project.mode == Mode::Copy {
         return;
     }
-    if project.mode == Mode::Live {
-        ui::warn(
-            "Programs on this computer load these settings, so an agent can change what they run here.",
-        );
-    }
-    ui::warn("The dungeon can read any API keys stored in them.");
+    ui::warn(if project.mode == Mode::Live {
+        "Your own programs load these settings, so an agent could change what they run here,\n\
+         on this computer. Agents can also read any API keys in them."
+    } else {
+        "Agents can read any API keys in them."
+    });
     if import::shared(env) {
-        ui::note("They replace the dungeon's own OpenCode settings and imports while shared.");
+        ui::note("While shared, they are used instead of the dungeon's own OpenCode settings.");
         let broken = import::unloadable(env);
         if !broken.is_empty() {
             ui::warn(&format!(
@@ -543,10 +548,10 @@ pub(super) fn offer_folder(env: &mut Env, cwd: Option<&Path>) -> Result<()> {
     };
     ui::section("Folder");
     eprintln!(
-        "Your agent only sees folders you share. Share {} (read/write)?",
+        "Agents see only the folders you share. Share {}?",
         crate::env::tilde(dir)
     );
-    ui::warn("Agents can change these files immediately.");
+    ui::warn(EDITS_REAL_FILES);
     if import::confirm("Type yes to share it, or press Enter to skip: ")? {
         let project = env.add_project(dir, None, Mode::Live)?.clone();
         settings_warning(env, &project);
@@ -558,7 +563,7 @@ pub(super) fn prompt_harness() -> Result<Harness> {
     use std::io::BufRead;
     if !interactive() {
         return Err(Error::new(
-            "no default agent yet: rerun with --agent opencode|claude|codex (it is remembered)",
+            "choose an agent first: add --agent opencode, claude or codex. Dungeon remembers it",
         ));
     }
     ui::section("Which agent do you want to use?");

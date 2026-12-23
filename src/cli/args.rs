@@ -12,7 +12,7 @@ Usage: dungeon [PATH]        open your agent, here or in PATH
   unshare PATH   stop sharing it
   connect        use it from desktop apps, VS Code or another computer
   status         what is running, shared and signed in
-  reload         apply changed settings
+  reload         restart it to apply changes
   update         update the agents and the system
   stop           stop it; everything is kept
 
@@ -76,7 +76,7 @@ pub(super) struct Cli {
     /// the live files. Review with `dungeon diff`, write back with `dungeon apply`
     #[arg(long)]
     pub(super) safe: bool,
-    /// Directory to open; it is shared only when named here (or with `share`)
+    /// Folder to open; it is shared only when named here (or with `share`)
     #[arg(value_hint = clap::ValueHint::DirPath)]
     pub(super) path: Option<PathBuf>,
     #[command(subcommand)]
@@ -138,20 +138,19 @@ pub(super) enum Cmd {
         #[arg(long, hide = true)]
         outdated: bool,
     },
-    /// Apply changed settings by restarting the dungeon. Logins, sessions and the
-    /// home are kept
+    /// Restart the dungeon to apply changes. Logins, sessions and files are kept
     Reload {
         /// The default; accepted for scripts written before `update` existed
         #[arg(long, hide = true)]
         quick: bool,
-        /// Apply changed settings without prompting. Stopping running work still asks
+        /// Do not ask before applying changes. Stopping running work still asks
         #[arg(short = 'y', long)]
         yes: bool,
     },
-    /// Update the installed agents and the system image, and apply changed settings
+    /// Update the agents and the system image, then restart the dungeon
     #[command(args_conflicts_with_subcommands = true)]
     Update {
-        /// Apply changed settings without prompting. Stopping running work still asks
+        /// Do not ask before applying changes. Stopping running work still asks
         #[arg(short = 'y', long)]
         yes: bool,
         #[command(subcommand)]
@@ -168,7 +167,7 @@ pub(super) enum Cmd {
     /// Start the dungeon without opening an agent
     #[command(visible_alias = "start")]
     Up,
-    /// Stop the dungeon; the home, logins and files are kept
+    /// Stop the dungeon; logins, sessions and files are kept
     #[command(visible_alias = "stop")]
     Down,
     /// Safe mode: list what changed in a copy (A added, M modified, D deleted, C conflict)
@@ -272,7 +271,7 @@ pub(super) enum Cmd {
     Key {
         #[arg(long)]
         rotate: bool,
-        /// Authorize an additional Ed25519 public key, for example for an SSH
+        /// Allow another Ed25519 public key, for example for an SSH
         /// GUI client; `-` reads it from standard input; without FILE.pub,
         /// choose one from ~/.ssh
         #[arg(
@@ -353,27 +352,27 @@ pub(super) enum ConfigCmd {
 
 #[derive(Subcommand)]
 pub(super) enum ProjectCmd {
-    /// Add a project directory, live read/write by default (takes effect on `dungeon reload`)
+    /// Share a folder at the next `dungeon reload`, read/write by default
     Add {
         path: PathBuf,
-        /// Project name for Dungeon commands (default: directory name)
+        /// Name for Dungeon commands (default: folder name)
         #[arg(long)]
         name: Option<String>,
         /// Copy the folder once into private storage; agents write only the copy
         #[arg(long, visible_alias = "safe", conflicts_with = "readonly")]
         copy: bool,
-        /// Mount the live directory read-only
+        /// Let the dungeon read the folder but not change it
         #[arg(long)]
         readonly: bool,
     },
-    /// Remove a project by guest name or host path
+    /// Stop sharing a folder, by name or path, at the next `dungeon reload`
     Remove {
         project: String,
         /// Required for a copy: delete the copy and any changes in it
         #[arg(long)]
         delete_copy: bool,
     },
-    /// List projects with their mode
+    /// List shared folders and safe copies
     List,
 }
 

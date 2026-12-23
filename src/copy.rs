@@ -101,7 +101,7 @@ fn scan_dir(dir: &File, rel: &str, depth: usize, scan: &mut Scan) -> Result<()> 
         let reason = if text == ".git" {
             "repository data"
         } else if credential_name(text) {
-            "credential name"
+            "may hold credentials"
         } else if kind.is_dir() {
             match open_dir(&path) {
                 Ok(child) => {
@@ -186,10 +186,10 @@ pub(crate) fn changes(
         let conflict = match (kind, host_state(source, rel)?) {
             (_, Host::File(host)) if &host == new => continue,
             (Kind::Added, Host::Missing) => None,
-            (Kind::Added, _) => Some("exists on the host"),
+            (Kind::Added, _) => Some("also exists in your folder"),
             (_, Host::File(host)) if Some(&host) == base => None,
-            (_, Host::Missing) => Some("deleted on the host"),
-            _ => Some("changed on the host"),
+            (_, Host::Missing) => Some("deleted in your folder"),
+            _ => Some("changed in your folder"),
         };
         changes.push(Change {
             rel: rel.clone(),
@@ -206,7 +206,7 @@ pub(crate) fn changes(
         let conflict = match host_state(source, rel)? {
             Host::Missing => continue,
             Host::File(host) if &host == base => None,
-            _ => Some("changed on the host"),
+            _ => Some("changed in your folder"),
         };
         changes.push(Change {
             rel: rel.clone(),
@@ -254,7 +254,7 @@ fn apply_one(source: &Path, copy: &Path, change: &Change, base: Option<&String>)
     };
     if !unchanged {
         return Err(Error::new(
-            "changed on the host after review; run the command again",
+            "changed in your folder meanwhile, so it was left alone; run the command again",
         ));
     }
     transfer(copy, source, &change.rel, change.hash.as_deref())
@@ -339,7 +339,9 @@ fn transfer(from: &Path, to: &Path, rel: &str, expected: Option<&str>) -> Result
     std::io::copy(&mut input, temp.as_file_mut())?;
     // The guest can still write the copy. Only the reviewed bytes reach the host.
     if Some(hash(&mut temp.reopen()?)?.as_str()) != expected {
-        return Err(Error::new("changed after review; run the command again"));
+        return Err(Error::new(
+            "changed in the copy meanwhile, so it was left alone; run the command again",
+        ));
     }
     let mode = (meta.permissions().mode() & 0o755) | 0o600;
     temp.as_file()
@@ -470,7 +472,9 @@ fn walk(dir: &File, rel: &Path, out: &Path, depth: usize, report: &mut Report) -
             continue;
         };
         if credential_name(text) {
-            report.skipped.push(format!("{shown} (credential name)"));
+            report
+                .skipped
+                .push(format!("{shown} (may hold credentials)"));
             continue;
         }
         let path = base.join(&name);
@@ -688,7 +692,7 @@ mod tests {
         fs::write(target.join("edit.txt"), "swapped").unwrap();
         let applied = apply(&src, &target, &found, &mut baseline);
         assert_eq!((applied.written, applied.deleted), (1, 1));
-        assert!(applied.failed[0].contains("changed after review"));
+        assert!(applied.failed[0].contains("changed in the copy"));
         assert_eq!(fs::read_to_string(src.join("edit.txt")).unwrap(), "old");
         assert_eq!(fs::read_to_string(src.join("both.txt")).unwrap(), "host");
         assert_eq!(

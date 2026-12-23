@@ -98,8 +98,8 @@ impl Engine {
             .find(|engine| engine.usable())
             .ok_or_else(|| {
                 Error::new(match choice {
-                    EngineChoice::Auto => "no usable engine: install rootless Podman (preferred) or Docker and check `podman info` / `docker version`".to_string(),
-                    _ => format!("{} is not usable; check `{} info`", candidates[0].program(), candidates[0].program()),
+                    EngineChoice::Auto => "Dungeon needs Podman (preferred) or Docker, and neither works here. Install one, then check it with `podman info` or `docker version`".to_string(),
+                    _ => format!("{} does not work here. See what `{} info` says", candidates[0].program(), candidates[0].program()),
                 })
             })
     }
@@ -309,7 +309,7 @@ impl<'a> Guest<'a> {
         );
         if owner != self.env.name {
             return Err(Error::new(format!(
-                "container {name} exists but does not belong to dungeon {:?}; it was left untouched",
+                "another container is already named {name} and does not belong to dungeon {:?}. It was left alone; choose another dungeon name with -d",
                 self.env.name
             )));
         }
@@ -345,7 +345,7 @@ impl<'a> Guest<'a> {
         }
         if owner.trim() != self.env.name {
             return Err(Error::new(format!(
-                "volume {} exists but does not belong to dungeon {:?}; it was left untouched",
+                "another volume is already named {} and does not belong to dungeon {:?}. It was left alone; choose another dungeon name with -d",
                 self.volume(),
                 self.env.name
             )));
@@ -453,7 +453,7 @@ impl<'a> Guest<'a> {
             let source = env.mount_source(project);
             if project.mode == Mode::Copy && !source.is_dir() {
                 return Err(Error::new(format!(
-                    "the copy for project {} is missing at {}; it is never recopied. Run `dungeon discard {}`",
+                    "the safe copy {} is missing from {}. Dungeon does not make it again by itself; remove the entry with `dungeon discard {}`",
                     project.name,
                     source.display(),
                     project.name
@@ -510,7 +510,7 @@ impl<'a> Guest<'a> {
             let source = snapshot.join(entry);
             if !source.exists() {
                 return Err(Error::new(format!(
-                    "imported OpenCode setting {entry} is missing; rerun `dungeon import opencode`"
+                    "the copy of your OpenCode settings is missing {entry}. Make it again with `dungeon import opencode`"
                 )));
             }
             args.extend([
@@ -545,8 +545,8 @@ impl<'a> Guest<'a> {
         let wanted = self.spec()?;
         if state != State::Absent && spec != wanted {
             return Err(Error::new(format!(
-                "settings changed since {} was created; apply them with {} (logins, sessions and agents are kept)",
-                self.container(),
+                "changes are waiting for dungeon {:?} to restart. Apply them with {}; logins, sessions and files are kept",
+                self.env.name,
                 crate::cli::hint(&self.env.name, "reload")
             )));
         }
@@ -683,7 +683,7 @@ impl<'a> Guest<'a> {
             let path = self.env.mount_source(project);
             if path.is_symlink() || (path.exists() && path.canonicalize()? != path) {
                 return Err(Error::new(format!(
-                    "mount path changed: {}",
+                    "{} now goes through a link, so it may not be the folder you shared. Stop sharing it, then share it again",
                     path.display()
                 )));
             }
@@ -743,7 +743,7 @@ impl<'a> Guest<'a> {
         }
         Ok(match self.script(SESSIONS, &[], None, 60) {
             Ok((status, out)) if status.success() => parse_sessions(&out),
-            _ => vec!["unknown: the dungeon could not be checked".into()],
+            _ => vec!["unknown: Dungeon could not check what is running".into()],
         })
     }
 
@@ -805,7 +805,7 @@ impl<'a> Guest<'a> {
         match self.state()?.0 {
             State::Running => Ok(()),
             _ => Err(Error::new(format!(
-                "dungeon {:?} is not running; run {}",
+                "dungeon {:?} is not running. Start it with {}",
                 self.env.name,
                 crate::cli::hint(&self.env.name, "up")
             ))),
@@ -1041,7 +1041,12 @@ pub(crate) fn exit_code(status: ExitStatus) -> i32 {
 fn path_text(path: &std::path::Path) -> Result<&str> {
     path.to_str()
         .filter(|t| crate::env::safe_path_text(t))
-        .ok_or_else(|| Error::new(format!("{} cannot be mounted safely", path.display())))
+        .ok_or_else(|| {
+            Error::new(format!(
+                "{} cannot be shared: its path has a comma, quote or unusual character",
+                path.display()
+            ))
+        })
 }
 
 #[cfg(unix)]
@@ -1049,16 +1054,14 @@ pub(crate) fn host_ids() -> Result<(u32, u32)> {
     // SAFETY: getuid/getgid have no preconditions and cannot fail.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     if uid == 0 {
-        return Err(Error::new(
-            "run Dungeon as your normal user; root-owned dungeons are not supported",
-        ));
+        return Err(Error::new("run Dungeon as your normal user, not as root"));
     }
     Ok((uid, gid))
 }
 
 #[cfg(not(unix))]
 pub(crate) fn host_ids() -> Result<(u32, u32)> {
-    Err(Error::new("dungeons need a Linux host"))
+    Err(Error::new("dungeons run on Linux only"))
 }
 
 #[cfg(all(test, unix))]
@@ -1173,7 +1176,7 @@ mod tests {
         assert_ne!(live, Guest::new(&e).spec().unwrap());
         e.config.projects[1].mode = Mode::Copy;
         let missing = Guest::new(&e).create_args().unwrap_err().to_string();
-        assert!(missing.contains("never recopied"), "{missing}");
+        assert!(missing.contains("does not make it again"), "{missing}");
     }
 
     #[test]

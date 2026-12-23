@@ -73,6 +73,12 @@ pub(crate) fn kv(key: &str, value: impl Display) {
     eprintln!("  {}  {value}", paint(DIM, format!("{key:<10}")));
 }
 
+/// `1 file`, `2 files`.
+pub(crate) fn count(n: impl TryInto<u64>, noun: &str) -> String {
+    let n = n.try_into().unwrap_or(u64::MAX);
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
 pub(crate) fn note(text: &str) {
     eprintln!("{} {text}", paint(DIM, "note:"));
 }
@@ -115,7 +121,14 @@ pub(crate) fn failed(text: &str) {
 
 /// The top-level error line.
 pub(crate) fn error(message: impl Display) {
-    eprintln!("{} {message}", paint(RED, "dungeon:"));
+    let message = message.to_string();
+    // Errors with advice are sentences; end them like one.
+    let end = if message.contains(". ") && !message.ends_with(['.', ':', '\n']) {
+        "."
+    } else {
+        ""
+    };
+    eprintln!("{} {message}{end}", paint(RED, "dungeon:"));
 }
 
 pub(crate) fn command(text: &str) -> String {
@@ -193,17 +206,15 @@ fn document(path: &Path) -> bool {
 }
 
 pub(crate) fn review(r: &Review<'_>) {
-    section("Configuration review");
-    eprintln!("{}", r.title);
-    eprintln!();
-    kv("From", clean(&r.source.display().to_string()));
+    section(r.title);
+    kv("From", crate::env::tilde(r.source));
     kv("To", r.destination);
     eprintln!();
     let total: u64 = r.files.iter().map(|(_, bytes)| bytes).sum();
     eprintln!(
-        "{}  {} files, {}",
+        "{}  {}, {}",
         paint(ACCENT, "Copy"),
-        r.files.len(),
+        count(r.files.len(), "file"),
         size(total)
     );
     let line = |bytes: u64, indent: &str, path: &Path| {
@@ -240,7 +251,7 @@ pub(crate) fn review(r: &Review<'_>) {
             line(*bytes, "  ", path.strip_prefix(entry).unwrap_or(path));
         }
         if !counted.is_empty() {
-            let text = format!("{} documents not listed", counted.len());
+            let text = format!("{} not listed", count(counted.len(), "document"));
             eprintln!("               {}", paint(DIM, text));
         }
     }
@@ -250,8 +261,7 @@ pub(crate) fn review(r: &Review<'_>) {
             "{}",
             paint(
                 DIM,
-                "Markdown, JSON, YAML and text files are counted, not listed.\n\
-                 `dungeon --verbose ...` lists every file."
+                "Documents are only counted. `dungeon --verbose ...` lists every file."
             )
         );
     }

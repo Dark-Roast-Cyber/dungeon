@@ -19,19 +19,19 @@ pub(super) fn choose_public_key(name: &str, authorized: &str) -> Result<ssh::Pub
     let add = hint(name, "key --add FILE.pub");
     if !std::io::stdin().is_terminal() {
         return Err(Error::new(format!(
-            "choosing a key requires a terminal; run {add}"
+            "choosing a key needs a terminal. To name one instead, run {add}"
         )));
     }
     let dir = crate::env::home()?.join(".ssh");
     let keys = ssh::public_keys(&dir);
     if keys.is_empty() {
         return Err(Error::new(format!(
-            "no Ed25519 public key in {}; create one with `ssh-keygen -t ed25519` or run {add}",
+            "there is no Ed25519 public key in {}. Create one with `ssh-keygen -t ed25519`, or name one with {add}",
             dir.display()
         )));
     }
-    ui::section(&format!("Authorize an SSH key for dungeon {name:?}"));
-    ui::warn("The key gets full access to the dungeon: its logins and writable shared folders.");
+    ui::section(&format!("Allow an SSH key into dungeon {name:?}"));
+    ui::warn("Whoever has this key can use the dungeon's logins and edit the folders you share.");
     for (i, key) in keys.iter().enumerate() {
         let known = authorized.lines().any(|line| line == key.line);
         eprintln!(
@@ -39,7 +39,7 @@ pub(super) fn choose_public_key(name: &str, authorized: &str) -> Result<ssh::Pub
             ui::command(&(i + 1).to_string()),
             ui::clean(&key.path.display().to_string()),
             ui::dim(&key.fingerprint),
-            if known { "  (already authorized)" } else { "" }
+            if known { "  (already allowed)" } else { "" }
         );
     }
     Ok(keys[choose("Authorize", keys.len(), &[])?].clone())
@@ -95,8 +95,8 @@ pub(super) fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
             _ => {}
         }
         eprintln!(
-            "\nDungeon {name:?} does not exist yet. Creating it shares no host projects,\n\
-             signs in to nothing and makes a new SSH key for it. ~/.ssh is not changed."
+            "\nDungeon {name:?} does not exist yet. A new one starts empty: it shares none of\n\
+             your folders and has no logins. Your own ~/.ssh is not changed."
         );
         if !import::confirm(&format!("Type yes to create dungeon {name:?}: "))? {
             return Err(Error::new("cancelled; nothing changed"));
@@ -161,7 +161,7 @@ pub(super) fn add_personal_key(
     let env = guest.env;
     ssh::ensure_key(env)?;
     if !ssh::authorize(env, key)? {
-        eprintln!("Key {} is already authorized.", key.fingerprint);
+        eprintln!("Key {} is already allowed.", key.fingerprint);
     }
     refresh_access(guest, Some(key))?;
     if print_own {
@@ -180,7 +180,7 @@ pub(super) fn add_personal_key(
 pub(super) fn refresh_access(guest: &Guest<'_>, added: Option<&ssh::PublicKey>) -> Result<()> {
     if guest.state()?.0 != State::Running {
         eprintln!(
-            "SSH access will be updated on the next {}.",
+            "The dungeon accepts the change after {}.",
             hint(&guest.env.name, "up")
         );
         return Ok(());
@@ -191,10 +191,10 @@ pub(super) fn refresh_access(guest: &Guest<'_>, added: Option<&ssh::PublicKey>) 
         }
         _ => {
             if added.is_some() && ui::verbose() {
-                eprintln!("ssh-copy-id was not used; installing through the engine.");
+                eprintln!("adding the key directly, without ssh-copy-id.");
             }
             ssh::install_access(guest)?;
-            eprintln!("Updated SSH access.");
+            eprintln!("The dungeon's SSH access is up to date.");
         }
     }
     Ok(())
@@ -348,7 +348,7 @@ pub(super) fn connect_computer(guest: &Guest<'_>, remote: bool, folder: &str) ->
         .success()
     {
         ui::note(&format!(
-            "the terminal commands it shows need a newer system image. Run {} once.",
+            "the terminal commands it shows need a newer version of this dungeon. Run {} once.",
             ui::command(&hint(&env.name, "reload"))
         ));
     }
@@ -377,7 +377,7 @@ pub(super) fn offer_connect(env: &mut Env, folder: &str) -> Result<()> {
         // Setup problems must not stop the harness from opening.
         let remote = places[choice] == Client::Remote;
         if let Err(e) = connect_computer(&Guest::new(env), remote, folder) {
-            ui::warn(&format!("could not prepare the connection: {e}"));
+            ui::warn(&format!("could not set up the connection: {e}"));
         }
     }
     env.config.connect_offered = true;
@@ -392,7 +392,7 @@ pub(super) fn offer_connect(env: &mut Env, folder: &str) -> Result<()> {
 
 pub(super) fn connect_note(env: &Env) {
     ui::later(&format!(
-        "connect apps and other computers at any time with {}",
+        "to use this dungeon from desktop apps or another computer, run {}.",
         ui::command(&hint(&env.name, "connect"))
     ));
 }

@@ -38,33 +38,33 @@ pub(super) fn check(problems: &mut u32, ok: bool, text: &str, fix: &str) {
 /// Read-only checks for the setup problems users actually hit. Exit 1 on any failure.
 pub(super) fn doctor(name: &str) -> Result<i32> {
     let mut problems = 0;
-    ui::section("Host");
+    ui::section("This computer");
     for tool in ["ssh", "ssh-keygen"] {
         check(
             &mut problems,
             on_path(tool),
-            &format!("{tool} is on PATH"),
+            &format!("{tool} is installed"),
             "Install the OpenSSH client.",
         );
     }
     match Defaults::load() {
-        Ok(_) => ui::ok("defaults.json is valid or absent"),
+        Ok(_) => ui::ok("your defaults can be read"),
         Err(e) => check(&mut problems, false, &e.to_string(), ""),
     }
     if remote_session() {
         ui::note(&format!(
-            "this is an SSH session: browser sign-in needs a pasted redirect URL or a forwarded\n  \
-             callback port, and apps on your computer need {}",
+            "you are connected over SSH. To use apps on the computer you are at, run {}.\n  \
+             Signing in with a browser there takes an extra step, which `dungeon login` explains.",
             hint(name, "connect remote")
         ));
     }
     if !exists(name)? {
         match Engine::select(EngineChoice::Auto) {
-            Ok(engine) => ui::ok(&format!("container engine: {}", engine.program())),
+            Ok(engine) => ui::ok(&format!("{} works", engine.program())),
             Err(e) => check(&mut problems, false, &e.to_string(), ""),
         }
         ui::note(&format!(
-            "dungeon {name:?} does not exist yet; {} creates it",
+            "dungeon {name:?} does not exist yet. Create it with {}.",
             hint(name, "")
         ));
         return Ok(i32::from(problems > 0));
@@ -84,13 +84,13 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
             return Ok(1);
         }
     };
-    ui::ok(&format!("{} responds", env.config.engine.program()));
+    ui::ok(&format!("{} works", env.config.engine.program()));
     match crate::engine::boot_missing(env.config.engine) {
         Some(missing) if missing.is_empty() => {
-            ui::ok("running dungeons start again after a reboot");
+            ui::ok("dungeons you leave running start again after a reboot");
         }
         Some(_) => ui::note(&format!(
-            "dungeons stay stopped after a reboot; {} changes that",
+            "dungeons stay stopped after a reboot. Change that with {}.",
             ui::command("`dungeon config boot`")
         )),
         None => {}
@@ -101,16 +101,19 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
             &mut problems,
             source.is_dir(),
             &format!(
-                "project {} ({}) is present",
-                project.name,
-                project.mode.label()
+                "{} exists ({})",
+                crate::env::tilde(&project.path),
+                project.mode.access()
             ),
-            &format!("{} is missing.", source.display()),
+            &format!(
+                "{} is missing. Put it back, or stop sharing it with `dungeon unshare`.",
+                source.display()
+            ),
         );
     }
     if state == State::Absent {
         ui::note(&format!(
-            "no container yet; {} creates it",
+            "it has not been started yet. Start it with {}.",
             hint(name, "up")
         ));
         return Ok(i32::from(problems > 0));
@@ -118,15 +121,15 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
     check(
         &mut problems,
         spec == guest.spec()?,
-        "container matches the current configuration",
+        "the dungeon runs with your current settings",
         &format!(
-            "Settings changed since it was created: run {} to review and recreate.",
-            hint(name, "")
+            "Some changes are waiting for a restart. Review and apply them with {}.",
+            hint(name, "reload")
         ),
     );
     if state != State::Running {
         ui::note(&format!(
-            "the dungeon is stopped, so some checks were skipped; start it with {}",
+            "the dungeon is stopped, so some checks were skipped. Start it with {}.",
             hint(name, "up")
         ));
         return Ok(i32::from(problems > 0));
@@ -144,13 +147,10 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
         &mut problems,
         reachable,
         &format!(
-            "SSH reaches the dungeon on 127.0.0.1:{}",
+            "apps can reach the dungeon over SSH (port {})",
             env.config.ssh_port
         ),
-        &format!(
-            "Reinstall the key and host-key pin with {}.",
-            hint(name, "up")
-        ),
+        &format!("Set up its SSH access again with {}.", hint(name, "up")),
     );
     if let Ok((status, out)) = guest.script(PLUGIN_FAILURES, &[], None, 30)
         && status.success()
@@ -167,27 +167,27 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
         for (count, file) in &failed {
             // A few failures are restarts; many are OpenCode retrying in a loop.
             let looping = if *count > 20 {
-                format!(" and keeps retrying ({count} recent failures)")
+                format!(" and keeps trying ({count} recent failures)")
             } else {
                 String::new()
             };
             check(
                 &mut problems,
                 false,
-                &format!("OpenCode could not load plugin {file} in the dungeon{looping}"),
-                "It probably loads a file or package the dungeon lacks. Importing again leaves out\n    \
-                 plugins that load missing files. Details are in the dungeon's OpenCode log.",
+                &format!("OpenCode in the dungeon could not load the plugin {file}{looping}"),
+                "It probably needs a file or package that is only on this computer. Importing your\n    \
+                 settings again leaves such plugins out. OpenCode's log in the dungeon has details.",
             );
         }
         if failed.is_empty() {
-            ui::ok("no plugin load failures in the recent OpenCode log");
+            ui::ok("no recent plugin problems in OpenCode");
         }
     }
     eprintln!();
     if problems == 0 {
         ui::ok("No problems found.");
     } else {
-        ui::failed(&format!("{problems} problem(s) found."));
+        ui::failed(&format!("{} found.", ui::count(problems, "problem")));
     }
     Ok(i32::from(problems > 0))
 }
@@ -240,11 +240,11 @@ pub(super) fn status(guest: &Guest<'_>) -> Result<i32> {
         let detail = match (project.mode, pending(env, project)) {
             (Mode::Copy, Some(count)) if count > 0 => {
                 review.get_or_insert(&project.name);
-                format!("private copy, {count} change(s) to review")
+                format!("safe copy, {} to review", ui::count(count, "change"))
             }
-            (Mode::Copy, Some(_)) => "private copy, nothing to apply".into(),
+            (Mode::Copy, Some(_)) => "safe copy, no changes to apply".into(),
             (Mode::Live, _) if crate::env::is_settings(&project.path) => {
-                "read/write, used by programs on this computer".into()
+                "read/write, also used by your own programs".into()
             }
             (mode, _) => mode.access().to_string(),
         };
@@ -298,11 +298,14 @@ pub(super) fn status(guest: &Guest<'_>) -> Result<i32> {
         for line in changed_briefly(guest, &spec)? {
             println!("{line}");
         }
-        format!("Apply changed settings with {}.", hint(name, "reload"))
+        format!("Apply this with {}.", hint(name, "reload"))
     } else if !running {
         format!("Start it with {}.", hint(name, ""))
     } else if !reachable {
-        format!("Repair SSH access with {}.", hint(name, "up"))
+        format!(
+            "Apps cannot connect over SSH. Fix it with {}.",
+            hint(name, "up")
+        )
     } else if let Some(copy) = review {
         format!(
             "Review the changes with {}.",
@@ -326,10 +329,10 @@ pub(super) fn status(guest: &Guest<'_>) -> Result<i32> {
 /// What a reload would change, under a heading.
 pub(super) fn changed_briefly(guest: &Guest<'_>, spec: &str) -> Result<Vec<String>> {
     let Some(old) = guest.recorded_args(spec) else {
-        return Ok(vec!["Settings changed.".into()]);
+        return Ok(vec!["Some changes are waiting for a restart.".into()]);
     };
     let changes = describe_changes(guest.env, &old, &guest.create_args()?);
-    let mut lines = vec!["Settings changed:".to_string()];
+    let mut lines = vec!["After a restart:".to_string()];
     lines.extend(changes.iter().map(|line| format!("  {}", ui::clean(line))));
     Ok(lines)
 }
@@ -343,11 +346,11 @@ pub(super) fn other_dungeons(current: &str) -> Result<()> {
     if others.is_empty() {
         return Ok(());
     }
-    println!("\nOther dungeons (use -d NAME):");
+    println!("\nOther dungeons (choose one with -d NAME):");
     for name in others {
         let line = Env::load(&name).and_then(|env| {
             let state = match Guest::new(&env).state()?.0 {
-                State::Absent => "not started".to_string(),
+                State::Absent => "not started yet".to_string(),
                 State::Running => "running".into(),
                 State::Stopped => "stopped".into(),
                 State::Other(other) => other,
@@ -381,7 +384,10 @@ pub(super) fn outdated() -> Result<i32> {
             Ok(state != State::Absent && spec != guest.spec()?)
         });
         if stale.unwrap_or(false) {
-            println!("Dungeon {name:?} needs {}.", hint(&name, "reload"));
+            // Always with -d: the line may be used from another folder.
+            println!(
+                "Dungeon {name:?} needs a restart to use this version: `dungeon -d {name} reload`"
+            );
         }
     }
     Ok(0)
@@ -428,9 +434,9 @@ pub(super) fn status_details(guest: &Guest<'_>) -> Result<i32> {
     let (state, spec) = guest.state()?;
     let drift = state != State::Absent && spec != guest.spec()?;
     let state_text = match &state {
-        State::Absent => format!("absent (run {})", hint(&env.name, "up")),
+        State::Absent => format!("not started yet (start it with {})", hint(&env.name, "up")),
         State::Running => "running".into(),
-        State::Stopped => format!("stopped (run {})", hint(&env.name, "up")),
+        State::Stopped => format!("stopped (start it with {})", hint(&env.name, "up")),
         State::Other(s) => s.clone(),
     };
     println!("Dungeon      {} ({})", env.name, env.dir.display());
@@ -439,42 +445,42 @@ pub(super) fn status_details(guest: &Guest<'_>) -> Result<i32> {
     let present = if guest.image_present()? {
         "present"
     } else {
-        "built on next up"
+        "built at the next start"
     };
     println!("Image        {image} ({present})");
     println!("Container    {} {state_text}", guest.container());
     if drift {
         println!(
-            "             configuration changed: run {} (home is kept)",
+            "             changes are waiting for a restart: {}",
             hint(&env.name, "reload")
         );
     }
     let volume = if guest.volume_present()? {
         "present"
     } else {
-        "created on next up"
+        "created at the first start"
     };
     println!(
-        "Home         {} -> {} ({volume}; separate from this computer's home)",
+        "Home         {} at {} ({volume}; not your own home)",
         guest.volume(),
         guest_home()
     );
     if env.config.projects.is_empty() {
         println!(
-            "Projects     none (open one with {})",
-            hint(&env.name, "PATH")
+            "Shares       nothing (share a folder with {})",
+            hint(&env.name, "share PATH")
         );
     }
     for (i, project) in env.config.projects.iter().enumerate() {
-        let label = if i == 0 { "Projects" } else { "" };
+        let label = if i == 0 { "Shares" } else { "" };
         let source = if project.mode == Mode::Copy {
             format!(
                 "{} (safe copy of {}{})",
                 env.copy_dir(project).display(),
                 project.path.display(),
                 match pending(env, project) {
-                    Some(0) => ", nothing to apply".into(),
-                    Some(count) => format!(", {count} change(s) to review"),
+                    Some(0) => ", no changes to apply".into(),
+                    Some(count) => format!(", {} to review", ui::count(count, "change")),
                     None => String::new(),
                 }
             )
@@ -482,29 +488,30 @@ pub(super) fn status_details(guest: &Guest<'_>) -> Result<i32> {
             project.path.display().to_string()
         };
         println!(
-            "{label:<12} {source} -> {} ({})",
+            "{label:<12} {source} at {} ({})",
             env.guest_path(project),
             project.mode.describe()
         );
     }
     let imported = if env.config.opencode_import.is_empty() {
-        "nothing imported".to_string()
+        "nothing copied in".to_string()
     } else {
         format!("{} (read-only copy)", env.config.opencode_import.join(", "))
     };
     if import::shared(env) {
-        println!("OpenCode cfg shared with this computer (~/.config/opencode)");
+        println!("OpenCode     uses your own settings, shared (~/.config/opencode)");
     } else {
         println!(
-            "OpenCode cfg {}: {imported}",
+            "OpenCode     settings: {}, {imported}",
             env.config.config_mode().label()
         );
     }
     let fingerprint = ssh::fingerprint(env).unwrap_or_else(|| "no key yet".into());
     let extra = ssh::extra_keys(env)?.lines().count();
     println!(
-        "SSH          127.0.0.1:{} key-only, {fingerprint}, {extra} additional keys",
-        env.config.ssh_port
+        "SSH          127.0.0.1:{}, key only, {fingerprint}, {} added",
+        env.config.ssh_port,
+        ui::count(extra, "key")
     );
     if state != State::Running {
         return Ok(0);
@@ -512,14 +519,14 @@ pub(super) fn status_details(guest: &Guest<'_>) -> Result<i32> {
     let reachable = ssh::config_path(env).exists() && ssh::reachable(env);
     if reachable {
         println!(
-            "             reachable: {}, {}, {}",
+            "             works: {}, {}, {}",
             hint(&env.name, "connect"),
             hint(&env.name, "ssh"),
             hint(&env.name, "tunnel PORT")
         );
     } else {
         println!(
-            "             not reachable with this key: run {} to reinstall access",
+            "             cannot connect; fix it with {}",
             hint(&env.name, "up")
         );
     }
@@ -529,12 +536,12 @@ pub(super) fn status_details(guest: &Guest<'_>) -> Result<i32> {
         let login = hint(&env.name, &format!("login {name}"));
         let text = match auth.as_str() {
             "missing" | "" => format!(
-                "not installed: {}",
+                "not installed; add it with {}",
                 hint(&env.name, &format!("update agent {name}"))
             ),
-            "yes" => format!("{version}, logged in"),
-            "no" => format!("{version}, not logged in: {login}"),
-            _ => format!("{version}, login with {login} or /connect in the TUI"),
+            "yes" => format!("{version}, signed in"),
+            "no" => format!("{version}, not signed in; use {login}"),
+            _ => format!("{version}; sign in with {login} or /connect inside it"),
         };
         println!("{label:<12} {name}: {text}");
     }

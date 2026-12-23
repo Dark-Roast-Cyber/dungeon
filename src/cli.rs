@@ -66,7 +66,7 @@ pub(crate) fn run() -> Result<i32> {
         || cli.safe
     {
         return Err(Error::new(
-            "PATH, --agent, --config, --auth, --safe and --yes open an agent and cannot be combined with a command",
+            "PATH, --agent, --config, --auth, --safe and --yes are for opening an agent; leave them out when you name a command",
         ));
     }
     match command {
@@ -113,12 +113,13 @@ pub(crate) fn run() -> Result<i32> {
             let pending = pending(&env, &env.config.projects[env.find_project(&project)?]);
             if let Some(count) = pending.filter(|count| *count > 0) {
                 ui::warn(&format!(
-                    "{count} change(s) in {project} are not on the host and will be lost. See {}.",
+                    "This loses {} you have not applied. See what changed with {}.",
+                    ui::count(count, "change"),
                     hint(&name, &format!("diff {project}"))
                 ));
             }
-            if !yes && !import::confirm(&format!("Type yes to delete the copy {project}: "))? {
-                return Err(Error::new("not approved; nothing changed"));
+            if !yes && !import::confirm(&format!("Type yes to delete the safe copy {project}: "))? {
+                return Err(Error::new("cancelled; nothing changed"));
             }
             self::project(
                 &name,
@@ -275,21 +276,21 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
     match command {
         Cmd::Up => {
             guest.up()?;
-            eprintln!(
-                "{} is running. Next: {}.",
-                guest.container(),
+            ui::ok(&format!(
+                "Dungeon {:?} is running. See {}.",
+                env.name,
                 hint(&env.name, "status")
-            );
+            ));
             Ok(0)
         }
         Cmd::Down => {
             if guest.down()? {
-                eprintln!(
-                    "Stopped {}; home, logins and files are kept.",
-                    guest.container()
-                );
+                ui::ok(&format!(
+                    "Stopped dungeon {:?}. Logins, sessions and files are kept.",
+                    env.name
+                ));
             } else {
-                eprintln!("{} is not running.", guest.container());
+                eprintln!("Dungeon {:?} is not running.", env.name);
             }
             Ok(0)
         }
@@ -416,7 +417,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             let local = local_port.unwrap_or(port);
             let target = ssh::loopback_target(&guest, port);
             eprintln!(
-                "Requesting SSH forward from 127.0.0.1:{local} to {target}:{port} in the dungeon. Ctrl-C to stop."
+                "Forwarding 127.0.0.1:{local} on this computer to port {port} in the dungeon. Press Ctrl-C to stop."
             );
             ssh::ssh(
                 env,
@@ -459,10 +460,12 @@ fn configure(change: Option<ConfigCmd>) -> Result<i32> {
             crate::env::validate_name(&name)?;
             if !exists(&name)? {
                 return Err(Error::new(format!(
-                    "there is no dungeon {name:?}; see `dungeon list`"
+                    "there is no dungeon {name:?}. See `dungeon list`"
                 )));
             }
-            ui::ok(&format!("Commands without -d now use dungeon {name:?}."));
+            ui::ok(&format!(
+                "Commands now use dungeon {name:?} unless you name another with -d."
+            ));
             defaults.dungeon = Some(name);
             defaults.save()?;
         }
@@ -483,7 +486,7 @@ fn configure(change: Option<ConfigCmd>) -> Result<i32> {
                 "Boot     {}",
                 match boot {
                     Some(missing) if missing.is_empty() =>
-                        "running dungeons start again after a reboot",
+                        "dungeons you leave running start again after a reboot",
                     Some(_) =>
                         "dungeons stay stopped after a reboot (change: `dungeon config boot`)",
                     None => "decided by the container engine",

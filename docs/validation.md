@@ -479,6 +479,15 @@ Not exercised: Claude Desktop, ChatGPT Desktop, OpenCode Desktop or VS Code usin
 name; a graphical terminal placing the text on a real clipboard; signed-in agents;
 running the `connect local` command, which would edit `~/.ssh`.
 
+### Reworded messages (2026-12-23)
+
+41 unit, 36 CLI and 3 install-helper tests passed, with formatting and warnings-denied
+Clippy. On Fedora with rootless Podman, sharing, a declined share, a read-only share
+applied with `reload`, the settings import review, sharing a settings folder, `status`,
+`doctor` and `destroy` were read on a pseudo-terminal with a disposable dungeon.
+
+Not exercised live: the reworded safe mode, sign-in and `update` messages.
+
 ### Default dungeon, completion and review fixes (2026-12-23)
 
 41 unit, 36 CLI and 3 install-helper tests passed, with formatting and warnings-denied

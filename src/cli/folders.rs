@@ -7,14 +7,14 @@ use super::*;
 pub(super) fn apply_sharing(env: &Env, done: &str) -> Result<()> {
     let pending = || {
         ui::warn(&format!(
-            "Saved, but not applied: the running dungeon keeps its old folders and access. Apply it with {}.",
+            "Not in effect yet: until it restarts, the dungeon can reach the same folders as before. Restart it with {}.",
             hint(&env.name, "reload")
         ));
     };
     let guest = Guest::new(env);
     if guest.state()?.0 == State::Absent {
         ui::ok(done);
-        ui::note(&format!("{} starts the dungeon.", hint(&env.name, "")));
+        ui::note(&format!("start the dungeon with {}.", hint(&env.name, "")));
         return Ok(());
     }
     let sessions = guest.sessions()?;
@@ -25,14 +25,14 @@ pub(super) fn apply_sharing(env: &Env, done: &str) -> Result<()> {
             && approve_stop(
                 true,
                 &sessions,
-                "Type yes to stop them and restart the dungeon now: ",
+                "Type yes to stop this work and restart the dungeon: ",
             )?
     };
     if now {
         restart(&guest).inspect_err(|_| pending())?;
         ui::ok(done);
         ui::ok(&format!(
-            "Restarted dungeon {:?}. Open connections need to reconnect.",
+            "Restarted dungeon {:?}. Reconnect any open apps.",
             env.name
         ));
     } else {
@@ -74,17 +74,17 @@ pub(super) fn share(
     } else {
         env.add_project(&path, folder, mode)?.clone()
     };
-    eprintln!("Share {shown} with dungeon {name:?} ({}).", mode.access());
+    eprintln!("Share {shown} ({}) with dungeon {name:?}.", mode.access());
     if mode == Mode::Live {
-        ui::warn("Its agents can change these files immediately.");
+        ui::warn(EDITS_REAL_FILES);
     }
     settings_warning(&env, &project);
     let guest = Guest::new(&env);
     if existed && guest.state()?.0 != State::Absent {
-        eprintln!("This restarts the dungeon. Logins, sessions and agents are kept.");
+        eprintln!("{RESTARTS}");
     }
     if !yes && !import::confirm("Type yes to share it: ")? {
-        return Err(Error::new("not approved; nothing changed"));
+        return Err(Error::new("cancelled; nothing changed"));
     }
     env.save()?;
     if !existed {
@@ -105,8 +105,8 @@ pub(super) fn unshare(name: &str, target: &str) -> Result<i32> {
                 .and_then(|path| env.sharing(&path).map(|p| crate::env::tilde(&p.path)));
             return Err(match parent {
                 Some(parent) => Error::new(format!(
-                    "{target} is part of {parent}, which is shared as a whole. Unshare that folder, or cover this one with {}",
-                    hint(name, "share PATH --read-only")
+                    "{target} is inside {parent}, which is shared as a whole. Stop sharing {parent}, or keep agents from changing this part with {}",
+                    hint(name, &format!("share {} --read-only", shell_word(target)))
                 )),
                 None => {
                     note_unapplied(&env)?;
@@ -118,7 +118,7 @@ pub(super) fn unshare(name: &str, target: &str) -> Result<i32> {
     let found = &env.config.projects[index];
     if found.mode == Mode::Copy {
         return Err(Error::new(format!(
-            "{} is a safe copy, not a shared folder. Review it with {} and delete it with {}",
+            "{} is a safe copy, not a shared folder. See its changes with {}, or delete it with {}",
             found.name,
             hint(name, &format!("diff {}", found.name)),
             hint(name, &format!("discard {}", found.name))
@@ -127,7 +127,7 @@ pub(super) fn unshare(name: &str, target: &str) -> Result<i32> {
     let removed = env.config.projects.remove(index);
     env.save()?;
     let done = format!(
-        "Stopped sharing {}. Its files are not touched.",
+        "Stopped sharing {}. Your files stay as they are.",
         crate::env::tilde(&removed.path)
     );
     apply_sharing(&env, &done)?;
@@ -159,10 +159,10 @@ pub(super) fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
                     return Err(e);
                 }
                 eprintln!(
-                    "Copied {} file(s), {} bytes, from {} to {}.",
-                    report.files,
+                    "Copied {}, {} bytes, from {} to {}.",
+                    ui::count(report.files, "file"),
                     report.bytes,
-                    project.path.display(),
+                    crate::env::tilde(&project.path),
                     target.display()
                 );
                 for skipped in report.skipped.iter().take(20) {
@@ -172,7 +172,7 @@ pub(super) fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
                     eprintln!("  ... and {} more skipped", report.skipped.len() - 20);
                 }
                 eprintln!(
-                    "This is a safe copy: review changes with {} and write them back with {}.",
+                    "Agents work on this copy, not on your files. See changes with {}; bring them back with {}.",
                     hint(&env.name, &format!("diff {}", project.name)),
                     hint(&env.name, &format!("apply {}", project.name))
                 );
@@ -181,10 +181,9 @@ pub(super) fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
                 settings_warning(&env, &project);
             }
             eprintln!(
-                "Added {} ({}) -> {}. Run {} to mount it (home is kept).",
-                project.path.display(),
+                "Added {} ({}). The dungeon sees it after {}.",
+                crate::env::tilde(&project.path),
                 mode.describe(),
-                env.guest_path(&project),
                 hint(&env.name, "reload")
             );
         }
@@ -197,7 +196,7 @@ pub(super) fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
             match (found.mode, delete_copy) {
                 (Mode::Copy, false) => {
                     return Err(Error::new(format!(
-                        "{} is a safe copy; changes in {} exist nowhere else. Write them back with {}, then delete it with {}",
+                        "{} is a safe copy, and changes in {} exist nowhere else. Bring them back with {}, then delete it with {}",
                         found.name,
                         env.copy_dir(found).display(),
                         hint(&env.name, &format!("apply {}", found.name)),
@@ -205,7 +204,9 @@ pub(super) fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
                     )));
                 }
                 (Mode::Live | Mode::Readonly, true) => {
-                    return Err(Error::new("--delete-copy applies only to copied projects"));
+                    return Err(Error::new(
+                        "--delete-copy is only for safe copies; this folder is shared directly",
+                    ));
                 }
                 _ => {}
             }
@@ -218,15 +219,15 @@ pub(super) fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
                     _ => {}
                 }
                 eprintln!(
-                    "Removed copy {} and deleted its data. Run {} to unmount it; {} is untouched.",
+                    "Deleted the safe copy {}. Restart the dungeon with {} to finish. Your files in {} stay as they are.",
                     removed.name,
                     hint(&env.name, "reload"),
-                    removed.path.display()
+                    crate::env::tilde(&removed.path)
                 );
             } else {
                 eprintln!(
-                    "Removed {}. Run {} to unmount it; host files are untouched.",
-                    removed.path.display(),
+                    "The dungeon stops seeing {} after {}. Your files stay as they are.",
+                    crate::env::tilde(&removed.path),
                     hint(&env.name, "reload")
                 );
             }
@@ -237,7 +238,7 @@ pub(super) fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
                     "{}\t{}\t{}",
                     env.guest_path(project),
                     project.mode.label(),
-                    project.path.display()
+                    crate::env::tilde(&project.path)
                 );
             }
         }
@@ -268,11 +269,14 @@ pub(super) fn pick_copy(env: &Env, named: Option<String>) -> Result<String> {
     match copies.as_slice() {
         [only] => Ok(only.to_string()),
         [] => Err(Error::new(format!(
-            "dungeon {:?} has no safe copies; start one with {}",
+            "dungeon {:?} has no safe copies. Make one with {}",
             env.name,
             hint(&env.name, "--safe PATH")
         ))),
-        _ => Err(Error::new(format!("name the copy: {}", copies.join(", ")))),
+        _ => Err(Error::new(format!(
+            "there are several safe copies. Name one: {}",
+            copies.join(", ")
+        ))),
     }
 }
 
@@ -331,17 +335,16 @@ pub(super) fn refresh_copy(env: &Env, project: &crate::env::Project) -> Result<(
     save_baseline(env, project, &baseline)?;
     if done.updated + done.removed > 0 {
         ui::note(&format!(
-            "safe copy {}: took {} updated and {} removed file(s) from {}",
+            "the safe copy {} now has your latest changes from {} ({}).",
             project.name,
-            done.updated,
-            done.removed,
-            project.path.display()
+            crate::env::tilde(&project.path),
+            ui::count(done.updated + done.removed, "file")
         ));
     }
     if done.differing > 0 {
         ui::note(&format!(
-            "{} file(s) differ on both sides and were left alone; see {}",
-            done.differing,
+            "{} changed both in the copy and in your folder, so the copy keeps its own version. See {}.",
+            ui::count(done.differing, "file"),
             hint(&env.name, &format!("diff {}", project.name))
         ));
     }
@@ -353,16 +356,16 @@ pub(super) fn write_back(env: &Env, target: &str, review: Review) -> Result<i32>
     let project = &env.config.projects[env.find_project(target)?];
     if project.mode != Mode::Copy {
         return Err(Error::new(format!(
-            "{} is mounted {}; only safe copies have changes to write back",
+            "{} is shared directly ({}), so there is no copy to compare or apply",
             project.name,
-            project.mode.describe()
+            project.mode.access()
         )));
     }
     let (source, copied) = (&project.path, env.copy_dir(project));
     let path = baseline_path(env, project);
     let Some(mut baseline) = load_baseline(env, project)? else {
         let text = format!(
-            "{} was copied before write-back existed, so its starting point is unknown. Compare it yourself: git diff --no-index {} {}",
+            "an older version of Dungeon made the safe copy {}, so it cannot tell what changed. Compare it yourself: git diff --no-index {} {}",
             project.name,
             shell_word(&source.display().to_string()),
             shell_word(&copied.display().to_string())
@@ -378,7 +381,7 @@ pub(super) fn write_back(env: &Env, target: &str, review: Review) -> Result<i32>
     if review == Review::Offer {
         if changes.is_empty() {
             ui::note(&format!(
-                "safe copy {}: nothing to write back",
+                "the safe copy {} has no changes to apply.",
                 project.name
             ));
             return Ok(0);
@@ -399,26 +402,28 @@ pub(super) fn write_back(env: &Env, target: &str, review: Review) -> Result<i32>
         println!("{letter}\t{}{reason}", ui::clean(&change.rel));
     }
     for (rel, reason) in scan.skipped.iter().filter(|(_, r)| *r != "repository data") {
-        eprintln!("  not written back: {} ({reason})", ui::clean(rel));
+        eprintln!("  stays in the copy: {} ({reason})", ui::clean(rel));
     }
     let conflicts = changes.iter().filter(|c| c.conflict.is_some()).count();
     let ready = changes.len() - conflicts;
     if conflicts > 0 {
         ui::warn(&format!(
-            "{conflicts} conflict(s) marked C are never written: the host file changed too.\n\
-             Resolve them by hand. `.git` and credential-like names are never written back."
+            "{} marked C also changed in your folder, so Dungeon leaves them alone.\n\
+             Merge those yourself.",
+            ui::count(conflicts, "file")
         ));
     }
     eprintln!(
-        "{ready} change(s) ready for {}. Inspect contents: git diff --no-index {} {}",
-        source.display(),
+        "{} can be applied to {}. See the contents: git diff --no-index {} {}",
+        ui::count(ready, "change"),
+        crate::env::tilde(source),
         shell_word(&source.display().to_string()),
         shell_word(&copied.display().to_string())
     );
     let yes = match review {
         Review::Diff => {
             if ready > 0 {
-                eprintln!("Write them with {apply_hint}.");
+                eprintln!("Apply them with {apply_hint}.");
             }
             return Ok(0);
         }
@@ -429,20 +434,23 @@ pub(super) fn write_back(env: &Env, target: &str, review: Review) -> Result<i32>
         return Ok(i32::from(conflicts > 0 && review != Review::Offer));
     }
     if review == Review::Offer && !std::io::stdin().is_terminal() {
-        eprintln!("Write them with {apply_hint}.");
+        eprintln!("Apply them with {apply_hint}.");
         return Ok(0);
     }
     if !yes
         && !import::confirm(&format!(
-            "Type yes to write {ready} change(s) to {}: ",
-            source.display()
+            "Type yes to apply {} to {}: ",
+            ui::count(ready, "change"),
+            crate::env::tilde(source)
         ))?
     {
         if review == Review::Offer {
-            eprintln!("Nothing written. The copy keeps them; write them later with {apply_hint}.");
+            eprintln!(
+                "Your folder is unchanged, and the copy keeps the changes. Apply them later with {apply_hint}."
+            );
             return Ok(0);
         }
-        return Err(Error::new("not approved; nothing changed"));
+        return Err(Error::new("cancelled; nothing changed"));
     }
     let applied = copy::apply(source, &copied, &changes, &mut baseline);
     crate::env::write_private(&path, &serde_json::to_vec(&baseline)?)?;
@@ -450,10 +458,10 @@ pub(super) fn write_back(env: &Env, target: &str, review: Review) -> Result<i32>
         ui::failed(&ui::clean(failure));
     }
     ui::ok(&format!(
-        "Wrote {} file(s) and deleted {} in {}.",
-        applied.written,
+        "Done: {} written and {} deleted in {}.",
+        ui::count(applied.written, "file"),
         applied.deleted,
-        source.display()
+        crate::env::tilde(source)
     ));
     Ok(i32::from(conflicts > 0 || !applied.failed.is_empty()))
 }

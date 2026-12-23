@@ -19,6 +19,10 @@ pub(super) fn selected_harnesses(env: &Env) -> Result<Vec<Harness>> {
     Ok(wanted)
 }
 
+/// Said before every restart, in the same words.
+pub(super) const RESTARTS: &str =
+    "This restarts the dungeon. Logins, sessions and files are kept; open apps must reconnect.";
+
 /// Prints `yes` when OpenCode's background service runs in the guest.
 pub(super) const SERVICE_RUNNING: &str = r#"command -v opencode >/dev/null 2>&1 || exit 0
 case "$(opencode service status 2>/dev/null)" in http*) echo yes ;; esac"#;
@@ -29,13 +33,13 @@ pub(super) fn start_at_boot() -> Result<i32> {
     let engine = Engine::select(EngineChoice::Auto)?;
     let Some(missing) = crate::engine::boot_missing(engine) else {
         eprintln!(
-            "{} is not started by your user services, so there is nothing to change here.",
+            "Dungeon can set this up for Podman only. {} decides by itself whether dungeons start after a reboot.",
             engine.program()
         );
         return Ok(0);
     };
     if missing.is_empty() {
-        ui::ok("Running dungeons already start again after a reboot.");
+        ui::ok("Dungeons you leave running already start again after a reboot.");
         return Ok(0);
     }
     eprintln!(
@@ -45,11 +49,11 @@ pub(super) fn start_at_boot() -> Result<i32> {
     );
     if !interactive() {
         return Err(Error::new(
-            "run this on a terminal to approve it, or run the command yourself",
+            "run this in a terminal to confirm it, or run the command above yourself",
         ));
     }
     if !import::confirm("Type yes to turn it on: ")? {
-        return Err(Error::new("not approved; nothing changed"));
+        return Err(Error::new("cancelled; nothing changed"));
     }
     crate::engine::enable_boot(&missing)?;
     ui::ok("Dungeons you leave running start again after a reboot.");
@@ -77,20 +81,20 @@ pub(super) fn update_harnesses(guest: &Guest<'_>, wanted: &[Harness]) -> Result<
         || !approve_stop(
             true,
             &working,
-            "Type yes to restart the OpenCode service now: ",
+            "Type yes to stop this work and restart OpenCode's service: ",
         )?
     {
         ui::note(&format!(
-            "OpenCode is still working, so its background service keeps the old version until {later}."
+            "OpenCode is still working, so it keeps its old version for now. {later} switches to the new one."
         ));
         return Ok(0);
     }
     let (status, _) = guest.script("opencode service restart >/dev/null 2>&1", &[], None, 90)?;
     if status.success() {
-        ui::ok("Restarted the OpenCode service on the new version");
+        ui::ok("OpenCode's background service now runs the new version");
     } else {
         ui::warn(&format!(
-            "could not restart the OpenCode service; {later} restarts the dungeon"
+            "OpenCode's background service did not restart, so it may still run the old version. Try {later}."
         ));
     }
     Ok(0)
@@ -109,8 +113,9 @@ pub(super) fn reload(guest: &Guest<'_>, image: bool, harnesses: bool, yes: bool)
     if state != State::Absent && spec != guest.spec()? {
         show_drift(guest, &spec)?;
         // This command is explicit, so only a terminal is asked again.
-        if !yes && interactive() && !import::confirm("Type yes to apply these settings: ")? {
-            return Err(Error::new("not approved; nothing changed"));
+        if !yes && interactive() && !import::confirm("Type yes to restart it with these changes: ")?
+        {
+            return Err(Error::new("cancelled; nothing changed"));
         }
     }
     if image {
@@ -121,17 +126,15 @@ pub(super) fn reload(guest: &Guest<'_>, image: bool, harnesses: bool, yes: bool)
     if !approve_stop(
         true,
         &sessions,
-        &format!("Type yes to stop them and reload {}: ", guest.container()),
+        "Type yes to stop this work and restart the dungeon: ",
     )? {
-        return Err(Error::new(
-            "not approved; the running dungeon was left as it was",
-        ));
+        return Err(Error::new("cancelled; the dungeon keeps running as before"));
     }
     // Installing first keeps the gap short; the home volume carries it over.
     if running && !wanted.is_empty() {
         if install(guest, &wanted)? != 0 {
             return Err(Error::new(
-                "agent update failed; the running dungeon was not replaced",
+                "the agents could not be updated; the dungeon keeps running as before",
             ));
         }
         // Work may have started during the install, which can take minutes.
@@ -140,26 +143,30 @@ pub(super) fn reload(guest: &Guest<'_>, image: bool, harnesses: bool, yes: bool)
             && !approve_stop(
                 true,
                 &now,
-                &format!("Type yes to stop them and reload {}: ", guest.container()),
+                "Type yes to stop this work and restart the dungeon: ",
             )?
         {
             return Err(Error::new(
-                "not approved; the agents are updated, but the dungeon was not restarted",
+                "cancelled; the agents are updated, but the dungeon was not restarted",
             ));
         }
     }
     restart(guest)?;
     if !running && !wanted.is_empty() && install(guest, &wanted)? != 0 {
         return Err(Error::new(
-            "the dungeon was reloaded, but its agent update failed",
+            "the dungeon restarted, but its agents could not be updated",
         ));
     }
     if image {
         guest.prune_images();
     }
     ui::ok(&format!(
-        "{} dungeon {:?}. Open connections need to reconnect.",
-        if image { "Updated" } else { "Reloaded" },
+        "{} dungeon {:?}. Reconnect any open apps.",
+        if image {
+            "Updated and restarted"
+        } else {
+            "Restarted"
+        },
         guest.env.name
     ));
     if !guest.env.config.connect_offered {
@@ -195,7 +202,7 @@ pub(super) fn note_unapplied(env: &Env) -> Result<()> {
     let (state, spec) = guest.state()?;
     if state != State::Absent && spec != guest.spec()? {
         ui::note(&format!(
-            "some settings are saved but not applied yet. Apply them with {}.",
+            "the running dungeon does not have all saved changes yet. Apply them with {}.",
             hint(&env.name, "reload")
         ));
     }
@@ -212,13 +219,13 @@ pub(super) fn approve_stop(yes: bool, sessions: &[String], prompt: &str) -> Resu
             import::confirm(prompt)
         };
     }
-    ui::warn("This stops work running in the dungeon:");
+    ui::warn("Work is still running in the dungeon and would be stopped:");
     for session in sessions {
         eprintln!("  - {session}");
     }
     if !interactive() {
         return Err(Error::new(
-            "sessions are running and --yes does not cover stopping them; rerun on a terminal to confirm",
+            "work is still running, and --yes never stops work. Wait for it to finish, or run this again in a terminal to confirm",
         ));
     }
     import::confirm(prompt)
@@ -231,21 +238,20 @@ pub(super) fn approve_drift(guest: &Guest<'_>, spec: &str, yes: bool) -> Result<
         return Ok(false);
     }
     show_drift(guest, spec)?;
-    eprintln!("This restarts the dungeon. Logins, sessions and agents are kept.");
     approve_stop(
         yes,
         &guest.sessions()?,
-        &format!("Type yes to restart {}: ", guest.container()),
+        "Type yes to restart it with these changes: ",
     )
 }
 
-/// Say in plain words what applying the current settings changes. What the
-/// dungeon may write to and where it listens is always shown.
+/// Say in plain words what applying the current settings changes. What agents
+/// can edit is always shown, and the SSH port unless it stays the same.
 pub(super) fn show_drift(guest: &Guest<'_>, spec: &str) -> Result<()> {
     let env = guest.env;
     let new = guest.create_args()?;
     let old = guest.recorded_args(spec);
-    ui::section("Settings changed");
+    ui::section(&format!("What changes in dungeon {:?}", env.name));
     match &old {
         Some(old) if ui::verbose() => {
             for arg in old.iter().filter(|a| !new.contains(a)) {
@@ -261,7 +267,9 @@ pub(super) fn show_drift(guest: &Guest<'_>, spec: &str) -> Result<()> {
             }
         }
         None => {
-            eprintln!("An older version created this dungeon, so the exact changes are unknown.");
+            eprintln!(
+                "An older version of Dungeon made this one, so the exact changes are unknown."
+            );
             if ui::verbose() {
                 for arg in &new {
                     eprintln!("    {}", ui::clean(arg));
@@ -279,24 +287,29 @@ pub(super) fn show_drift(guest: &Guest<'_>, spec: &str) -> Result<()> {
             .collect();
         paths.join(", ")
     };
-    let writable = folders(Mode::Live);
+    let (writable, readable) = (folders(Mode::Live), folders(Mode::Readonly));
     eprintln!();
-    ui::kv(
-        "Can change",
+    eprintln!("After that, on this computer:");
+    eprintln!(
+        "  Agents can edit {}",
         if writable.is_empty() {
-            "no files on this computer"
+            "none of your files"
         } else {
             &writable
-        },
+        }
     );
-    let readable = folders(Mode::Readonly);
     if !readable.is_empty() {
-        ui::kv("Can read", readable);
+        eprintln!("  Agents can read {readable}");
     }
-    ui::kv(
-        "SSH",
-        format!("port {} on this computer only", env.config.ssh_port),
-    );
+    let port = format!("127.0.0.1:{}:", env.config.ssh_port);
+    if !old.is_some_and(|old| old.iter().any(|arg| arg.starts_with(&port))) {
+        eprintln!(
+            "  SSH to the dungeon uses port {}, closed to other computers",
+            env.config.ssh_port
+        );
+    }
+    eprintln!();
+    eprintln!("{RESTARTS}");
     Ok(())
 }
 
@@ -313,7 +326,8 @@ pub(super) fn bind(arg: &str) -> Option<(&str, &str, bool)> {
 /// wording is shown as it is, so no change goes unmentioned.
 pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec<String> {
     let access = |readonly| if readonly { "read-only" } else { "read/write" };
-    let name = |source: &str| {
+    // What a mount is to the user, and how it reads when it appears or goes away.
+    let phrase = |source: &str, added: Option<&str>| {
         let path = Path::new(source);
         let own = |dir: &str| {
             path.strip_prefix(env.dir.join(dir))
@@ -321,13 +335,29 @@ pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec
                 .map(|rest| rest.display().to_string())
         };
         if let Some(entry) = own("import/opencode") {
-            format!("your OpenCode settings: {entry}")
-        } else if let Some(copy) = own("copies") {
-            format!("private copy {copy}")
-        } else if path == env.dir.join("opencode-service.json") {
-            "a separate OpenCode service file".into()
-        } else {
-            crate::env::tilde(path)
+            return match added {
+                Some(_) => format!("Your OpenCode settings are copied in: {entry}"),
+                None => format!("Your OpenCode settings are no longer copied in: {entry}"),
+            };
+        }
+        if let Some(copy) = own("copies") {
+            return match added {
+                Some(_) => format!("The safe copy {copy} is added"),
+                None => format!("The safe copy {copy} is removed"),
+            };
+        }
+        if path == env.dir.join("opencode-service.json") {
+            return match added {
+                Some(_) => {
+                    "OpenCode in the dungeon keeps its own service password, not yours".into()
+                }
+                None => "OpenCode's separate service password is no longer needed".into(),
+            };
+        }
+        let folder = crate::env::tilde(path);
+        match added {
+            Some(access) => format!("{folder} is shared ({access})"),
+            None => format!("{folder} is no longer shared"),
         }
     };
     let find = |args: &[String], source: &str| -> Option<(String, bool)> {
@@ -343,38 +373,44 @@ pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec
     for arg in old.iter().filter(|arg| !new.contains(arg)) {
         if let Some((source, ..)) = bind(arg) {
             if find(new, source).is_none() {
-                lines.push(format!("Removed: {}", name(source)));
+                lines.push(phrase(source, None));
             }
         } else if !["type=volume,", "127.0.0.1:"]
             .iter()
             .any(|known| arg.starts_with(known))
             && Some(arg) != old.last()
         {
-            lines.push(format!("Removed container option {arg}"));
+            lines.push(format!("Container option removed: {arg}"));
         }
     }
     for arg in new.iter().filter(|arg| !old.contains(arg)) {
         lines.push(if let Some((source, target, readonly)) = bind(arg) {
             match find(old, source) {
                 Some((_, before)) if before != readonly => format!(
-                    "{} is now {}, not {}",
-                    name(source),
+                    "{} becomes {} (was {})",
+                    crate::env::tilde(Path::new(source)),
                     access(readonly),
                     access(before)
                 ),
                 // Dungeon's own files inside the home move with it.
                 Some(_) if moved && Path::new(source).starts_with(&env.dir) => continue,
-                Some(_) => format!("{} is now at {target}", name(source)),
-                None => format!("Added: {} ({})", name(source), access(readonly)),
+                Some(_) => format!(
+                    "{} appears at {target} in the dungeon",
+                    crate::env::tilde(Path::new(source))
+                ),
+                None => phrase(source, Some(access(readonly))),
             }
         } else if arg.starts_with("type=volume,") {
-            format!("The dungeon's home is now at {}", guest_home())
+            format!(
+                "`~` in the dungeon becomes {}. It still sees only the folders you share",
+                guest_home()
+            )
         } else if arg.starts_with("127.0.0.1:") {
-            format!("SSH port is now {}", env.config.ssh_port)
+            format!("SSH moves to port {}", env.config.ssh_port)
         } else if Some(arg) == new.last() {
-            "New system image".into()
+            "The dungeon's system image is replaced with the current one".into()
         } else {
-            format!("Added container option {arg}")
+            format!("Container option added: {arg}")
         });
     }
     lines
@@ -384,7 +420,7 @@ pub(super) fn ensure_installed(guest: &Guest<'_>, wanted: &[Harness]) -> Result<
     let names: Vec<&str> = wanted.iter().map(|h| h.command()).collect();
     let (status, out) = guest.script(MISSING, &names, None, 60)?;
     if !status.success() {
-        return Err(Error::new("could not check the installed agents"));
+        return Err(Error::new("could not check which agents are installed"));
     }
     let missing: Vec<Harness> = wanted
         .iter()
@@ -392,7 +428,9 @@ pub(super) fn ensure_installed(guest: &Guest<'_>, wanted: &[Harness]) -> Result<
         .filter(|h| out.lines().any(|l| l == h.command()))
         .collect();
     if !missing.is_empty() && install(guest, &missing)? != 0 {
-        return Err(Error::new("agent installation failed"));
+        return Err(Error::new(
+            "could not install the agent; the output above says why",
+        ));
     }
     Ok(())
 }
@@ -422,23 +460,22 @@ pub(super) fn install(guest: &Guest<'_>, harnesses: &[Harness]) -> Result<i32> {
 pub(super) fn destroy(guest: &Guest<'_>, yes: bool) -> Result<i32> {
     let env = guest.env;
     eprintln!(
-        "This deletes container {}, home volume {} (logins, sessions, agents and home files)\n\
-         and {} (configuration and any project copies). Live project directories on the host are not touched.",
-        guest.container(),
-        guest.volume(),
-        env.dir.display()
+        "This permanently deletes dungeon {:?}: its logins, sessions, agents, settings\n\
+         and safe copies, including changes in them you have not applied.\n\
+         Your shared folders stay as they are.",
+        env.name
     );
-    if !yes && !import::confirm("Type yes to destroy: ")? {
-        return Err(Error::new("not confirmed; nothing changed"));
+    if !yes && !import::confirm("Type yes to delete it: ")? {
+        return Err(Error::new("cancelled; nothing changed"));
     }
     guest.remove_container()?;
     guest.remove_volume()?;
     std::fs::remove_dir_all(&env.dir)?;
-    eprintln!("Destroyed {:?}.", env.name);
+    ui::ok(&format!("Deleted dungeon {:?}.", env.name));
     let mut defaults = Defaults::load()?;
     if defaults.forget(&env.name) {
         defaults.save()?;
-        ui::note("removed it from your defaults.");
+        ui::note("your defaults no longer refer to it.");
     }
     Ok(0)
 }
