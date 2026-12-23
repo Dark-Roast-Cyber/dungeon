@@ -162,8 +162,9 @@ pub(crate) fn local_command(env: &Env, folder: &str) -> Result<String> {
 
 /// For another computer: authorize its key and reach the guest through this host.
 pub(crate) fn remote_command(env: &Env, folder: &str) -> Result<String> {
-    let host_key = ssh::pinned_host_key(env)
-        .ok_or_else(|| Error::new("the guest host key is not pinned yet; start the guest first"))?;
+    let host_key = ssh::pinned_host_key(env).ok_or_else(|| {
+        Error::new("the dungeon's host key is not known yet; start the dungeon first")
+    })?;
     let user = std::env::var("USER")
         .ok()
         .filter(|user| plain(user) && !user.contains(['/', '@']))

@@ -210,7 +210,7 @@ impl Client {
             Client::Remote => "Another computer",
             Client::Local => "This computer",
             Client::Ssh => "A shell in this terminal",
-            Client::Attach => "OpenCode on this computer, attached to the guest",
+            Client::Attach => "OpenCode on this computer, attached to the dungeon",
             Client::Opencode => "OpenCode Desktop on this computer",
             Client::Vscode => "VS Code on this computer",
             Client::Info => "SSH details",
@@ -446,7 +446,7 @@ impl Env {
             check_project_path(&project.path)?;
             if !names.insert(&project.name) {
                 return Err(Error::new(format!(
-                    "duplicate guest project name {:?}",
+                    "duplicate folder name {:?}",
                     project.name
                 )));
             }

@@ -434,7 +434,7 @@ pub(crate) fn import(env: &mut Env, requested: &[String], yes: bool, add: bool) 
         &source,
         selection,
         yes,
-        "Approval replaces the private snapshot.",
+        "Approval replaces what was imported before.",
     )? {
         return Err(Error::new("import not approved; nothing changed"));
     }
@@ -491,7 +491,7 @@ fn publish(
         .any(|e| EXTENSIONS.contains(&e.as_str()))
     {
         warnings.push(
-            "Imported plugins and custom tools execute in the guest.\n\
+            "Imported plugins and custom tools run in the dungeon.\n\
              Host dependencies and node_modules are not copied."
                 .into(),
         );
@@ -507,7 +507,7 @@ fn publish(
     }
     if !selection.broken.is_empty() {
         warnings.push(format!(
-            "Left out, because the guest does not have the files they load:\n{}",
+            "Left out, because the dungeon does not have the files they load:\n{}",
             ui::clean_lines(&selection.broken)
         ));
     }
@@ -515,7 +515,7 @@ fn publish(
     ui::review(&ui::Review {
         title: "OpenCode static configuration",
         source,
-        destination: "~/.config/opencode in the guest (read-only)",
+        destination: "~/.config/opencode in the dungeon (read-only)",
         entries: &selection.entries,
         files: &selection.files,
         skipped: &selection.skipped,
@@ -525,10 +525,13 @@ fn publish(
             &selection.omitted_extensions,
             &opt_in(env, &selection.omitted_extensions),
         ),
-        notes: &[approval, "Log in inside the guest."],
+        notes: &[
+            approval,
+            "Logins are not imported; sign in inside the dungeon.",
+        ],
         warnings: &warnings,
     });
-    if !yes && !confirm("Type yes to approve this snapshot: ")? {
+    if !yes && !confirm("Type yes to import these settings: ")? {
         return Ok(false);
     }
     let parent = env.dir.join("import");
@@ -546,7 +549,7 @@ fn publish(
     fs::rename(staging.keep(), &target)?;
     let _ = fs::remove_dir_all(&old);
     env.config.opencode_import = selection.entries;
-    ui::ok("OpenCode snapshot approved.");
+    ui::ok("OpenCode settings imported.");
     Ok(true)
 }
 
@@ -556,7 +559,7 @@ pub(crate) fn remove(env: &mut Env) -> Result<()> {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
     }
-    ui::ok("OpenCode snapshot removed.");
+    ui::ok("Imported OpenCode settings removed.");
     Ok(())
 }
 

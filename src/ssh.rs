@@ -295,7 +295,7 @@ pub(crate) fn install_access(guest: &Guest<'_>) -> Result<()> {
     public.extend_from_slice(extra_keys(env)?.as_bytes());
     let (status, _) = guest.script(INSTALL_KEY, &[], Some(&public), 60)?;
     if !status.success() {
-        return Err(Error::new("could not install the SSH key in the guest"));
+        return Err(Error::new("could not install the SSH key in the dungeon"));
     }
     let mut line = None;
     for _ in 0..50 {
@@ -310,7 +310,9 @@ pub(crate) fn install_access(guest: &Guest<'_>) -> Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
     let line = line.ok_or_else(|| {
-        Error::new("guest sshd did not publish a valid host key; check the container logs")
+        Error::new(
+            "the dungeon's SSH server did not publish a valid host key; check the container logs",
+        )
     })?;
     let entry = format!("[127.0.0.1]:{} {line}\n", env.config.ssh_port);
     write_private(&known_hosts(env), entry.as_bytes())?;

@@ -60,12 +60,12 @@ struct Cli {
         value_name = "AGENT"
     )]
     harness: Option<Harness>,
-    /// Host OpenCode configuration for OpenCode: follow (offer reviewed refreshes),
-    /// copy (keep the snapshot), renew (re-review it once) or none
+    /// Your OpenCode settings in the dungeon: follow (offer changes for review),
+    /// copy (keep the imported ones), renew (review them again once) or none
     #[arg(long, value_enum, value_name = "MODE")]
     config: Option<ConfigArg>,
     /// Sign in inside this dungeon (browser: Codex browser OAuth instead of a device code)
-    /// or skip setup without changing guest credentials
+    /// or skip sign-in and keep any existing login
     #[arg(long, value_enum)]
     auth: Option<Auth>,
     /// Approve sharing (or, with --safe, copying) PATH and changed settings
@@ -168,12 +168,12 @@ enum Cmd {
     /// Stop the dungeon; the home, logins and files are kept
     #[command(visible_alias = "stop")]
     Down,
-    /// Safe mode: list what the guest changed in a copy (A added, M modified, D deleted, C conflict)
+    /// Safe mode: list what changed in a copy (A added, M modified, D deleted, C conflict)
     Diff {
         /// Copied project (default: the copy of this directory, or the only copy)
         project: Option<String>,
     },
-    /// Safe mode: write a copy's reviewed changes to its host directory
+    /// Safe mode: write a copy's reviewed changes to the original folder
     Apply {
         /// Copied project (default: the copy of this directory, or the only copy)
         project: Option<String>,
@@ -181,7 +181,7 @@ enum Cmd {
         #[arg(short = 'y', long)]
         yes: bool,
     },
-    /// Safe mode: delete a copy and any guest changes not yet applied
+    /// Safe mode: delete a copy and any changes not yet applied
     Discard {
         /// Copied project (default: the copy of this directory, or the only copy)
         project: Option<String>,
@@ -197,10 +197,10 @@ enum Cmd {
         /// Folder to share read/write (repeatable)
         #[arg(long = "project", value_name = "PATH")]
         projects: Vec<PathBuf>,
-        /// Use a custom image built FROM the Dungeon guest image
+        /// Use a custom image built FROM Dungeon's own image
         #[arg(long)]
         image: Option<String>,
-        /// Host loopback port for guest SSH
+        /// Local port for SSH
         #[arg(long)]
         ssh_port: Option<u16>,
     },
@@ -216,10 +216,10 @@ enum Cmd {
         /// Approve without prompting
         #[arg(short = 'y', long)]
         yes: bool,
-        /// Keep the current snapshot's entries and add ENTRY..., instead of replacing the selection
+        /// Add ENTRIES to what is already imported, instead of replacing it
         #[arg(long, requires = "entries")]
         add: bool,
-        /// Remove the snapshot instead
+        /// Remove the imported settings instead
         #[arg(long, conflicts_with_all = ["entries", "yes", "add"])]
         remove: bool,
     },
@@ -282,30 +282,30 @@ enum Cmd {
     },
     /// Open VS Code in a shared folder over SSH
     Code {
-        /// Guest path (default: the project for the current directory)
+        /// Folder in the dungeon (default: the current shared folder)
         path: Option<String>,
     },
     /// Reach a server in the dungeon, such as a web app, on a local port
     #[command(
-        after_help = "Example: a service on guest 127.0.0.1:3000 in the running dungeon `work`:\n\
+        after_help = "Example: a server on port 3000 in the running dungeon `work`:\n\
                       \x20 dungeon -d work tunnel 3000 --local-port 13000\n\
-                      Then connect to 127.0.0.1:13000 on the host.\n\n\
-                      The host port defaults to the guest port. If it is in use, SSH exits;\n\
-                      choose a free --local-port. A service already listening only on guest\n\
+                      Then connect to 127.0.0.1:13000 on this computer.\n\n\
+                      The local port defaults to the same number. If it is in use, SSH exits;\n\
+                      choose a free --local-port. A server already listening only on\n\
                       IPv6 is reached at [::1]; otherwise the forward targets 127.0.0.1. The\n\
                       tunnel does not check that the service is ready. Press Ctrl-C to stop. Other local users can reach the\n\
-                      host port, so keep the service's own authentication."
+                      local port, so keep the server's own authentication."
     )]
     Tunnel {
-        /// Guest port
+        /// Port in the dungeon
         port: u16,
-        /// Host port (default: same as the guest port)
+        /// Local port (default: the same number)
         #[arg(long)]
         local_port: Option<u16>,
     },
     /// Use this computer's OpenCode UI with a temporary server in the dungeon
     Attach {
-        /// Guest server port
+        /// Server port in the dungeon
         #[arg(long, default_value_t = 4096)]
         port: u16,
     },
@@ -342,7 +342,7 @@ enum ProjectCmd {
         /// Project name for Dungeon commands (default: directory name)
         #[arg(long)]
         name: Option<String>,
-        /// Copy the directory once into private storage; the guest writes only the copy
+        /// Copy the folder once into private storage; agents write only the copy
         #[arg(long, visible_alias = "safe", conflicts_with = "readonly")]
         copy: bool,
         /// Mount the live directory read-only
@@ -352,7 +352,7 @@ enum ProjectCmd {
     /// Remove a project by guest name or host path
     Remove {
         project: String,
-        /// Required for a copy: delete the copy and any guest changes in it
+        /// Required for a copy: delete the copy and any changes in it
         #[arg(long)]
         delete_copy: bool,
     },
@@ -375,7 +375,7 @@ enum ConnectCmd {
     },
     /// Session: OpenCode TUI in this terminal, attached over SSH (same as `attach`)
     Attach {
-        /// Guest server port
+        /// Server port in the dungeon
         #[arg(long, default_value_t = 4096)]
         port: u16,
     },
@@ -383,7 +383,7 @@ enum ConnectCmd {
     Opencode,
     /// Setup: open VS Code Remote SSH, or show its setup without `code` (same as `code`)
     Vscode {
-        /// Guest path (default: the project for the current directory)
+        /// Folder in the dungeon (default: the current shared folder)
         path: Option<String>,
     },
     /// Setup: show details and an optional alias for other SSH clients
@@ -878,7 +878,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             let local = local_port.unwrap_or(port);
             let target = ssh::loopback_target(&guest, port);
             eprintln!(
-                "Requesting SSH forward from host 127.0.0.1:{local} to guest {target}:{port}. Ctrl-C to stop."
+                "Requesting SSH forward from 127.0.0.1:{local} to {target}:{port} in the dungeon. Ctrl-C to stop."
             );
             ssh::ssh(
                 env,
@@ -1204,7 +1204,7 @@ fn open(
             recreate = approve_stop(
                 true,
                 &guest.sessions()?,
-                &format!("Type yes to stop them and recreate {}: ", guest.container()),
+                &format!("Type yes to stop them and restart {}: ", guest.container()),
             )?;
             keep = !recreate;
         } else if spec != guest.spec()? {
@@ -1259,7 +1259,7 @@ fn approve_copy(
 ) -> Result<()> {
     eprintln!(
         "Safe mode: a private copy of {} appears at {} in dungeon {:?}{}.\n\
-         The guest reads and edits only the copy. Nothing reaches {} until you approve it with {}.\n\
+         Agents read and edit only the copy. Nothing reaches {} until you approve it with {}.\n\
          Credential-like names and symlinks are not copied.",
         project.path.display(),
         env.guest_path(project),
@@ -1645,7 +1645,7 @@ fn approve_drift(guest: &Guest<'_>, spec: &str, yes: bool) -> Result<bool> {
     approve_stop(
         yes,
         &guest.sessions()?,
-        &format!("Type yes to recreate {}: ", guest.container()),
+        &format!("Type yes to restart {}: ", guest.container()),
     )
 }
 
@@ -1826,7 +1826,7 @@ fn guest_login(env: &mut Env, harness: Harness, browser: bool) -> Result<i32> {
         eprintln!("{REMOTE_LOGIN}");
     } else {
         eprintln!(
-            "Open the sign-in URL on your host.\nDungeon forwards the guest's loopback callback during sign-in."
+            "Open the sign-in URL on this computer.\nDungeon forwards the sign-in callback to the agent."
         );
     }
     ui::login_start(harness.name());
@@ -1873,7 +1873,7 @@ fn guest_login(env: &mut Env, harness: Harness, browser: bool) -> Result<i32> {
 
 /// Shown instead of the host-browser instructions when Dungeon itself runs
 /// over SSH, where the browser is usually on the connecting computer.
-const REMOTE_LOGIN: &str = "This is an SSH session. Dungeon forwards the guest's loopback callback to this host only.\n\
+const REMOTE_LOGIN: &str = "This is an SSH session. Dungeon forwards the sign-in callback to this host only.\n\
 If your browser is on another computer, use one of these:\n  \
 - Approve in the browser, then paste the full redirected URL from its address bar\n    \
 into the login prompt when offered. The page itself will fail to load. Keep the URL private.\n  \
@@ -2187,7 +2187,7 @@ fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
                     eprintln!("  ... and {} more skipped", report.skipped.len() - 20);
                 }
                 eprintln!(
-                    "This is a safe copy: review guest changes with {} and write them back with {}.",
+                    "This is a safe copy: review changes with {} and write them back with {}.",
                     hint(&env.name, &format!("diff {}", project.name)),
                     hint(&env.name, &format!("apply {}", project.name))
                 );
@@ -2212,7 +2212,7 @@ fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
             match (found.mode, delete_copy) {
                 (Mode::Copy, false) => {
                     return Err(Error::new(format!(
-                        "{} is a safe copy; guest changes in {} exist nowhere else. Write them back with {}, then delete it with {}",
+                        "{} is a safe copy; changes in {} exist nowhere else. Write them back with {}, then delete it with {}",
                         found.name,
                         env.copy_dir(found).display(),
                         hint(&env.name, &format!("apply {}", found.name)),
@@ -2413,7 +2413,7 @@ fn doctor(name: &str) -> Result<i32> {
     );
     if state != State::Running {
         ui::note(&format!(
-            "the guest is stopped, so guest checks were skipped; start it with {}",
+            "the dungeon is stopped, so some checks were skipped; start it with {}",
             hint(name, "up")
         ));
         return Ok(i32::from(problems > 0));
@@ -2430,7 +2430,10 @@ fn doctor(name: &str) -> Result<i32> {
     check(
         &mut problems,
         reachable,
-        &format!("SSH reaches the guest on 127.0.0.1:{}", env.config.ssh_port),
+        &format!(
+            "SSH reaches the dungeon on 127.0.0.1:{}",
+            env.config.ssh_port
+        ),
         &format!(
             "Reinstall the key and host-key pin with {}.",
             hint(name, "up")
@@ -2458,13 +2461,13 @@ fn doctor(name: &str) -> Result<i32> {
             check(
                 &mut problems,
                 false,
-                &format!("OpenCode could not load plugin {file} in the guest{looping}"),
-                "It probably loads a host file or package the guest lacks. Importing again leaves out\n    \
-                 plugins that load missing host files. Details are in the guest's OpenCode log.",
+                &format!("OpenCode could not load plugin {file} in the dungeon{looping}"),
+                "It probably loads a file or package the dungeon lacks. Importing again leaves out\n    \
+                 plugins that load missing files. Details are in the dungeon's OpenCode log.",
             );
         }
         if failed.is_empty() {
-            ui::ok("no plugin load failures in the guest's recent OpenCode log");
+            ui::ok("no plugin load failures in the recent OpenCode log");
         }
     }
     eprintln!();
@@ -2675,7 +2678,7 @@ fn list() -> Result<i32> {
 fn destroy(guest: &Guest<'_>, yes: bool) -> Result<i32> {
     let env = guest.env;
     eprintln!(
-        "This deletes container {}, home volume {} (guest logins, sessions, harnesses and home files)\n\
+        "This deletes container {}, home volume {} (logins, sessions, agents and home files)\n\
          and {} (configuration and any project copies). Live project directories on the host are not touched.",
         guest.container(),
         guest.volume(),
@@ -2710,7 +2713,7 @@ fn choose_public_key(name: &str, authorized: &str) -> Result<ssh::PublicKey> {
         )));
     }
     ui::section(&format!("Authorize an SSH key for dungeon {name:?}"));
-    ui::warn("The key gets the guest account: its logins, credentials and writable projects.");
+    ui::warn("The key gets full access to the dungeon: its logins and writable shared folders.");
     for (i, key) in keys.iter().enumerate() {
         let known = authorized.lines().any(|line| line == key.line);
         eprintln!(
@@ -2791,7 +2794,7 @@ fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
         match &to {
             ConnectCmd::Attach { .. } => {
                 return Err(Error::new(format!(
-                    "the OpenCode TUI needs OpenCode in the guest; create the dungeon with {} instead",
+                    "the OpenCode TUI needs OpenCode in the dungeon; create the dungeon with {} instead",
                     hint(name, "--agent opencode")
                 )));
             }
@@ -2887,14 +2890,14 @@ fn refresh_access(guest: &Guest<'_>, added: Option<&ssh::PublicKey>) -> Result<(
     }
     match added {
         Some(key) if ssh::copy_id(guest, key)? => {
-            eprintln!("The running guest accepts key {}.", key.fingerprint);
+            eprintln!("The running dungeon accepts key {}.", key.fingerprint);
         }
         _ => {
             if added.is_some() && ui::verbose() {
                 eprintln!("ssh-copy-id was not used; installing through the engine.");
             }
             ssh::install_access(guest)?;
-            eprintln!("Updated guest SSH access.");
+            eprintln!("Updated SSH access.");
         }
     }
     Ok(())
@@ -3082,7 +3085,7 @@ fn connect_computer(guest: &Guest<'_>, remote: bool, folder: &str) -> Result<i32
         .success()
     {
         ui::note(&format!(
-            "the terminal commands it shows need a newer guest image. Run {} once.",
+            "the terminal commands it shows need a newer system image. Run {} once.",
             ui::command(&hint(&env.name, "reload"))
         ));
     }
@@ -3418,12 +3421,9 @@ fn status_details(guest: &Guest<'_>) -> Result<i32> {
         );
     }
     let imported = if env.config.opencode_import.is_empty() {
-        "no snapshot".to_string()
+        "nothing imported".to_string()
     } else {
-        format!(
-            "{} (read-only snapshot)",
-            env.config.opencode_import.join(", ")
-        )
+        format!("{} (read-only copy)", env.config.opencode_import.join(", "))
     };
     if import::shared(env) {
         println!("OpenCode cfg shared with this computer (~/.config/opencode)");
@@ -3508,7 +3508,7 @@ fn attach_client(guest_version: &str) -> Result<(PathBuf, String)> {
     let package = format!("{}@latest", Harness::Opencode.package());
     ui::section("Launch");
     ui::note(&format!(
-        "The guest runs OpenCode {guest_version}. Installing the latest client into Dungeon's private directory to match; OpenCode on your PATH is not changed."
+        "The dungeon runs OpenCode {guest_version}. Installing the latest client into Dungeon's private directory to match; OpenCode on your PATH is not changed."
     ));
     let status = ui::run(
         std::process::Command::new("npm")
@@ -3526,7 +3526,7 @@ fn attach_client(guest_version: &str) -> Result<(PathBuf, String)> {
     )?;
     if !status.success() {
         return Err(Error::new(
-            "could not install the stable OpenCode client; use `dungeon run opencode` for the guest CLI",
+            "could not install the stable OpenCode client; use `dungeon run opencode` instead",
         ));
     }
     let version = client_version(&client)
@@ -3544,7 +3544,7 @@ fn attach(guest: &Guest<'_>, port: u16, workdir: &str) -> Result<i32> {
     let guest_version = guest_version.trim();
     if guest_version.is_empty() {
         return Err(Error::new(format!(
-            "guest OpenCode is not installed: run {} (or open it with {})",
+            "OpenCode is not installed in the dungeon: run {} (or open it with {})",
             hint(&env.name, "update agent opencode"),
             hint(&env.name, "--agent opencode")
         )));
@@ -3552,7 +3552,7 @@ fn attach(guest: &Guest<'_>, port: u16, workdir: &str) -> Result<i32> {
     let (client, host_version) = attach_client(version_number(guest_version))?;
     if version_number(guest_version) != host_version {
         ui::warn(&format!(
-            "host OpenCode {host_version} and guest {guest_version} differ; update one if attachment fails"
+            "OpenCode here ({host_version}) and in the dungeon ({guest_version}) differ; update one if attachment fails"
         ));
     }
     let mut random = [0u8; 24];
@@ -3595,11 +3595,13 @@ fn attach(guest: &Guest<'_>, port: u16, workdir: &str) -> Result<i32> {
                 )));
             }
             if std::time::Instant::now() >= deadline {
-                return Err(Error::new("guest OpenCode server did not become ready"));
+                return Err(Error::new(
+                    "the OpenCode server in the dungeon did not become ready",
+                ));
             }
             std::thread::sleep(std::time::Duration::from_millis(250));
         }
-        ui::ok(&format!("Attached to guest OpenCode at {url}"));
+        ui::ok(&format!("Attached to OpenCode in the dungeon at {url}"));
         eprintln!("  {}", ui::dim("Password-protected, host loopback only."));
         ignore_interrupts();
         let status = std::process::Command::new(&client)
@@ -3612,7 +3614,7 @@ fn attach(guest: &Guest<'_>, port: u16, workdir: &str) -> Result<i32> {
     let _ = tunnel.wait();
     if guest.script(STOP_SERVE, &[], None, 30).is_err() {
         ui::warn(&format!(
-            "could not confirm the guest OpenCode server stopped; {} stops everything",
+            "could not confirm that the OpenCode server stopped; {} stops everything",
             hint(&env.name, "down")
         ));
     }

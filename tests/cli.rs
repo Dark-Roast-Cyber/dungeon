@@ -362,7 +362,7 @@ fn direct_login_installs_only_the_missing_harness_before_authentication() {
     assert!(device.contains("in any browser"), "{device}");
     assert!(!f.take_calls().contains("npm install"));
     let local = f.ok(&["login", "claude"]);
-    assert!(local.contains("sign-in URL on your host"), "{local}");
+    assert!(local.contains("sign-in URL on this computer"), "{local}");
     let remote = f.run_in(
         &["login", "claude"],
         "work/app",
@@ -372,7 +372,7 @@ fn direct_login_installs_only_the_missing_harness_before_authentication() {
     assert!(
         remote.contains("paste the full redirected URL")
             && remote.contains("ssh -N -L PORT:localhost:PORT")
-            && !remote.contains("sign-in URL on your host"),
+            && !remote.contains("sign-in URL on this computer"),
         "{remote}"
     );
     f.take_calls();
@@ -444,7 +444,7 @@ fn a_failed_build_reports_its_step_and_replays_the_output_once_without_terminal_
     fs::write(f.fake.join("build-failed"), "").unwrap();
     let failed = f.err(&["up"]);
     assert!(
-        failed.contains("-- Image build\nBuilding guest image ...\n[failed] Guest image build failed  step 3/9  "),
+        failed.contains("-- Image build\nBuilding system image ...\n[failed] System image build failed  step 3/9  "),
         "{failed}"
     );
     assert!(
@@ -1029,8 +1029,8 @@ fn host_home_and_foreign_containers_are_refused() {
     );
     assert!(!f.env_dir().join("copies").exists());
     fs::write(f.fake.join("container"), "running|someone-else|x\n").unwrap();
-    assert!(f.err(&["down"]).contains("not owned"));
-    assert!(f.err(&["recreate"]).contains("not owned"));
+    assert!(f.err(&["down"]).contains("does not belong"));
+    assert!(f.err(&["recreate"]).contains("does not belong"));
     let calls = f.read("calls");
     assert!(
         !calls
@@ -1169,7 +1169,7 @@ fn lifecycle_updates_status_and_destroy() {
     for text in [
         "project app (live) is present",
         "container matches the current configuration",
-        "SSH reaches the guest on 127.0.0.1:42999",
+        "SSH reaches the dungeon on 127.0.0.1:42999",
         "No problems found.",
     ] {
         assert!(healthy.contains(text), "missing {text}: {healthy}");
@@ -1189,7 +1189,7 @@ fn lifecycle_updates_status_and_destroy() {
     assert_eq!(sick.status.code(), Some(1));
     let sick = String::from_utf8_lossy(&sick.stderr);
     assert!(
-        sick.contains("could not load plugin host.js in the guest and keeps retrying (25")
+        sick.contains("could not load plugin host.js in the dungeon and keeps retrying (25")
             && sick.contains("Settings changed since it was created")
             && sick.contains("2 problem(s) found."),
         "{sick}"
@@ -1368,7 +1368,7 @@ fn ssh_commands_use_only_the_private_config() {
     assert!(calls.contains("-L 127.0.0.1:3000:127.0.0.1:3000"));
     fs::write(f.fake.join("v6-only"), "").unwrap();
     let v6 = f.ok(&["tunnel", "1455"]);
-    assert!(v6.contains("guest [::1]:1455"), "{v6}");
+    assert!(v6.contains("[::1]:1455 in the dungeon"), "{v6}");
     assert!(f.read("ssh-calls").contains("-L 127.0.0.1:1455:[::1]:1455"));
     let forward = "-N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:8080";
     assert!(calls.contains(&format!("-F {config} dungeon-default {forward}")));

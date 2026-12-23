@@ -309,7 +309,7 @@ impl<'a> Guest<'a> {
         );
         if owner != self.env.name {
             return Err(Error::new(format!(
-                "container {name} exists but is not owned by Dungeon environment {:?}; it was left untouched",
+                "container {name} exists but does not belong to dungeon {:?}; it was left untouched",
                 self.env.name
             )));
         }
@@ -345,7 +345,7 @@ impl<'a> Guest<'a> {
         }
         if owner.trim() != self.env.name {
             return Err(Error::new(format!(
-                "volume {} exists but is not owned by Dungeon environment {:?}; it was left untouched",
+                "volume {} exists but does not belong to dungeon {:?}; it was left untouched",
                 self.volume(),
                 self.env.name
             )));
@@ -403,9 +403,9 @@ impl<'a> Guest<'a> {
         let status = ui::run(
             self.engine.command().args(&args),
             ui::Task {
-                running: "Building guest image",
-                done: "Built guest image",
-                failed: "Guest image build failed",
+                running: "Building system image",
+                done: "Built system image",
+                failed: "System image build failed",
                 output: "Build output:",
                 build_steps: true,
             },
@@ -497,7 +497,7 @@ impl<'a> Guest<'a> {
             let source = snapshot.join(entry);
             if !source.exists() {
                 return Err(Error::new(format!(
-                    "approved OpenCode snapshot entry {entry} is missing; rerun `dungeon import opencode`"
+                    "imported OpenCode setting {entry} is missing; rerun `dungeon import opencode`"
                 )));
             }
             args.extend([
@@ -600,7 +600,7 @@ impl<'a> Guest<'a> {
             return Ok(());
         }
         Err(Error::new(format!(
-            "image {image} was not built for the guest home {}; rebuild it from Dungeon's current guest recipe with --build-arg DUNGEON_HOME={}",
+            "image {image} was not built for the home {}; rebuild it from Dungeon's current image recipe with --build-arg DUNGEON_HOME={}",
             guest_home(),
             guest_home()
         )))
@@ -658,7 +658,7 @@ impl<'a> Guest<'a> {
         }
         if status.code() == Some(9) {
             return Err(Error::new(format!(
-                "the guest home has its own file or link at {}; move it away in the guest, then retry",
+                "the dungeon has its own file or link at {}; move it away there, then retry",
                 ui::clean(out.trim())
             )));
         }
@@ -730,7 +730,7 @@ impl<'a> Guest<'a> {
         }
         Ok(match self.script(SESSIONS, &[], None, 60) {
             Ok((status, out)) if status.success() => parse_sessions(&out),
-            _ => vec!["unknown: the guest could not be checked".into()],
+            _ => vec!["unknown: the dungeon could not be checked".into()],
         })
     }
 
@@ -875,7 +875,7 @@ impl<'a> Guest<'a> {
         if status.success() {
             Ok(())
         } else {
-            Err(Error::new("could not start the guest process"))
+            Err(Error::new("could not start the process in the dungeon"))
         }
     }
 }
@@ -1037,7 +1037,7 @@ pub(crate) fn host_ids() -> Result<(u32, u32)> {
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     if uid == 0 {
         return Err(Error::new(
-            "run Dungeon as your normal user; root-owned guests are not supported",
+            "run Dungeon as your normal user; root-owned dungeons are not supported",
         ));
     }
     Ok((uid, gid))
@@ -1045,9 +1045,7 @@ pub(crate) fn host_ids() -> Result<(u32, u32)> {
 
 #[cfg(not(unix))]
 pub(crate) fn host_ids() -> Result<(u32, u32)> {
-    Err(Error::new(
-        "Dungeon guests are supported on Linux hosts only",
-    ))
+    Err(Error::new("dungeons need a Linux host"))
 }
 
 #[cfg(all(test, unix))]
