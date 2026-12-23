@@ -490,6 +490,9 @@ OpenCode opening in the shared folder at its host path. `dungeon update` then re
 image and updated the agent on that running dungeon in under a minute, and OpenCode's
 service was running again afterwards. Zsh completed commands, dungeon names and options.
 
+The adversarial review's fixes and the split of `src/cli.rs` came after that run and are
+covered by the synthetic-engine tests only.
+
 Not exercised: Bash and fish completion in a real shell, `update` with work running,
 linked dotfiles on a live engine, Docker, and desktop apps.
 

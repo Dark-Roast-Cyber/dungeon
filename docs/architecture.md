@@ -14,7 +14,9 @@ developer / VS Code / host OpenCode UI
 
 ## Modules
 
-- `cli`: clap commands and dispatch, status, attach.
+- `cli`: command dispatch and which dungeon a command means. Below it: `args`, `open`,
+  `login`, `lifecycle` (install, reload, update, destroy), `folders` (sharing and safe
+  copies), `connect`, `attach`, `status` (also `doctor`) and `completion`.
 - `env`: private per-environment configuration, project validation and cwd mapping.
 - `engine`: engine selection, the single engine command boundary, image build,
   container create arguments, lifecycle and guest exec.
