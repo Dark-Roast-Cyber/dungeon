@@ -2,6 +2,7 @@ use crate::engine::{Engine, EngineChoice, Guest, State};
 use crate::env::{Client, Config, ConfigMode, Defaults, Env, Harness, Mode, SCHEMA, guest_home};
 use crate::{Error, Result, copy, import, ssh, ui};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
+use clap_complete::engine::{ArgValueCandidates, CompletionCandidate};
 use std::path::{Path, PathBuf};
 
 /// The everyday commands. `dungeon help --all` lists everything.
@@ -27,7 +28,8 @@ Options:
   -y, --yes      skip approval prompts; stopping running work still asks
   -v, --verbose  show full build and install output
 
-More: dungeon help --all, or dungeon help COMMAND
+More: dungeon help --all, dungeon help COMMAND
+Tab completion: dungeon help completion
 ";
 
 #[derive(Parser)]
@@ -45,6 +47,7 @@ struct Cli {
         visible_short_alias = 'e',
         visible_alias = "env",
         value_name = "NAME",
+        add = ArgValueCandidates::new(dungeon_names),
         global = true
     )]
     dungeon: Option<String>,
@@ -77,6 +80,7 @@ struct Cli {
     #[arg(long)]
     safe: bool,
     /// Directory to open; it is shared only when named here (or with `share`)
+    #[arg(value_hint = clap::ValueHint::DirPath)]
     path: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Cmd>,
@@ -101,6 +105,7 @@ enum ConfigArg {
 enum Cmd {
     /// Share a folder with the dungeon, read/write unless --read-only
     Share {
+        #[arg(value_hint = clap::ValueHint::DirPath)]
         path: PathBuf,
         /// Let the dungeon read the folder but not change it
         #[arg(long, alias = "readonly")]
@@ -114,7 +119,8 @@ enum Cmd {
     },
     /// Stop sharing a folder; its files are not touched
     Unshare {
-        /// Folder, or its name in `dungeon status`
+        /// Folder, or its name in `dungeon project list`
+        #[arg(add = ArgValueCandidates::new(shared_folders))]
         path: String,
     },
     /// Use this dungeon from apps and terminals on this or another computer
@@ -170,12 +176,14 @@ enum Cmd {
     Down,
     /// Safe mode: list what changed in a copy (A added, M modified, D deleted, C conflict)
     Diff {
-        /// Copied project (default: the copy of this directory, or the only copy)
+        /// Copy (default: the copy of this folder, or the only copy)
+        #[arg(add = ArgValueCandidates::new(copies))]
         project: Option<String>,
     },
     /// Safe mode: write a copy's reviewed changes to the original folder
     Apply {
-        /// Copied project (default: the copy of this directory, or the only copy)
+        /// Copy (default: the copy of this folder, or the only copy)
+        #[arg(add = ArgValueCandidates::new(copies))]
         project: Option<String>,
         /// Write without prompting
         #[arg(short = 'y', long)]
@@ -183,7 +191,8 @@ enum Cmd {
     },
     /// Safe mode: delete a copy and any changes not yet applied
     Discard {
-        /// Copied project (default: the copy of this directory, or the only copy)
+        /// Copy (default: the copy of this folder, or the only copy)
+        #[arg(add = ArgValueCandidates::new(copies))]
         project: Option<String>,
         /// Delete without prompting
         #[arg(short = 'y', long)]
@@ -309,6 +318,17 @@ enum Cmd {
         #[arg(long, default_value_t = 4096)]
         port: u16,
     },
+    /// Print tab completion for your shell
+    #[command(
+        after_help = "Add one line to your shell's startup file, then open a new terminal:\n\
+                      \x20 ~/.bashrc                    source <(dungeon completion bash)\n\
+                      \x20 ~/.zshrc, after compinit     source <(dungeon completion zsh)\n\
+                      \x20 ~/.config/fish/config.fish   dungeon completion fish | source"
+    )]
+    Completion {
+        #[arg(value_parser = ["bash", "zsh", "fish"])]
+        shell: String,
+    },
     /// Show help for everything (--all) or one command
     Help {
         /// List every command and option
@@ -327,7 +347,7 @@ enum ConfigCmd {
     },
     /// Choose the dungeon that commands use without -d
     Default {
-        #[arg(value_name = "DUNGEON")]
+        #[arg(value_name = "DUNGEON", add = ArgValueCandidates::new(dungeon_names))]
         name: String,
     },
     /// Start running dungeons again after this computer restarts
@@ -472,10 +492,15 @@ kill "$(cat "$pid")" 2>/dev/null || true
 rm -f "$pid""#;
 
 pub(crate) fn run() -> Result<i32> {
+    // Answers the shell and exits when it asks for completions.
+    clap_complete::CompleteEnv::with_factory(Cli::command).complete();
     let cli = Cli::from_arg_matches(&Cli::command().override_help(HELP).get_matches())
         .unwrap_or_else(|e| e.exit());
     if let Some(Cmd::Help { all, command }) = &cli.command {
         return help(*all, command);
+    }
+    if let Some(Cmd::Completion { shell }) = &cli.command {
+        return completion(shell);
     }
     ui::init(cli.verbose);
     let implicit = implicit_name(cli.path.as_deref())?;
@@ -611,6 +636,54 @@ pub(crate) fn run() -> Result<i32> {
             dispatch(&env, command)
         }
     }
+}
+
+fn completion(shell: &str) -> Result<i32> {
+    let shells = clap_complete::env::Shells::builtins();
+    let shell = shells
+        .completer(shell)
+        .ok_or_else(|| Error::new(format!("no completion for {shell:?}")))?;
+    let mut script = Vec::new();
+    shell.write_registration("COMPLETE", "dungeon", "dungeon", "dungeon", &mut script)?;
+    print!("{}", String::from_utf8_lossy(&script));
+    Ok(0)
+}
+
+fn dungeon_names() -> Vec<CompletionCandidate> {
+    let names = crate::env::list().unwrap_or_default();
+    names.into_iter().map(CompletionCandidate::new).collect()
+}
+
+/// Projects of the dungeon the typed line selects.
+fn projects_here(copies: bool) -> Vec<crate::env::Project> {
+    // The shell passes the words typed so far as this process's arguments.
+    let words: Vec<String> = std::env::args().collect();
+    let typed = words
+        .windows(2)
+        .find(|pair| ["-d", "-e", "--dungeon", "--env"].contains(&pair[0].as_str()))
+        .map(|pair| pair[1].clone());
+    let env = typed
+        .map_or_else(|| implicit_name(None), Ok)
+        .and_then(|name| Env::load(&name));
+    let projects = env.map(|env| env.config.projects).unwrap_or_default();
+    projects
+        .into_iter()
+        .filter(|p| (p.mode == Mode::Copy) == copies)
+        .collect()
+}
+
+fn shared_folders() -> Vec<CompletionCandidate> {
+    projects_here(false)
+        .into_iter()
+        .map(|p| CompletionCandidate::new(p.path))
+        .collect()
+}
+
+fn copies() -> Vec<CompletionCandidate> {
+    projects_here(true)
+        .into_iter()
+        .map(|p| CompletionCandidate::new(p.name))
+        .collect()
 }
 
 fn help(all: bool, names: &[String]) -> Result<i32> {
@@ -903,6 +976,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         | Cmd::Share { .. }
         | Cmd::Unshare { .. }
         | Cmd::Help { .. }
+        | Cmd::Completion { .. }
         | Cmd::Project(_)
         | Cmd::Import { .. } => unreachable!(),
     }

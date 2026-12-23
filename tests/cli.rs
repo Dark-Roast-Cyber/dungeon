@@ -1913,3 +1913,25 @@ fn status_handles_a_missing_dungeon_and_names_those_needing_a_reload() {
         "Dungeon \"default\" needs `dungeon reload`.\n"
     );
 }
+
+#[test]
+fn completion_offers_commands_dungeons_and_shared_folders() {
+    let f = Fixture::new();
+    f.ok(&["-d", "work", "init", "--project", &f.work("lib")]);
+    assert!(f.ok(&["completion", "bash"]).contains("dungeon"));
+    let complete = |words: &[&str]| {
+        let index = (words.len() - 1).to_string();
+        let mut args = vec!["--"];
+        args.extend(words);
+        let vars = [("COMPLETE", "bash"), ("_CLAP_COMPLETE_INDEX", &index)];
+        let out = f.run_in(&args, "work/app", &vars);
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert!(complete(&["dungeon", "unsh"]).contains("unshare"));
+    assert!(complete(&["dungeon", "-d", "w"]).contains("work"));
+    assert!(complete(&["dungeon", "unshare", ""]).contains(&f.work("lib")));
+    f.ok(&["-d", "other", "init"]);
+    assert!(!complete(&["dungeon", "unshare", ""]).contains(&f.work("lib")));
+    let named = complete(&["dungeon", "-d", "work", "unshare", ""]);
+    assert!(named.contains(&f.work("lib")), "{named}");
+}

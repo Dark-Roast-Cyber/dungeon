@@ -24,6 +24,8 @@
   your other dungeons; `-v` shows the details. Installing names dungeons to reload.
 - Changed settings are described in words, `--verbose` shows the container options, and
   notes that can wait appear after the agent closes.
+- `dungeon completion bash|zsh|fish` adds tab completion for commands, dungeons and
+  shared folders.
 - `dungeon help` shows the everyday commands and `dungeon help --all` the rest.
 - `--agent` replaces `--harness` and `update agent` replaces `update harness`. The old
   names still work.
