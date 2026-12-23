@@ -170,7 +170,7 @@ Run `dungeon help --all` for the full command list.
 - [Import OpenCode settings](docs/guide.md#import-opencode-settings) or
   [share them live](docs/guide.md#shared-folders)
 - [Defaults per user or folder](docs/guide.md#defaults)
-- Tab completion: `dungeon help completion`
+- Tab completion: `dungeon completion install`
 - Something wrong? `dungeon doctor`
 
 ## Development

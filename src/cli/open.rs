@@ -361,6 +361,11 @@ pub(super) fn open(
             harness.name(),
             saved_in()?
         ));
+        if completion_missing() {
+            ui::later(
+                "to complete commands and folders with Tab, run `dungeon completion install`.",
+            );
+        }
     }
 
     let guest = Guest::new(&env);

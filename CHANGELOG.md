@@ -29,7 +29,7 @@
   to run next. Restart prompts name the folders agents can edit.
 - Changed settings are described in words, `--verbose` shows the container options, and
   notes that can wait appear after the agent closes.
-- `dungeon completion bash|zsh|fish` adds tab completion for commands, dungeons and
+- `dungeon completion install` sets up tab completion for commands, dungeons and
   shared folders.
 - `dungeon help` shows the everyday commands and `dungeon help --all` the rest.
 - `--agent` replaces `--harness` and `update agent` replaces `update harness`. The old

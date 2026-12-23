@@ -38,7 +38,10 @@ pub(crate) fn run() -> Result<i32> {
     if let Some(Cmd::Help { all, command }) = &cli.command {
         return help(*all, command);
     }
-    if let Some(Cmd::Completion { shell }) = &cli.command {
+    if let Some(Cmd::Completion { shell, yes }) = &cli.command {
+        if shell == "install" {
+            return install_completion(*yes);
+        }
         return completion(shell);
     }
     ui::init(cli.verbose);

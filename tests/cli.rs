@@ -2071,3 +2071,51 @@ fn output_nobody_reads_is_not_a_crash() {
         assert_eq!(status.code(), Some(0), "{args:?}");
     }
 }
+
+#[test]
+fn completion_install_sets_up_each_shell_once_and_keeps_existing_files() {
+    let f = Fixture::new();
+    let run = |shell: &str, args: &[&str]| {
+        let mut all = vec!["completion", "install"];
+        all.extend(args);
+        let out = f.run_in(&all, "work/app", &[("SHELL", shell)]);
+        let text = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.success(), text)
+    };
+    // The user's own startup file, here kept elsewhere, only grows.
+    let real = f.home.join("dotfiles-zshrc");
+    fs::write(&real, "alias x=y").unwrap();
+    let rc = f.home.join(".zshrc");
+    std::os::unix::fs::symlink(&real, &rc).unwrap();
+    let (ok, text) = run("/usr/bin/zsh", &[]);
+    assert!(!ok && text.contains("--yes"), "{text}");
+    assert_eq!(fs::read_to_string(&real).unwrap(), "alias x=y");
+    for expected in ["Set up tab completion for zsh", "already set up"] {
+        let (ok, text) = run("/usr/bin/zsh", &["--yes"]);
+        assert!(ok && text.contains(expected), "{text}");
+    }
+    let written = fs::read_to_string(&real).unwrap();
+    assert!(written.starts_with("alias x=y\n\n# Tab"), "{written}");
+    assert_eq!(written.matches("dungeon completion zsh").count(), 1);
+    assert!(rc.is_symlink());
+
+    for (shell, file) in [
+        ("bash", ".local/share/bash-completion/completions/dungeon"),
+        ("fish", ".config/fish/completions/dungeon.fish"),
+    ] {
+        let file = f.home.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "mine").unwrap();
+        let (ok, text) = run(shell, &["-y"]);
+        assert!(!ok && text.contains("not from Dungeon"), "{text}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "mine");
+        fs::remove_file(&file).unwrap();
+        assert!(run(shell, &["-y"]).0);
+        assert!(
+            fs::read_to_string(&file)
+                .unwrap()
+                .contains(&format!("dungeon completion {shell}"))
+        );
+    }
+    assert!(!run("/bin/tcsh", &["-y"]).0);
+}

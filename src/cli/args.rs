@@ -27,7 +27,7 @@ Options:
 
 Options of one command:  dungeon COMMAND --help
 Everything:              dungeon help --all
-Tab completion:          dungeon completion
+Tab completion:          dungeon completion install
 ";
 
 #[derive(Parser)]
@@ -372,18 +372,20 @@ pub(super) enum Cmd {
         #[arg(long, default_value_t = 4096)]
         port: u16,
     },
-    /// Print tab completion for your shell
+    /// Set up tab completion, or print it for your shell
     #[command(
         arg_required_else_help = true,
-        after_help = "Add one line to your shell's startup file, then open a new terminal:\n\
-                      \x20 ~/.bashrc                    source <(dungeon completion bash)\n\
-                      \x20 ~/.zshrc, after compinit     source <(dungeon completion zsh)\n\
-                      \x20 ~/.config/fish/config.fish   dungeon completion fish | source"
+        after_help = "Examples:\n\
+                      \x20 dungeon completion install     set it up for the shell you use\n\
+                      \x20 dungeon completion zsh         only print the script, to set it up yourself"
     )]
     Completion {
-        /// Shell to complete in
-        #[arg(value_parser = ["bash", "zsh", "fish"])]
+        /// `install` sets it up; a shell name prints its script
+        #[arg(value_name = "ACTION", value_parser = ["install", "bash", "zsh", "fish"])]
         shell: String,
+        /// Install without asking
+        #[arg(short = 'y', long)]
+        yes: bool,
     },
     /// Show help for everything (--all) or one command
     Help {

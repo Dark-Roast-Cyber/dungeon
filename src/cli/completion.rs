@@ -16,6 +16,141 @@ pub(super) fn completion(shell: &str) -> Result<i32> {
     Ok(0)
 }
 
+/// Where the user's shell looks for completions, and what goes there. Each asks
+/// `dungeon` for the script, so an updated Dungeon needs no new setup.
+struct Setup {
+    shell: &'static str,
+    file: PathBuf,
+    text: &'static str,
+    /// The file is the user's own startup file, so text is added at its end.
+    startup: bool,
+}
+
+const ZSH: &str = "\
+# Tab completion for dungeon
+if (( $+commands[dungeon] )); then
+  (( $+functions[compdef] )) || { autoload -Uz compinit && compinit }
+  source <(dungeon completion zsh)
+fi
+";
+
+fn setup() -> Result<Setup> {
+    let shell = std::env::var("SHELL").unwrap_or_default();
+    let dir = |name: &str, default: &str| match std::env::var_os(name).map(PathBuf::from) {
+        Some(path) if path.is_absolute() => Ok(path),
+        _ => Ok::<_, Error>(crate::env::home()?.join(default)),
+    };
+    Ok(match shell.rsplit('/').next().unwrap_or_default() {
+        "bash" => Setup {
+            shell: "bash",
+            file: dir("XDG_DATA_HOME", ".local/share")?.join("bash-completion/completions/dungeon"),
+            text: "source <(dungeon completion bash)\n",
+            startup: false,
+        },
+        "fish" => Setup {
+            shell: "fish",
+            file: crate::env::config_home()?.join("fish/completions/dungeon.fish"),
+            text: "dungeon completion fish | source\n",
+            startup: false,
+        },
+        "zsh" => Setup {
+            shell: "zsh",
+            file: dir("ZDOTDIR", "")?.join(".zshrc"),
+            text: ZSH,
+            startup: true,
+        },
+        _ => {
+            return Err(Error::new(
+                "tab completion works in bash, zsh and fish, and your login shell is none of these. If you use one of them anyway, `dungeon completion SHELL` prints its script",
+            ));
+        }
+    })
+}
+
+impl Setup {
+    /// The file as it is now; empty when there is none.
+    fn current(&self) -> Result<String> {
+        match std::fs::read(&self.file) {
+            Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(e) => Err(Error::new(format!(
+                "{}: {e}",
+                crate::env::tilde(&self.file)
+            ))),
+        }
+    }
+
+    fn installed(&self, current: &str) -> bool {
+        let call = format!("dungeon completion {}", self.shell);
+        current
+            .lines()
+            .any(|line| !line.trim_start().starts_with('#') && line.contains(&call))
+    }
+}
+
+/// True when the user's shell could complete `dungeon` but is not set up to.
+pub(super) fn completion_missing() -> bool {
+    setup().is_ok_and(|setup| {
+        setup
+            .current()
+            .is_ok_and(|current| !setup.installed(&current))
+    })
+}
+
+pub(super) fn install_completion(yes: bool) -> Result<i32> {
+    use std::io::Write;
+    let setup = setup()?;
+    let (shell, file) = (setup.shell, crate::env::tilde(&setup.file));
+    let current = setup.current()?;
+    if setup.installed(&current) {
+        ui::ok(&format!(
+            "Tab completion is already set up for {shell}, in {file}."
+        ));
+        return Ok(0);
+    }
+    if !setup.startup && !current.is_empty() {
+        return Err(Error::new(format!(
+            "{file} already exists and is not from Dungeon. Move it away, then run this again"
+        )));
+    }
+    eprintln!(
+        "This {} {file}:\n",
+        if setup.startup {
+            "adds these lines to the end of"
+        } else {
+            "creates"
+        }
+    );
+    for line in setup.text.lines() {
+        eprintln!("  {line}");
+    }
+    eprintln!();
+    if !yes && !import::confirm("Type yes to set up tab completion: ")? {
+        return Err(Error::new("cancelled; nothing changed"));
+    }
+    if let Some(dir) = setup.file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    // Appending keeps the file's permissions and follows a link to dotfiles.
+    let gap = match current.as_str() {
+        "" => "",
+        text if text.ends_with('\n') => "\n",
+        _ => "\n\n",
+    };
+    std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&setup.file)?
+        .write_all(format!("{gap}{}", setup.text).as_bytes())?;
+    ui::ok(&format!(
+        "Set up tab completion for {shell}. Open a new terminal, type `dungeon ` and press Tab."
+    ));
+    if shell == "bash" {
+        ui::note("this needs the bash-completion package, which most systems already have.");
+    }
+    Ok(0)
+}
+
 pub(super) fn dungeon_names() -> Vec<CompletionCandidate> {
     let names = crate::env::list().unwrap_or_default();
     names.into_iter().map(CompletionCandidate::new).collect()
