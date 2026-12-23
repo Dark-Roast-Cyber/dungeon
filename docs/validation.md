@@ -459,3 +459,22 @@ run with an unresolvable name used the IP address. Everything was removed.
 Not exercised: a separate physical computer, the host's own `sshd`, macOS, Git
 Bash on Windows, a passphrase-protected or newly created key, and OpenCode
 Desktop itself accepting the server name.
+
+### Connecting every agent, and tmux sessions (2026-12-22)
+
+36 unit, 24 CLI and 3 install-helper tests passed, with formatting and
+warnings-denied Clippy.
+
+On Fedora with rootless Podman and tmux 3.5a in the guest, the `connect remote`
+command was pasted into a container acting as the other computer, through a
+temporary `sshd`. It listed the three installed agents. With an unknown terminal
+type (`xterm-ghostty`), `dungeon-session` opened Claude Code and Codex to their
+sign-in screens in the project folder. After the connection was killed, each process
+kept running, and the same command returned to it. `reload` listed both sessions and
+refused without a terminal. In tmux with the shipped configuration, a mouse
+selection and a program's own OSC 52 sequence both reached the outer terminal as OSC 52,
+including non-ASCII text, and a bracketed paste arrived.
+
+Not exercised: Claude Desktop, ChatGPT Desktop, OpenCode Desktop or VS Code using the
+name; a graphical terminal placing the text on a real clipboard; signed-in agents;
+running the `connect local` command, which would edit `~/.ssh`.

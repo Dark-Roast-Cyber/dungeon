@@ -1443,14 +1443,12 @@ fn connect_routes_to_existing_handlers_and_starts_only_initialized_guests() {
     let f = Fixture::new();
     f.init();
     let help = f.ok(&["connect", "--help"]);
+    let another = help.find("Another computer: print one command").unwrap();
     let session = help.find("Session: OpenCode TUI").unwrap();
-    let setup = help
-        .find("Setup: print an `ssh -F` line to paste into OpenCode Desktop")
-        .unwrap();
-    assert!(session < setup, "sessions are listed before setup: {help}");
+    assert!(another < session, "computers are listed first: {help}");
     let menu = f.err(&["connect"]);
     assert!(
-        menu.contains("`dungeon connect ssh|attach|opencode|vscode|info|key`"),
+        menu.contains("`dungeon connect remote|local|ssh|attach|opencode|vscode|info|key`"),
         "{menu}"
     );
     assert!(
@@ -1534,7 +1532,7 @@ fn connect_routes_to_existing_handlers_and_starts_only_initialized_guests() {
         ("USER", "synthetic"),
         ("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22"),
     ];
-    let connect = ["-d", "work", "connect", "opencode", "--remote"];
+    let connect = ["-d", "work", "connect", "remote"];
     let targets = || {
         let out = g.run_in(&connect, "work/app", &over_ssh);
         assert!(out.status.success());
@@ -1584,6 +1582,17 @@ fn connect_routes_to_existing_handlers_and_starts_only_initialized_guests() {
     assert!(add.wait().unwrap().success());
     let extra = g.home.join(".config/dungeon/envs/work/extra_keys");
     assert_eq!(fs::read_to_string(extra).unwrap(), format!("{key}\n"));
+
+    // On this computer the same name comes from Dungeon's own SSH config.
+    let local = g.run(&["-d", "work", "connect", "local"]);
+    let local = String::from_utf8(local.stdout).unwrap();
+    let shared = g.home.join(".config/dungeon/ssh_config");
+    assert!(
+        local.contains(&format!("line=\"Include {}\"\n", shared.display())),
+        "{local}"
+    );
+    assert!(local.contains("$(ssh -n dungeon-work whoami)"), "{local}");
+
     let named = g.run(&["-d", "work", "connect", "opencode"]);
     assert!(named.status.success());
     let work = g.home.join(".config/dungeon/envs/work/ssh_config");

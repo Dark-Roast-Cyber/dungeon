@@ -1,8 +1,8 @@
-//! The one command that connects another computer to a dungeon. Dungeon only
-//! prints it; the user runs it on that computer.
+//! The one command that gives a computer the SSH name `dungeon-NAME` and shows how
+//! to open each agent with it. Dungeon only prints it; the user runs it.
 
 use crate::engine::capture;
-use crate::env::Env;
+use crate::env::{Env, Harness};
 use crate::{Error, Result, ssh};
 use std::net::{IpAddr, UdpSocket};
 use std::process::Command;
@@ -70,8 +70,89 @@ fn destination(user: &str, host: &str, port: u16) -> String {
     }
 }
 
-/// The complete paste-ready command for this dungeon.
-pub(crate) fn command(env: &Env) -> Result<String> {
+/// How to open each selected agent, and VS Code, once `ssh ALIAS` works.
+fn openings(harnesses: &[Harness], alias: &str, folder: &str) -> Vec<(&'static str, String)> {
+    let mut rows = Vec::new();
+    let terminal = |agent: Harness| {
+        let command = agent.command();
+        format!("ssh -t {alias} dungeon-session {command} {folder}")
+    };
+    for harness in harnesses {
+        match harness {
+            Harness::Opencode => {
+                rows.push(("OpenCode Desktop", format!("Add SSH server: {alias}")))
+            }
+            Harness::Claude => rows.push((
+                "Claude Desktop",
+                format!("Code tab, environment menu, Add SSH connection: {alias}"),
+            )),
+            Harness::Codex => rows.push((
+                "ChatGPT Desktop",
+                format!("Settings, Connections, add SSH host: {alias}"),
+            )),
+        }
+        rows.push((harness.name(), terminal(*harness)));
+    }
+    rows.push(("VS Code", format!("Remote-SSH, Connect to Host: {alias}")));
+    rows
+}
+
+/// Shell lines that test the connection and print the openings.
+fn finish(env: &Env, folder: &str) -> String {
+    let alias = ssh::alias(env);
+    let folder = if plain(folder) { folder } else { "/workspace" };
+    let mut text = format!(
+        r#"if [ "$(ssh -n {alias} whoami)" != dungeon ]; then
+  echo "Set up, but the test login to {alias} failed."
+  exit 1
+fi
+echo
+echo "Connected. Open {folder} from:"
+"#
+    );
+    for (app, how) in openings(&env.config.harnesses, &alias, folder) {
+        text.push_str(&format!("echo \"  {app:<17} {how}\"\n"));
+    }
+    text
+}
+
+/// Put `Include PATTERN` first in the SSH config unless it is there already.
+fn include(pattern: &str) -> String {
+    format!(
+        r#"line="Include {pattern}"
+if ! grep -qsxF "$line" "$dir/config"; then
+  new="$dir/config.dungeon-new"
+  {{ echo "$line"; echo; }} > "$new"
+  if [ -e "$dir/config" ]; then cat "$dir/config" >> "$new"; fi
+  cat "$new" > "$dir/config"
+  rm "$new"
+fi
+"#
+    )
+}
+
+/// The body is one single-quoted word, so any shell passes it on whole and
+/// nothing in it reads the rest of the paste. It must not contain a single
+/// quote or a backslash (fish treats both specially there).
+fn quoted(name: &str, body: &str) -> String {
+    format!(
+        "sh -c '\n# Connect this computer to dungeon {name}. Safe to run again.\nset -eu\numask 077\n\
+         dir=\"$HOME/.ssh\"\nmkdir -p \"$dir\"\n{body}'"
+    )
+}
+
+/// For this computer: include Dungeon's own SSH configuration.
+pub(crate) fn local_command(env: &Env, folder: &str) -> Result<String> {
+    let shared = crate::env::root()?.join("ssh_config");
+    let shared = shared
+        .to_str()
+        .filter(|path| plain(path))
+        .ok_or_else(|| Error::new("the configuration path has characters that cannot be pasted"))?;
+    Ok(quoted(&env.name, &(include(shared) + &finish(env, folder))))
+}
+
+/// For another computer: authorize its key and reach the guest through this host.
+pub(crate) fn remote_command(env: &Env, folder: &str) -> Result<String> {
     let host_key = ssh::pinned_host_key(env)
         .ok_or_else(|| Error::new("the guest host key is not pinned yet; start the guest first"))?;
     let user = std::env::var("USER")
@@ -97,47 +178,14 @@ pub(crate) fn command(env: &Env) -> Result<String> {
         Ok(dir) if plain(&dir) => format!("env XDG_CONFIG_HOME={dir} {exe}"),
         _ => exe,
     };
-    let folder = env
-        .config
-        .projects
-        .first()
-        .map(Env::guest_path)
-        .filter(|path| plain(path));
-    Ok(render(
-        &env.name,
-        &ssh::alias(env),
-        env.config.ssh_port,
-        &host_key,
-        &targets,
-        &exe,
-        folder.as_deref(),
-    ))
+    Ok(render(env, &host_key, &targets, &exe, folder))
 }
 
-/// The body is one single-quoted word, so any shell passes it on whole and
-/// nothing in it reads the rest of the paste. It must not contain a single
-/// quote or a backslash (fish treats both specially there).
-fn render(
-    name: &str,
-    alias: &str,
-    port: u16,
-    host_key: &str,
-    targets: &[String],
-    exe: &str,
-    folder: Option<&str>,
-) -> String {
+fn render(env: &Env, host_key: &str, targets: &[String], exe: &str, folder: &str) -> String {
+    let (name, alias, port) = (&env.name, ssh::alias(env), env.config.ssh_port);
     let targets = targets.join(" ");
-    let folder = folder.map_or(String::new(), |folder| {
-        format!("\necho \"Then open {folder}\"")
-    });
-    format!(
-        r#"sh -c '
-# Connect this computer to dungeon {name}. Safe to run again.
-set -eu
-umask 077
-dir="$HOME/.ssh"
-key="$dir/id_ed25519"
-mkdir -p "$dir"
+    let body = format!(
+        r#"key="$dir/id_ed25519"
 if [ ! -e "$key" ] && [ ! -e "$key.pub" ]; then
   echo "This computer has no Ed25519 SSH key yet. Creating one."
   ssh-keygen -t ed25519 -f "$key"
@@ -167,21 +215,11 @@ Host {alias}
   CheckHostIP no
   ForwardAgent no
 END
-line="Include ~/.ssh/dungeon-*.conf"
-if ! grep -qsxF "$line" "$dir/config"; then
-  new="$dir/config.dungeon-new"
-  {{ echo "$line"; echo; }} > "$new"
-  if [ -e "$dir/config" ]; then cat "$dir/config" >> "$new"; fi
-  cat "$new" > "$dir/config"
-  rm "$new"
-fi
-if [ "$(ssh -n {alias} whoami)" != dungeon ]; then
-  echo "Set up, but the test login to {alias} failed."
-  exit 1
-fi
-echo
-echo "Connected. In OpenCode Desktop, add an SSH server and enter: {alias}"{folder}
-'"#
+"#
+    );
+    quoted(
+        name,
+        &(body + &include("~/.ssh/dungeon-*.conf") + &finish(env, folder)),
     )
 }
 
@@ -202,14 +240,20 @@ esac
 "#;
 
     fn script(port: u16) -> String {
+        let config = serde_json::json!({
+            "schema": 1, "engine": "podman", "ssh_port": port, "harnesses": ["claude", "codex"]
+        });
+        let env = Env {
+            name: "work".into(),
+            dir: "/nonexistent/work".into(),
+            config: serde_json::from_value(config).unwrap(),
+        };
         render(
-            "work",
-            "dungeon-work",
-            port,
+            &env,
             "ssh-ed25519 AAAAhost",
             &["me@name.example.test".into(), "me@192.0.2.2".into()],
             "/opt/dungeon",
-            Some("/workspace/app"),
+            "/workspace/app",
         )
     }
 
@@ -251,7 +295,15 @@ esac
 
         let (ok, text) = run(home, &script(42001));
         assert!(ok, "{text}");
-        assert!(text.contains("enter: dungeon-work") && text.contains("/workspace/app"));
+        // Only this dungeon's agents are listed.
+        for row in [
+            "  Claude Desktop    Code tab, environment menu, Add SSH connection: dungeon-work\n",
+            "  Codex             ssh -t dungeon-work dungeon-session codex /workspace/app\n",
+            "  VS Code           Remote-SSH, Connect to Host: dungeon-work\n",
+        ] {
+            assert!(text.contains(row), "{text}");
+        }
+        assert!(!text.contains("OpenCode"), "{text}");
         assert_eq!(
             std::fs::read_to_string(home.join("received")).unwrap(),
             "ssh-ed25519 AAAAlaptop me\n"

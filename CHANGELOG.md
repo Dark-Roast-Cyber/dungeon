@@ -31,10 +31,15 @@
 - `import opencode --add ENTRY...` extends the current selection.
 - The import review counts Markdown, JSON, YAML and text files per directory and
   lists everything else. `--verbose` lists every file.
-- `dungeon` offers once per dungeon to connect OpenCode Desktop.
-  `connect opencode --remote` prints one command to paste on another computer: it
-  authorizes that computer's key, sets up SSH by DNS name or IP address, and
-  tests the login. `key --add -` reads a public key from standard input.
+- `dungeon` offers once per dungeon to connect desktop apps and other computers.
+  `connect remote` and `connect local` print one command to paste: it sets up SSH as
+  `dungeon-NAME`, tests it, and shows how to open each agent in OpenCode Desktop,
+  Claude Desktop, ChatGPT Desktop, VS Code or a terminal. Another computer is
+  reached by DNS name or IP address. `key --add -` reads a key from standard input.
+- The `connect` menu is shorter. Its other destinations are still commands.
+- The guest image includes tmux and `dungeon-session`, which keeps Claude Code and
+  Codex running when an SSH connection drops and copies to your own clipboard.
+  Existing dungeons need one `reload`.
 - Safe mode: `dungeon --safe PATH` opens the agent in a private copy.
   `dungeon diff` lists what it changed, `dungeon apply` writes that to PATH
   after a typed `yes`, and `dungeon discard` deletes the copy. `.git`,

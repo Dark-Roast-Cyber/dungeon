@@ -155,13 +155,17 @@ host shell commands. Configuration and engine output are never evaluated.
 - Dungeon's SSH commands use `ssh -F` with a private configuration
   (`IdentitiesOnly`, `IdentityAgent none`, `ForwardAgent no`). Dungeon never
   edits `~/.ssh`. Adding `Include ~/.config/dungeon/ssh_config` is the user's choice.
-- `connect opencode --remote`, also offered once by `dungeon`, only prints a
-  command. The user runs it on the other computer, where it edits that user's
+- `connect remote` and `connect local`, also offered once by `dungeon`, only print a
+  command. `local` adds one `Include` line to this user's `~/.ssh/config` when the
+  user runs it. The user runs `remote` on the other computer, where it edits that user's
   `~/.ssh` and sends the public key through the host's own SSH server to
   `key --add -`. It publishes no port and copies no private key. The guest host key
   is pinned; that computer's SSH checks the host's own key as usual.
   A DNS name is used only if it is a plain host name that resolves back to the
   host's address, and a wrong answer still meets that SSH host key check.
+- Over SSH, guest programs can write to the clipboard of the connecting computer
+  if its terminal allows OSC 52. The guest's tmux configuration passes this on so
+  copying works. Check pasted commands that an agent copied.
 
 ## Credentials and configuration imports
 

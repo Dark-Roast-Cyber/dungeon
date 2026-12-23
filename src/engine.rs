@@ -15,6 +15,8 @@ const GUEST_SSH_PORT: u16 = 2222;
 const CONTAINERFILE: &str = include_str!("../image/Containerfile");
 const SSHD_CONFIG: &str = include_str!("../image/sshd_config");
 const ENTRYPOINT: &str = include_str!("../image/entrypoint");
+const SESSION: &str = include_str!("../image/session");
+const TMUX_CONFIG: &str = include_str!("../image/tmux.conf");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -343,6 +345,8 @@ impl<'a> Guest<'a> {
         std::fs::write(context.path().join("Containerfile"), CONTAINERFILE)?;
         std::fs::write(context.path().join("sshd_config"), SSHD_CONFIG)?;
         std::fs::write(context.path().join("entrypoint"), ENTRYPOINT)?;
+        std::fs::write(context.path().join("session"), SESSION)?;
+        std::fs::write(context.path().join("tmux.conf"), TMUX_CONFIG)?;
         let dir = context
             .path()
             .to_str()
@@ -714,6 +718,7 @@ if command -v opencode >/dev/null 2>&1; then
     http*) printf 'active '; opencode api GET /api/session/active 2>/dev/null | tr -d '\n'; echo ;;
   esac
 fi
+command -v tmux >/dev/null 2>&1 && tmux list-sessions -F 'tmux #{session_name}' 2>/dev/null
 exec ps -eo pid=,ppid=,tty=,etime=,args="#;
 
 /// How many agents the background service reports mid-run; `None` if unreadable.
@@ -731,6 +736,7 @@ fn parse_sessions(out: &str) -> Vec<String> {
     }
     let mut sessions = Vec::new();
     let mut this = 0;
+    let mut tmux = false;
     let mut processes = Vec::new();
     for line in out.lines() {
         if let Some(pid) = line.strip_prefix("self ") {
@@ -742,6 +748,10 @@ fn parse_sessions(out: &str) -> Vec<String> {
                 Some(count) => sessions.push(format!("{count} OpenCode agents working")),
                 None => sessions.push("OpenCode background service (activity unknown)".into()),
             }
+        } else if let Some(name) = line.strip_prefix("tmux ") {
+            tmux = true;
+            let name: String = ui::clean(name).chars().take(60).collect();
+            sessions.push(format!("{name} in tmux"));
         } else {
             let mut words = line.split_whitespace();
             let (Some(pid), Some(parent), Some(_tty), Some(elapsed)) =
@@ -780,6 +790,10 @@ fn parse_sessions(out: &str) -> Vec<String> {
             && let Some(script) = process.args.get(1)
         {
             name = format!("node {}", base(script));
+        }
+        // tmux already named its sessions; a client attached to one adds nothing.
+        if tmux && name.starts_with("tmux") {
+            continue;
         }
         let name: String = ui::clean(&name).chars().take(60).collect();
         sessions.push(format!("{name} (running {})", process.elapsed));
@@ -846,7 +860,7 @@ mod tests {
                 opencode_config: None,
                 harnesses: vec![],
                 auth_setup: vec![],
-                desktop_offered: false,
+                connect_offered: false,
             },
         }
     }
@@ -891,16 +905,22 @@ mod tests {
             parse_sessions(idle)
         );
         let busy = "self 90\nactive {\"data\":{\"ses_a\":{\"type\":\"running\"}}}\n\
+            tmux claude\ntmux codex\n\
             1 0 ? 01:00 /run/podman-init\n\
             143 0 pts/0 1-02:03:04 claude\n\
             144 143 pts/0 00:09 bash -c make\n\
             71 1 ? 05:00 sshd-session: dungeon@pts/1\n\
             72 71 pts/1 05:00 -bash\n\
-            80 1 ? 09:00 node /workspace/app/dev.js\n";
+            80 1 ? 09:00 node /workspace/app/dev.js\n\
+            91 71 pts/2 01:00 tmux -u new-session -A -s claude -c /workspace/app claude\n\
+            92 1 ? 01:00 tmux -u new-session -A -s claude -c /workspace/app claude\n\
+            93 92 pts/3 01:00 codex\n";
         assert_eq!(
             parse_sessions(busy),
             [
                 "1 OpenCode agent working",
+                "claude in tmux",
+                "codex in tmux",
                 "claude (running 1-02:03:04)",
                 "-bash (running 05:00)",
                 "node dev.js (running 09:00)",

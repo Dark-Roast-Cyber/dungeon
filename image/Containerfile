@@ -9,7 +9,7 @@ ARG DUNGEON_GID=1000
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
        bash ca-certificates curl git less nodejs npm openssh-client openssh-server \
-       procps ripgrep tar unzip xz-utils \
+       procps ripgrep tar tmux unzip xz-utils \
     && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_*
 
 RUN groupadd --non-unique --gid "$DUNGEON_GID" dungeon \
@@ -23,8 +23,11 @@ RUN groupadd --non-unique --gid "$DUNGEON_GID" dungeon \
        /home/dungeon/.local/state /home/dungeon/.cache
 
 COPY sshd_config /etc/dungeon/sshd_config
+COPY tmux.conf /etc/tmux.conf
 COPY entrypoint /usr/local/bin/dungeon-entrypoint
-RUN chmod 0644 /etc/dungeon/sshd_config && chmod 0755 /usr/local/bin/dungeon-entrypoint
+COPY session /usr/local/bin/dungeon-session
+RUN chmod 0644 /etc/dungeon/sshd_config /etc/tmux.conf \
+    && chmod 0755 /usr/local/bin/dungeon-entrypoint /usr/local/bin/dungeon-session
 
 ENV HOME=/home/dungeon \
     PATH=/home/dungeon/.local/bin:/usr/local/bin:/usr/bin:/bin \

@@ -79,8 +79,8 @@ containers. See [installation and removal](docs/distribution.md).
    per task. Use `dungeon --verbose` to see the full build and npm output.
 2. Sign in inside the container or press Enter to skip. You can sign in later
    with `dungeon login claude`, for example.
-3. Choose where OpenCode Desktop runs, or press Enter to skip. For another
-   computer, Dungeon prints one command to paste there.
+3. To also use desktop apps or another computer, choose where they run and
+   paste the command Dungeon prints. Press Enter to skip.
 4. Run `dungeon ~/src/app` to open a project at `/workspace/app`. Dungeon
    asks before sharing a new directory. Running `dungeon` alone never shares
    the current directory automatically.
@@ -229,33 +229,71 @@ with the actual callback port.
 </details>
 
 <details>
-<summary><strong>Connect OpenCode, VS Code, or SSH</strong></summary>
+<summary><strong>Connect desktop apps, terminals and other computers</strong></summary>
 
-Run `dungeon connect` (or `dungeon -d work connect`) for a menu. Type a number
-or a name (`tui` also selects `attach`). The menu has two groups: sessions that
-open in this terminal, and setup for SSH clients you run yourself. Choose
-**ssh** to open a shell with Dungeon's generated key. You don't need to create a
-key or edit SSH settings. Once the dungeon exists, you can use the names
-directly in scripts:
+Every app connects the same way: over SSH, using the name `dungeon-NAME`. Set
+that up once per computer:
 
 ```sh
-# Open a session in this terminal
-dungeon -d work connect ssh          # SSH shell (same as `ssh`)
-dungeon -d work connect attach       # OpenCode TUI attached over SSH (same as `attach`)
-# Set up an SSH client
-dungeon -d work connect opencode     # Print a line to paste into OpenCode Desktop's Add SSH server
-dungeon -d work connect vscode       # Open VS Code Remote SSH, or show its setup (same as `code`)
-dungeon -d work connect opencode --remote  # One command to paste on another computer
-dungeon -d work connect info         # Show details plus an optional ~/.ssh alias
-dungeon -d work connect key [FILE.pub]  # Optional: authorize your own Ed25519 key (same as `key --add`)
+dungeon -d work connect          # choose: another computer, this one, or a shell
+dungeon -d work connect remote   # print one command to paste on another computer
+dungeon -d work connect local    # the same for this computer
 ```
 
-Choosing a client or requesting details starts the configured dungeon if
-needed. `connect key` can save a key while the guest is stopped; the next
-`up` installs it. Connecting never adds projects or signs in to a provider.
-On a terminal, the menu can create a missing dungeon after you type `yes`.
-The new dungeon has no shared projects and its own generated key. Named
-destinations refuse a missing dungeon.
+The pasted command sets up SSH, tests it and lists how to open each agent in
+this dungeon. `dungeon` offers it once when you first open a dungeon.
+
+| App | How to connect | Needs in the dungeon |
+| --- | --- | --- |
+| OpenCode Desktop | Add an SSH server | OpenCode, signed in |
+| Claude Desktop | Code tab, environment menu, **Add SSH connection** | Nothing: it installs Claude Code and signs in itself |
+| ChatGPT Desktop | **Settings > Connections** | Codex, signed in |
+| VS Code | Remote - SSH | Nothing |
+| OpenCode, Claude Code or Codex in a terminal | `ssh -t dungeon-work dungeon-session claude /workspace/app` | That agent, signed in |
+
+Dungeon has not been tested with Claude Desktop or ChatGPT Desktop yet. Claude
+Desktop from the Microsoft Store may not support the jump host this uses.
+
+**Terminal sessions survive a dropped connection.** `dungeon-session` runs Claude
+Code and Codex in tmux; run the same command again to return to the session.
+OpenCode keeps its sessions in its own service. Existing dungeons need one
+`dungeon reload` for this.
+
+**Copy and paste.** Select with the mouse to copy, and paste as usual. Text goes to
+the clipboard of the computer you are typing on through your terminal (OSC 52), so
+the guest needs no `xclip` or `wl-clipboard`. If your terminal doesn't support OSC 52,
+hold Shift while selecting to use its own selection. Pasting images isn't
+supported this way; use a desktop app. tmux shows no status bar and has no prefix key.
+Put your own settings in `~/.tmux.conf` in the guest.
+
+On another computer (macOS, Linux, or Git Bash on Windows), the command:
+
+1. sends that computer's Ed25519 public key to the dungeon through this host's
+   SSH server, creating a key there first if it has none,
+2. writes `dungeon-NAME.conf` and `dungeon-NAME.known_hosts` in its `~/.ssh` and
+   adds one `Include` line to `~/.ssh/config`.
+
+It tries this host's DNS name first, if it has one that resolves back to it, and
+then its IP address. Guest SSH stays on host loopback. Running it again is safe,
+and refreshes the port and host key. To undo it, delete the two files there and run
+`dungeon -d NAME key --clear-extra` here, which revokes every added key.
+
+Other destinations, usable in scripts:
+
+```sh
+dungeon -d work connect ssh             # SSH shell (same as `ssh`)
+dungeon -d work connect attach          # OpenCode TUI attached over SSH (same as `attach`)
+dungeon -d work connect opencode        # `ssh -F` line for OpenCode Desktop on this computer
+dungeon -d work connect vscode          # Open VS Code Remote SSH (same as `code`)
+dungeon -d work connect info            # SSH details
+dungeon -d work connect key [FILE.pub]  # Authorize your own Ed25519 key (same as `key --add`)
+```
+
+Connecting starts the configured dungeon if needed. `connect key` can save a key
+while the guest is stopped; the next `up` installs it. Connecting never adds projects
+or signs in to a provider. On a terminal, the menu can create a missing dungeon
+after you type `yes`. The new dungeon has no shared projects and its own generated
+key. Named destinations refuse a missing dungeon.
 
 `connect opencode` prints only `ssh -F …/envs/work/ssh_config dungeon-work` on
 stdout, so you can pipe it to a clipboard tool, for example
@@ -266,22 +304,6 @@ uses Dungeon's key and pinned host key and disables your SSH agent. This avoids
 Dungeon doesn't register the server. If a client won't accept `-F`, run
 `connect info`. It prints the host, port, user, key file and pinned host-key
 fingerprint, plus an optional `Include` alias.
-
-If OpenCode Desktop runs on another computer, `dungeon` offers once to print
-one command for it; `connect opencode --remote` prints it again. Paste it into a
-terminal on that computer (macOS, Linux, or Git Bash on Windows). It:
-
-1. sends that computer's Ed25519 public key to the dungeon through this host's
-   SSH server, creating a key there first if it has none,
-2. writes `dungeon-NAME.conf` and `dungeon-NAME.known_hosts` in its `~/.ssh` and
-   adds one `Include` line to `~/.ssh/config`,
-3. tests the login and shows the server name to enter in Desktop.
-
-The command tries this host's DNS name first, if it has one that resolves back to
-it, and then its IP address. Guest SSH stays on host loopback. Running the
-command again is safe, and refreshes the port and host key. To undo it, delete
-the two files there and run `dungeon -d NAME key --clear-extra` here, which
-revokes every added key.
 
 `connect key` shows the same fields for your own key, with the private key path
 inferred from the `.pub` name and a self-contained `ssh` test command. On a
@@ -374,7 +396,8 @@ Edit `${XDG_CONFIG_HOME:-~/.config}/dungeon/defaults.json`:
 
 `harness` selects what opens. `harnesses` lists additional agents to install.
 `connect` lists that client first in the `dungeon connect` menu. It never opens
-anything by itself. Valid values: `ssh`, `opencode`, `vscode`, `attach`, `info`, `key`.
+anything by itself. Valid values: `remote`, `local`, `ssh`,
+`opencode`, `vscode`, `attach`, `info`, `key`.
 `dungeon` names the dungeon that commands without `-d` use in that directory
 and below; at the top level it replaces `default` everywhere. `-d` and
 `DUNGEON_ENV` take precedence. `dungeon -d work ~/src/api` records this entry

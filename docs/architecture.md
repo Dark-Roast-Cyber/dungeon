@@ -149,12 +149,17 @@ must succeed. The recorded engine is used from then on, with no fallback.
 
 ## Connect
 
-`connect` is a menu over existing handlers (`attach`, `code`, `ssh`, `key --add`)
-plus printed SSH details. Except for `key` and `attach` (which runs `up` itself),
+Apps reach a guest through the SSH name `dungeon-NAME`. `src/remote.rs` renders the
+one command that sets this name up on this or another computer and lists how to
+open each selected harness; that list is the only per-app knowledge. The host's own
+SSH server is the entry point for other computers, so there is no Dungeon service.
+
+`connect` is a small menu over that and `ssh`. The other destinations route to
+existing handlers (`attach`, `code`, `key --add`) or print SSH details. Except for
+`key` and `attach` (which runs `up` itself),
 it runs `up` when the guest is not running. `up` creates or starts the configured
 container and refuses configuration drift. It adds no mounts and performs no login.
-The menu order and names come from `env::Client`: sessions (`ssh`, `attach`) come
-first, then client setup. `defaults.json` `connect` moves one
+`defaults.json` `connect` moves one
 client to the top. Only the interactive menu creates a missing dungeon, after the
 user types `yes`. It uses the same `create` path as `init`, and nothing is created
 before cancelling the personal-key picker or choosing `attach`, which needs

@@ -135,9 +135,13 @@ pub(crate) struct Config {
     /// Completed setup prompts, not a claim about current login status.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) auth_setup: Vec<Harness>,
-    /// `dungeon` offered to connect OpenCode Desktop to this dungeon.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) desktop_offered: bool,
+    /// `dungeon` offered to connect this or another computer's apps.
+    #[serde(
+        default,
+        alias = "desktop_offered",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub(crate) connect_offered: bool,
 }
 
 impl Config {
@@ -163,28 +167,25 @@ impl Config {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Client {
-    Opencode,
-    Attach,
-    Vscode,
+    Remote,
+    Local,
     Ssh,
+    Attach,
+    Opencode,
+    Vscode,
     Info,
     Key,
 }
 
 impl Client {
-    /// Menu order: sessions, then client setup. A preferred client moves first.
-    pub(crate) const ALL: [Client; 6] = [
-        Client::Ssh,
-        Client::Attach,
-        Client::Opencode,
-        Client::Vscode,
-        Client::Info,
-        Client::Key,
-    ];
+    /// What the `connect` menu offers; the others are named directly.
+    pub(crate) const MENU: [Client; 3] = [Client::Remote, Client::Local, Client::Ssh];
 
     /// Menu answers besides the number; the first is the CLI name.
     pub(crate) fn names(self) -> &'static [&'static str] {
         match self {
+            Client::Remote => &["remote", "another"],
+            Client::Local => &["local", "this"],
             Client::Ssh => &["ssh"],
             Client::Attach => &["attach", "tui"],
             Client::Opencode => &["opencode"],
@@ -194,23 +195,16 @@ impl Client {
         }
     }
 
-    /// True for clients that open a live session in this terminal.
-    pub(crate) fn is_session(self) -> bool {
-        matches!(self, Client::Ssh | Client::Attach)
-    }
-
-    pub(crate) fn name(self) -> &'static str {
-        self.names()[0]
-    }
-
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Client::Ssh => "SSH shell in this terminal",
-            Client::Attach => "OpenCode TUI in this terminal (or type tui)",
-            Client::Opencode => "OpenCode Desktop: print a line to paste as the server",
-            Client::Vscode => "VS Code Remote SSH: open it, or show setup",
-            Client::Info => "Other SSH clients: show details and optional alias",
-            Client::Key => "Optional: authorize your own SSH key",
+            Client::Remote => "Another computer",
+            Client::Local => "This computer",
+            Client::Ssh => "A shell in this terminal",
+            Client::Attach => "OpenCode on this computer, attached to the guest",
+            Client::Opencode => "OpenCode Desktop on this computer",
+            Client::Vscode => "VS Code on this computer",
+            Client::Info => "SSH details",
+            Client::Key => "Authorize your own SSH key",
         }
     }
 }
@@ -713,7 +707,7 @@ mod tests {
                 opencode_config: None,
                 harnesses: vec![],
                 auth_setup: vec![],
-                desktop_offered: false,
+                connect_offered: false,
             },
         }
     }
@@ -740,6 +734,7 @@ mod tests {
 
     #[test]
     fn preferred_connect_client_follows_project_precedence() {
+        use clap::ValueEnum;
         let d: Defaults = serde_json::from_str(
             r#"{"connect":"ssh","projects":{"/src":{"connect":"vscode"},"/src/app":{}}}"#,
         )
@@ -754,13 +749,12 @@ mod tests {
             Some(Client::Ssh)
         );
         assert!(serde_json::from_str::<Defaults>(r#"{"connect":"browser"}"#).is_err());
-        for client in Client::ALL {
-            use clap::ValueEnum;
+        for client in Client::value_variants() {
             let name = client.to_possible_value().unwrap();
-            assert_eq!(name.get_name(), client.name());
+            assert_eq!(name.get_name(), client.names()[0]);
             assert_eq!(
                 serde_json::to_string(&client).unwrap(),
-                format!("\"{}\"", client.name())
+                format!("\"{}\"", client.names()[0])
             );
         }
     }

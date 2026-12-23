@@ -209,7 +209,7 @@ enum Cmd {
         #[arg(long, conflicts_with = "rotate")]
         clear_extra: bool,
     },
-    /// Open a session (ssh, attach) or set up an SSH client (opencode, vscode, info, key)
+    /// Use this dungeon from apps and terminals on this or another computer
     Connect {
         #[command(subcommand)]
         to: Option<ConnectCmd>,
@@ -273,6 +273,12 @@ enum ProjectCmd {
 
 #[derive(Subcommand)]
 enum ConnectCmd {
+    /// Another computer: print one command to paste there. It sets up SSH through
+    /// this host and shows how to open each agent
+    Remote,
+    /// This computer: print one command that sets up SSH here and shows how to open
+    /// each agent
+    Local,
     /// Session: SSH shell in this terminal (same as `ssh`); extra arguments go to ssh
     Ssh {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -284,13 +290,8 @@ enum ConnectCmd {
         #[arg(long, default_value_t = 4096)]
         port: u16,
     },
-    /// Setup: print an `ssh -F` line to paste into OpenCode Desktop (nothing is registered)
-    Opencode {
-        /// Desktop runs on another computer: print one command to paste there that
-        /// authorizes it and sets up SSH through this host
-        #[arg(long)]
-        remote: bool,
-    },
+    /// Setup: print an `ssh -F` line to paste into OpenCode Desktop on this computer
+    Opencode,
     /// Setup: open VS Code Remote SSH, or show its setup without `code` (same as `code`)
     Vscode {
         /// Guest path (default: the project for the current directory)
@@ -309,7 +310,9 @@ enum ConnectCmd {
 impl From<Client> for ConnectCmd {
     fn from(client: Client) -> Self {
         match client {
-            Client::Opencode => ConnectCmd::Opencode { remote: over_ssh() },
+            Client::Remote => ConnectCmd::Remote,
+            Client::Local => ConnectCmd::Local,
+            Client::Opencode => ConnectCmd::Opencode,
             Client::Attach => ConnectCmd::Attach { port: 4096 },
             Client::Vscode => ConnectCmd::Vscode { path: None },
             Client::Ssh => ConnectCmd::Ssh { args: vec![] },
@@ -321,7 +324,7 @@ impl From<Client> for ConnectCmd {
 
 /// Menu order: the preferred client from `defaults.json` first.
 fn menu_order(preferred: Option<Client>) -> Vec<Client> {
-    let mut order: Vec<Client> = Client::ALL.to_vec();
+    let mut order: Vec<Client> = Client::MENU.to_vec();
     if let Some(first) = preferred {
         order.retain(|c| *c != first);
         order.insert(0, first);
@@ -791,7 +794,7 @@ fn new_env(
             opencode_config: Some(ConfigMode::Follow),
             harnesses: vec![],
             auth_setup: vec![],
-            desktop_offered: false,
+            connect_offered: false,
         },
     })
 }
@@ -804,7 +807,7 @@ fn created(env: &Env) {
     ui::kv("Config", env.dir.display());
     ui::kv("Image", env.config.image.as_deref().unwrap_or("built in"));
     ui::note(&format!(
-        "connect OpenCode Desktop, VS Code or SSH clients with {}",
+        "connect desktop apps, VS Code or other computers with {}",
         ui::command(&hint(&env.name, "connect"))
     ));
 }
@@ -1072,9 +1075,7 @@ fn open(
     }
     if !yes {
         offer_boot(env.config.engine)?;
-        if harness == Harness::Opencode {
-            offer_desktop(&mut env)?;
-        }
+        offer_connect(&mut env, &workdir)?;
     }
     let guest = Guest::new(&env);
     // The guest's own client opens this directory on the background service
@@ -1263,8 +1264,8 @@ fn reload(guest: &Guest<'_>, image: bool, harnesses: bool, yes: bool) -> Result<
         "Reloaded {}; the home volume was kept. Open connections need to reconnect.",
         guest.container()
     ));
-    if !guest.env.config.desktop_offered {
-        desktop_note(guest.env);
+    if !guest.env.config.connect_offered {
+        connect_note(guest.env);
     }
     Ok(0)
 }
@@ -1822,8 +1823,8 @@ fn doctor(name: &str) -> Result<i32> {
     if remote_session() {
         ui::note(&format!(
             "this is an SSH session: browser sign-in needs a pasted redirect URL or a forwarded\n  \
-             callback port, and Desktop on your computer needs {}",
-            hint(name, "connect opencode --remote")
+             callback port, and apps on your computer need {}",
+            hint(name, "connect remote")
         ));
     }
     if !exists(name)? {
@@ -2238,34 +2239,18 @@ fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
         None if !terminal => {
             return Err(Error::new(format!(
                 "choose a destination: {} (see `dungeon connect --help`)",
-                hint(name, "connect ssh|attach|opencode|vscode|info|key")
+                hint(
+                    name,
+                    "connect remote|local|ssh|attach|opencode|vscode|info|key"
+                )
             )));
         }
         None => {
             let cwd = std::env::current_dir().ok();
             let preferred = Defaults::load()?.resolve(cwd.as_deref()).connect;
             let order = menu_order(preferred);
-            ui::section(&format!("Connect to dungeon {name:?}"));
-            let mut heading = "";
-            for (i, client) in order.iter().enumerate() {
-                let group = if i == 0 && preferred == Some(*client) {
-                    "Preferred"
-                } else if client.is_session() {
-                    "Open a session now"
-                } else {
-                    "Set up an SSH client (Dungeon's key by default)"
-                };
-                if group != heading {
-                    eprintln!("{}", ui::dim(group));
-                    heading = group;
-                }
-                eprintln!(
-                    "  {}  {:<10}{}",
-                    ui::command(&(i + 1).to_string()),
-                    client.name(),
-                    client.label()
-                );
-            }
+            ui::section(&format!("Connect to dungeon {name:?} from"));
+            show_menu(&order, preferred);
             let names: Vec<&[&str]> = order.iter().map(|c| c.names()).collect();
             ConnectCmd::from(order[choose("Connect", order.len(), &names)?])
         }
@@ -2302,8 +2287,9 @@ fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
         guest.up()?;
     }
     match to {
-        ConnectCmd::Opencode { remote: true } => remote_client(env),
-        ConnectCmd::Opencode { remote: false } => local_client(env),
+        ConnectCmd::Remote => connect_computer(&guest, true, &open_folder(env)),
+        ConnectCmd::Local => connect_computer(&guest, false, &open_folder(env)),
+        ConnectCmd::Opencode => opencode_line(env),
         ConnectCmd::Info => {
             client_details(env, "SSH details", &ssh::key_path(env), false);
             eprintln!(
@@ -2487,7 +2473,7 @@ fn shell_word(text: &str) -> String {
 }
 
 /// The line OpenCode Desktop on this computer accepts as an SSH server.
-fn local_client(env: &Env) -> Result<i32> {
+fn opencode_line(env: &Env) -> Result<i32> {
     let info = hint(&env.name, "connect info");
     // Only the command goes to stdout, so it can be piped to a clipboard tool.
     let Some(config) = shell_path(&ssh::config_path(env)) else {
@@ -2507,86 +2493,112 @@ fn local_client(env: &Env) -> Result<i32> {
         "Paste the line above into \"Host or SSH command\". Server name (optional): {}\n\
          It uses Dungeon's key and pinned host key for this dungeon, with no SSH agent.\n\
          If the client rejects -F, use {info} for the fields or an SSH config alias.\n\
-         Desktop on another computer: {}",
+         On another computer, or for other apps: {}",
         ssh::alias(env),
-        hint(&env.name, "connect opencode --remote")
+        hint(&env.name, "connect")
     );
     Ok(0)
 }
 
-/// True inside an SSH session, where the user's own computer is another one.
-fn over_ssh() -> bool {
-    std::env::var_os("SSH_CONNECTION").is_some_and(|value| !value.is_empty())
+fn show_menu(order: &[Client], preferred: Option<Client>) {
+    for (i, client) in order.iter().enumerate() {
+        let mark = if i == 0 && preferred == Some(*client) {
+            ui::dim(" (preferred)")
+        } else {
+            String::new()
+        };
+        eprintln!(
+            "  {}  {}{mark}",
+            ui::command(&(i + 1).to_string()),
+            client.label()
+        );
+    }
 }
 
-/// One command for another computer. The guest port stays on this host's
-/// loopback; that computer reaches it through host SSH.
-fn remote_client(env: &Env) -> Result<i32> {
+/// The guest folder apps should open: the current project, else the first one.
+fn open_folder(env: &Env) -> String {
+    std::env::current_dir()
+        .ok()
+        .and_then(|dir| std::fs::canonicalize(dir).ok())
+        .and_then(|dir| env.mapped(&dir))
+        .or_else(|| env.config.projects.first().map(Env::guest_path))
+        .unwrap_or_else(|| GUEST_HOME.into())
+}
+
+/// Print the one command that gives a computer the `dungeon-NAME` SSH name and
+/// shows how to open each agent with it.
+fn connect_computer(guest: &Guest<'_>, remote: bool, folder: &str) -> Result<i32> {
     use std::io::Write;
-    let command = crate::remote::command(env)?;
-    ui::section("Connect OpenCode Desktop on another computer");
-    eprintln!(
-        "Paste this whole block into a terminal on that computer (on Windows, Git Bash).\n\
-         It authorizes that computer's SSH key here, sets up `ssh {}` there and tests it.\n",
-        ssh::alias(env)
-    );
+    let env = guest.env;
+    let command = if remote {
+        crate::remote::remote_command(env, folder)?
+    } else {
+        crate::remote::local_command(env, folder)?
+    };
+    let place = if remote {
+        "in a terminal on that computer (on Windows, Git Bash)"
+    } else {
+        "in another terminal on this computer"
+    };
+    ui::section("Paste this whole block");
+    eprintln!("Run it {place}. It sets up SSH, tests it and shows how to open each agent.\n");
     let mut out = std::io::stdout().lock();
     writeln!(out, "{command}")?;
     out.flush()?;
     drop(out);
     eprintln!();
+    if !guest
+        .script("command -v dungeon-session >/dev/null", &[], None, 30)?
+        .0
+        .success()
+    {
+        ui::note(&format!(
+            "the terminal commands it shows need a newer guest image. Run {} once.",
+            ui::command(&hint(&env.name, "reload"))
+        ));
+    }
     Ok(0)
 }
 
-/// Offer once per dungeon to connect OpenCode Desktop, before the terminal is
+/// Offer once per dungeon to connect a computer's apps, before the terminal is
 /// handed to the harness.
-fn offer_desktop(env: &mut Env) -> Result<()> {
-    if env.config.desktop_offered || !interactive() {
+fn offer_connect(env: &mut Env, folder: &str) -> Result<()> {
+    if env.config.connect_offered || !interactive() {
         return Ok(());
     }
-    ui::section("Connect OpenCode Desktop");
-    eprintln!(
-        "Use this dungeon from the Desktop app as well as this terminal.\n  \
-         1  Desktop is on another computer\n  \
-         2  Desktop is on this computer"
-    );
-    let names: [&[&str]; 2] = [&["another", "remote"], &["this", "local"]];
+    let places = &Client::MENU[..2];
+    ui::section("Also use this dungeon from desktop apps or other terminals?");
+    show_menu(places, None);
+    let names: Vec<&[&str]> = places.iter().map(|c| c.names()).collect();
     let choice = loop {
         ui::prompt("Choose [1-2, Enter to skip]: ")?;
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer)?;
-        if let Some(choice) = menu_choice(answer.trim(), names.len(), &names) {
+        if let Some(choice) = menu_choice(answer.trim(), places.len(), &names) {
             break choice;
         }
     };
-    // Setup problems must not stop the harness from opening.
-    let shown = match choice {
-        Some(0) => remote_client(env),
-        Some(_) => local_client(env),
-        None => Ok(0),
-    };
-    if let Err(e) = &shown {
-        ui::warn(&format!("could not prepare the connection: {e}"));
+    if let Some(choice) = choice {
+        // Setup problems must not stop the harness from opening.
+        let remote = places[choice] == Client::Remote;
+        if let Err(e) = connect_computer(&Guest::new(env), remote, folder) {
+            ui::warn(&format!("could not prepare the connection: {e}"));
+        }
     }
-    env.config.desktop_offered = true;
+    env.config.connect_offered = true;
     env.save()?;
-    desktop_note(env);
+    connect_note(env);
     if choice.is_some() {
-        ui::prompt("Press Enter when you are ready to open OpenCode here ")?;
+        ui::prompt("Press Enter to open the agent here ")?;
         std::io::stdin().read_line(&mut String::new())?;
     }
     Ok(())
 }
 
-fn desktop_note(env: &Env) {
-    let rest = if over_ssh() {
-        "connect opencode --remote"
-    } else {
-        "connect opencode"
-    };
+fn connect_note(env: &Env) {
     ui::note(&format!(
-        "connect OpenCode Desktop at any time with {}",
-        ui::command(&hint(&env.name, rest))
+        "connect apps and other computers at any time with {}",
+        ui::command(&hint(&env.name, "connect"))
     ));
 }
 
@@ -2931,17 +2943,11 @@ mod tests {
         assert_eq!(menu_choice("SSH", 2, &names), Some(Some(0)));
         assert_eq!(menu_choice("TUI", 2, &names), Some(Some(1)));
         assert_eq!(menu_choice("code", 2, &names), None);
-        let sessions: Vec<Client> = Client::ALL.into_iter().filter(|c| c.is_session()).collect();
-        assert_eq!(
-            sessions,
-            [Client::Ssh, Client::Attach],
-            "sessions listed first"
-        );
-        assert_eq!(menu_order(None), Client::ALL);
-        assert_eq!(menu_order(None)[0], Client::Ssh, "no-setup route first");
+        assert_eq!(menu_order(None), Client::MENU);
         let preferred = menu_order(Some(Client::Vscode));
         assert_eq!(preferred[0], Client::Vscode);
-        assert_eq!(preferred.len(), Client::ALL.len());
+        assert_eq!(preferred.len(), Client::MENU.len() + 1);
+        assert_eq!(menu_order(Some(Client::Ssh)).len(), Client::MENU.len());
         assert_eq!(
             super::shell_word("/home/me/.ssh/id_ed25519"),
             "/home/me/.ssh/id_ed25519"
