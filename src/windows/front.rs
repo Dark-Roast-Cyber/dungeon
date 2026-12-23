@@ -157,9 +157,15 @@ impl Front {
                 .wsl(&["--install", "--distribution", SYSTEM, "--name", DISTRO])
                 .args(["--no-launch", "--version", "2"])
                 .status()?;
-            if !status.success() || !self.present()? {
+            if !status.success() {
                 return Err(Error::new(
-                    "WSL could not add the Linux system. Run `wsl --update`, restart Windows if it asks, then try again",
+                    "WSL could not add the Linux system; the lines above say why. If they do not help, run `wsl --update` and try again",
+                ));
+            }
+            // WSL reports success when it only switched on a part of Windows.
+            if !self.present()? {
+                return Err(Error::new(
+                    "Windows must restart before it can run Linux. Restart it, then run the same command again",
                 ));
             }
         }
@@ -328,7 +334,8 @@ echo "$*" >> "$d/calls"
 case "$*" in
   "--list --quiet") [ -s "$d/list" ] && cat "$d/list" ;;
   --version) [ ! -e "$d/no-wsl" ] ;;
-  --install*) [ ! -e "$d/offline" ] && printf 'dungeon\r\n' >> "$d/list" ;;
+  --install*) [ ! -e "$d/restart" ] || exit 0
+    [ ! -e "$d/offline" ] && printf 'dungeon\r\n' >> "$d/list" ;;
   *"tee /root/dungeon.new") tee "$d/program" ;;
   *"--exec sh -s") cat > "$d/script"; echo why >&2; [ ! -e "$d/broken" ] ;;
   *--from-windows*) exit 7 ;;
@@ -374,6 +381,10 @@ esac
         fs::write(at("offline"), "").unwrap();
         assert!(front.prepare(&yes).is_err());
         fs::remove_file(at("offline")).unwrap();
+        fs::write(at("restart"), "").unwrap();
+        let error = front.prepare(&yes).unwrap_err().to_string();
+        assert!(error.contains("must restart"), "{error}");
+        fs::remove_file(at("restart")).unwrap();
 
         // A setup that failed half-way continues without a second distribution.
         fs::write(at("broken"), "").unwrap();
