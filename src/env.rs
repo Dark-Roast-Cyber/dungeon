@@ -9,7 +9,8 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 pub(crate) const SCHEMA: u32 = 3;
-pub(crate) const GUEST_HOME: &str = "/home/dungeon";
+/// Guest home in older dungeons, and wherever the host path cannot be used.
+const PLAIN_HOME: &str = "/home/dungeon";
 pub(crate) const GUEST_WORKSPACE: &str = "/workspace";
 
 /// How a project reaches the guest.
@@ -475,11 +476,14 @@ impl Env {
         path.to_str().filter(|_| free_in_guest(path, &host_home()))
     }
 
-    /// `~/PATH` names for the guest home, as (path below home, target), so `~`
-    /// paths match the host too. Hidden directories hold the guest's own
+    /// `~/PATH` names for a guest home at another path than the host's, as (path
+    /// below home, target), so `~` paths match the host too. Hidden directories hold the guest's own
     /// settings, and a project inside another one is already reachable.
     fn home_links(&self) -> Vec<(String, String)> {
         let home = host_home();
+        if Path::new(guest_home()) == home {
+            return vec![];
+        }
         self.config
             .projects
             .iter()
@@ -505,11 +509,38 @@ impl Env {
         let home = self
             .home_links()
             .into_iter()
-            .map(|(below, target)| (format!("{GUEST_HOME}/{below}"), target));
+            .map(|(below, target)| (format!("{}/{below}", guest_home()), target));
         workspace
             .chain(home)
             .flat_map(|(link, target)| [target, link])
             .collect()
+    }
+
+    /// Projects mounted inside the guest home, which need a directory there.
+    pub(crate) fn home_mounts(&self) -> Vec<String> {
+        let paths: Vec<String> = self
+            .config
+            .projects
+            .iter()
+            .map(|p| self.guest_path(p))
+            .collect();
+        let within = |path: &str, dir: &str| path != dir && Path::new(path).starts_with(dir);
+        paths
+            .iter()
+            .filter(|path| within(path, guest_home()))
+            .filter(|path| !paths.iter().any(|other| within(path, other)))
+            .cloned()
+            .collect()
+    }
+
+    /// The project that supplies a guest path, with the host path behind it.
+    pub(crate) fn supplier(&self, guest: &str) -> Option<(&Project, PathBuf)> {
+        self.config.projects.iter().find_map(|project| {
+            let rest = Path::new(guest)
+                .strip_prefix(self.guest_path(project))
+                .ok()?;
+            Some((project, self.mount_source(project).join(rest)))
+        })
     }
 
     /// Where a copied project's private, guest-writable bytes live.
@@ -563,7 +594,7 @@ impl Env {
         }
         match self.config.projects.as_slice() {
             [only] => self.guest_path(only),
-            _ => GUEST_HOME.into(),
+            _ => guest_home().into(),
         }
     }
 
@@ -651,7 +682,41 @@ fn host_home() -> PathBuf {
     fs::canonicalize(&home).unwrap_or(home)
 }
 
-/// True when mounting at `path` hides nothing the guest system or its home needs.
+/// The guest's home directory: the same path as the host's, so `~` means the
+/// same on both sides. Only the path is shared; the content is the guest's own.
+pub(crate) fn guest_home() -> &'static str {
+    static HOME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| home_in_guest(&host_home()))
+}
+
+fn home_in_guest(host_home: &Path) -> String {
+    let usable = |text: &&str| {
+        // It becomes part of the image recipe and of PATH.
+        text.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-@+".contains(c))
+            && host_home.components().count() > 2
+            && ![
+                "/root",
+                "/workspace",
+                "/etc",
+                "/usr",
+                "/proc",
+                "/sys",
+                "/dev",
+                "/run",
+            ]
+            .iter()
+            .any(|system| host_home.starts_with(system))
+    };
+    host_home
+        .to_str()
+        .filter(usable)
+        .unwrap_or(PLAIN_HOME)
+        .to_string()
+}
+
+/// True when mounting at `path` hides nothing the guest system needs. In the
+/// guest home a named directory replaces the guest's own, except Dungeon's.
 fn free_in_guest(path: &Path, host_home: &Path) -> bool {
     const SYSTEM: &[&str] = &[
         "bin",
@@ -672,8 +737,15 @@ fn free_in_guest(path: &Path, host_home: &Path) -> bool {
         "var",
         "workspace",
     ];
-    let guest_home = Path::new(GUEST_HOME);
-    if path.starts_with(guest_home) || guest_home.starts_with(path) {
+    let guest_home = home_in_guest(host_home);
+    let guest_home = Path::new(&guest_home);
+    if guest_home.starts_with(path) {
+        return false;
+    }
+    if path.starts_with(guest_home) {
+        return guest_home == host_home && !path.starts_with(guest_home.join(".dungeon"));
+    }
+    if path.starts_with(PLAIN_HOME) {
         return false;
     }
     let top = path.components().nth(1).map(|c| c.as_os_str());
@@ -740,17 +812,48 @@ pub(crate) fn check_project_path(path: &Path) -> Result<()> {
             "refusing {text}: it contains Dungeon's private configuration"
         )));
     }
-    for sensitive in [
-        ".ssh", ".gnupg", ".aws", ".config", ".local", ".cache", ".codex", ".claude", ".docker",
+    // Refused with everything below and above them: logins, keys and databases.
+    const PRIVATE: &[&str] = &[
+        ".ssh",
+        ".gnupg",
+        ".aws",
+        ".docker",
         ".kube",
-    ] {
-        if path.starts_with(home.join(sensitive)) {
-            return Err(Error::new(format!(
-                "refusing {text}: host configuration and credential directories are not projects"
-            )));
-        }
+        ".cache",
+        ".config/gh",
+        ".config/gcloud",
+        ".config/containers",
+        ".local/bin",
+        ".local/lib",
+        ".local/share/opencode",
+        ".local/share/containers",
+        ".local/share/keyrings",
+        ".local/state/opencode",
+    ];
+    // These hold logins themselves; directories below them can be shared.
+    const LOGINS: &[&str] = &[".claude", ".codex"];
+    let homes = [home.clone(), host_home()];
+    let refused = homes.iter().any(|home| {
+        PRIVATE.iter().any(|dir| {
+            let dir = home.join(dir);
+            path.starts_with(&dir) || dir.starts_with(path)
+        }) || LOGINS.iter().any(|dir| path == home.join(dir))
+    });
+    if refused {
+        return Err(Error::new(format!(
+            "refusing {text}: it holds logins, keys or program data. Name the settings directory you need, such as ~/.config/opencode"
+        )));
     }
     Ok(())
+}
+
+/// True for a directory of settings, such as `~/.config/opencode`, that programs
+/// on the host load.
+pub(crate) fn is_settings(path: &Path) -> bool {
+    path.strip_prefix(host_home())
+        .ok()
+        .and_then(|rest| rest.to_str())
+        .is_some_and(|rest| rest.starts_with('.'))
 }
 
 pub(crate) fn list() -> Result<Vec<String>> {
@@ -902,8 +1005,8 @@ mod tests {
             "/src/app/sub/dir"
         );
         assert_eq!(e.guest_cwd(Path::new("/src/lib")), "/src/lib");
-        assert_eq!(e.guest_cwd(Path::new("/src/scratch")), GUEST_HOME);
-        assert_eq!(e.guest_cwd(Path::new("/elsewhere")), GUEST_HOME);
+        assert_eq!(e.guest_cwd(Path::new("/src/scratch")), guest_home());
+        assert_eq!(e.guest_cwd(Path::new("/elsewhere")), guest_home());
         let nested = env(vec![
             project("/src", "src", Mode::Live),
             project("/src/app", "app", Mode::Readonly),
@@ -927,7 +1030,11 @@ mod tests {
             assert!(!free(path, "/home/me"), "{path}");
         }
         assert!(!free("/root/app", "/root"));
-        assert!(!free("/home/dungeon/app", "/home/dungeon"));
+        assert!(!free("/home/dungeon/app", "/home/me"));
+        // In the guest home a named directory wins, except over Dungeon's own.
+        assert!(free("/home/me/.config/opencode", "/home/me"));
+        assert!(!free("/home/me/.dungeon", "/home/me"));
+        assert!(!free("/home/me", "/home/me"));
 
         // A copy keeps the host path only while it cannot be taken for live files.
         let alone = env(vec![project("/src/app", "scratch", Mode::Copy)]);
@@ -943,6 +1050,25 @@ mod tests {
                 "{live}"
             );
             assert_eq!(e.guest_path(&e.config.projects[1]), live);
+        }
+    }
+
+    #[test]
+    fn guest_home_has_the_host_path_when_an_image_can_use_it() {
+        let at = |home: &str| home_in_guest(Path::new(home));
+        for home in ["/home/me", "/var/home/me", "/Users/me.x"] {
+            assert_eq!(at(home), home);
+        }
+        for home in [
+            "/",
+            "/data",
+            "/root",
+            "/root/x",
+            "/usr/me",
+            "/home/a b",
+            "/home/$x",
+        ] {
+            assert_eq!(at(home), PLAIN_HOME, "{home}");
         }
     }
 

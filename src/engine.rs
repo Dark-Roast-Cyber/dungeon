@@ -1,7 +1,7 @@
 //! The single container-engine command boundary. Every Podman/Docker invocation
 //! goes through `Engine::command`, which clears the inherited environment.
 
-use crate::env::{Env, GUEST_HOME, Mode};
+use crate::env::{Env, Mode, guest_home};
 use crate::{Error, Result, ui};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 
 pub(crate) const LABEL_ENV: &str = "dev.dungeon.env";
 pub(crate) const LABEL_SPEC: &str = "dev.dungeon.spec";
+/// Image label naming the guest home it was built for.
+const LABEL_HOME: &str = "dev.dungeon.home";
+const IMAGE: &str = "localhost/dungeon-guest";
 const GUEST_SSH_PORT: u16 = 2222;
 const CONTAINERFILE: &str = include_str!("../image/Containerfile");
 const SSHD_CONFIG: &str = include_str!("../image/sshd_config");
@@ -226,9 +229,24 @@ impl<'a> Guest<'a> {
             Some(image) => Ok(image.clone()),
             None => {
                 let (uid, gid) = host_ids()?;
+                // Named after its content, so a changed recipe is never mistaken
+                // for the image already built.
+                let mut hash = Sha256::new();
+                for part in [
+                    CONTAINERFILE,
+                    SSHD_CONFIG,
+                    ENTRYPOINT,
+                    SESSION,
+                    TMUX_CONFIG,
+                    guest_home(),
+                ] {
+                    hash.update(part.as_bytes());
+                    hash.update([0]);
+                }
                 Ok(format!(
-                    "localhost/dungeon-guest:{}-u{uid}-g{gid}",
-                    env!("CARGO_PKG_VERSION")
+                    "{IMAGE}:{}-u{uid}-g{gid}-{}",
+                    env!("CARGO_PKG_VERSION"),
+                    &data_encoding::HEXLOWER.encode(&hash.finalize())[..8]
                 ))
             }
         }
@@ -360,6 +378,8 @@ impl<'a> Guest<'a> {
             format!("DUNGEON_UID={uid}"),
             "--build-arg".into(),
             format!("DUNGEON_GID={gid}"),
+            "--build-arg".into(),
+            format!("DUNGEON_HOME={}", guest_home()),
             "--label".into(),
             format!("{LABEL_ENV}=image"),
         ];
@@ -415,7 +435,7 @@ impl<'a> Guest<'a> {
             "--publish".into(),
             format!("127.0.0.1:{}:{GUEST_SSH_PORT}", env.config.ssh_port),
             "--mount".into(),
-            format!("type=volume,src={},dst={GUEST_HOME}", self.volume()),
+            format!("type=volume,src={},dst={}", self.volume(), guest_home()),
         ]);
         for project in &env.config.projects {
             let source = env.mount_source(project);
@@ -441,8 +461,27 @@ impl<'a> Guest<'a> {
                 ),
             ]);
         }
+        // OpenCode's service file holds its password and port. The guest gets its
+        // own over a shared configuration directory. Without a host file there is
+        // nothing to hide, and mounting one would create it on the host.
+        let config = crate::import::guest_dir();
+        if let Some((_, source)) = env.supplier(&format!("{config}/{SERVICE_FILE}"))
+            && source.is_file()
+        {
+            args.extend([
+                "--mount".into(),
+                format!(
+                    "type=bind,src={},dst={config}/{SERVICE_FILE}",
+                    path_text(&self.service_file())?
+                ),
+            ]);
+        }
         let snapshot = crate::import::snapshot_dir(env);
         for entry in &env.config.opencode_import {
+            // A shared directory replaces the snapshot.
+            if env.supplier(&format!("{config}/{entry}")).is_some() {
+                continue;
+            }
             let source = snapshot.join(entry);
             if !source.exists() {
                 return Err(Error::new(format!(
@@ -452,7 +491,7 @@ impl<'a> Guest<'a> {
             args.extend([
                 "--mount".into(),
                 format!(
-                    "type=bind,src={},dst={GUEST_HOME}/.config/opencode/{entry},readonly",
+                    "type=bind,src={},dst={config}/{entry},readonly",
                     path_text(&source)?
                 ),
             ]);
@@ -472,6 +511,10 @@ impl<'a> Guest<'a> {
 
     /// Build/pull, create and start as needed. Returns once sshd is reachable through the engine.
     pub(crate) fn up(&self) -> Result<()> {
+        self.start(false)
+    }
+
+    fn start(&self, prepared: bool) -> Result<()> {
         self.check_mounts()?;
         let (state, spec) = self.state()?;
         let wanted = self.spec()?;
@@ -483,9 +526,7 @@ impl<'a> Guest<'a> {
             )));
         }
         if state == State::Absent {
-            if !self.image_present()? {
-                self.build_image(false)?;
-            }
+            self.ready_image()?;
             if !self.volume_present()? {
                 self.checked(
                     &[
@@ -498,6 +539,9 @@ impl<'a> Guest<'a> {
                     60,
                     "create the home volume",
                 )?;
+            }
+            if !prepared {
+                self.prepare_home()?;
             }
             let mut args = vec![
                 "create".to_string(),
@@ -522,7 +566,91 @@ impl<'a> Guest<'a> {
     fn link_projects(&self) {
         let links = self.env.guest_links();
         let args: Vec<&str> = links.iter().map(String::as_str).collect();
-        let _ = self.script(LINKS, &args, None, 30);
+        let _ = self.script(&format!("{UNLINK}\n{LINKS}"), &args, None, 30);
+    }
+
+    /// Build or pull the image if missing and refuse one made for another home.
+    fn ready_image(&self) -> Result<()> {
+        if !self.image_present()? {
+            self.build_image(false)?;
+        }
+        if self.env.config.image.is_none() {
+            return Ok(());
+        }
+        let image = self.image()?;
+        let format = format!("{{{{index .Config.Labels \"{LABEL_HOME}\"}}}}");
+        let home = self.checked(
+            &["image", "inspect", "--format", &format, &image],
+            30,
+            "inspect the image",
+        )?;
+        if home.trim() == guest_home() {
+            return Ok(());
+        }
+        Err(Error::new(format!(
+            "image {image} was not built for the guest home {}; rebuild it from Dungeon's current guest recipe with --build-arg DUNGEON_HOME={}",
+            guest_home(),
+            guest_home()
+        )))
+    }
+
+    fn service_file(&self) -> std::path::PathBuf {
+        self.env.dir.join("opencode-service.json")
+    }
+
+    /// Make the home volume ready for the mounts inside it, as the guest user and
+    /// before anything is replaced. The engine would create missing directories
+    /// as root, and could not mount over a link an earlier version made.
+    fn prepare_home(&self) -> Result<()> {
+        let private = self.service_file();
+        if !private.is_file() {
+            // OpenCode replaces this file to change it, which a mount prevents, so
+            // it starts out with the password it would otherwise generate.
+            let mut random = [0; 32];
+            std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+            let password = data_encoding::HEXLOWER.encode(&random);
+            let text = serde_json::json!({ "password": password }).to_string();
+            crate::env::write_private(&private, text.as_bytes())?;
+        }
+        let (uid, gid) = host_ids()?;
+        let mut args = vec![
+            "run".to_string(),
+            "--rm".into(),
+            "--user".into(),
+            format!("{uid}:{gid}"),
+        ];
+        if self.engine == Engine::Podman {
+            args.push("--userns=keep-id".into());
+        }
+        args.extend([
+            "--network=none".into(),
+            "--cap-drop=ALL".into(),
+            "--security-opt".into(),
+            "no-new-privileges".into(),
+            "--security-opt".into(),
+            "label=disable".into(),
+            "--mount".into(),
+            format!("type=volume,src={},dst={}", self.volume(), guest_home()),
+            "--entrypoint".into(),
+            "sh".into(),
+            self.image()?,
+            "-c".into(),
+            format!("{UNLINK}\n{MOUNT_POINTS}"),
+            "sh".into(),
+        ]);
+        args.extend(self.env.home_mounts());
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (status, out) = self.run(&refs, 120)?;
+        if status.success() {
+            return Ok(());
+        }
+        if status.code() == Some(9) {
+            return Err(Error::new(format!(
+                "the guest home has its own file or link at {}; move it away in the guest, then retry",
+                ui::clean(out.trim())
+            )));
+        }
+        Err(self.failed("home preparation", status))
     }
 
     fn check_mounts(&self) -> Result<()> {
@@ -543,18 +671,42 @@ impl<'a> Guest<'a> {
     pub(crate) fn replace(&self) -> Result<()> {
         self.check_mounts()?;
         self.create_args()?;
-        if !self.image_present()? {
-            self.build_image(false)?;
+        self.ready_image()?;
+        let prepared = self.volume_present()?;
+        if prepared {
+            self.prepare_home()?;
         }
         self.remove_container()?;
-        self.up()
+        self.start(prepared)
     }
 
-    /// Drop superseded copies of the locally built image. Only untagged images
-    /// carrying Dungeon's label and used by no container are removed.
+    /// Drop superseded copies of the locally built image: those carrying
+    /// Dungeon's label that no container uses.
     pub(crate) fn prune_images(&self) {
         let filter = format!("label={LABEL_ENV}=image");
         let _ = self.run(&["image", "prune", "--force", "--filter", &filter], 120);
+        let list = [
+            "image",
+            "ls",
+            "--filter",
+            &filter,
+            "--format",
+            "{{.Repository}}:{{.Tag}}",
+        ];
+        let (Ok(current), Ok((_, images))) = (self.image(), self.run(&list, 30)) else {
+            return;
+        };
+        let Ok((uid, gid)) = host_ids() else { return };
+        let mine = format!("-u{uid}-g{gid}");
+        for image in images.lines().map(str::trim) {
+            if image.starts_with(&format!("{IMAGE}:"))
+                && (image.ends_with(&mine) || image.contains(&format!("{mine}-")))
+                && image != current
+            {
+                // The engine refuses while a container uses it.
+                let _ = self.run(&["image", "rm", image], 60);
+            }
+        }
     }
 
     /// Work that stopping the guest would interrupt, described for display.
@@ -716,9 +868,11 @@ impl<'a> Guest<'a> {
     }
 }
 
-/// Arguments are `TARGET LINK` pairs. Links made earlier are removed first, only
-/// while they still point where this script pointed them.
-const LINKS: &str = r#"list="$HOME/.dungeon/links"
+const SERVICE_FILE: &str = "service.json";
+
+/// Remove links `LINKS` made earlier, only while they still point where it
+/// pointed them.
+const UNLINK: &str = r#"list="$HOME/.dungeon/links"
 tab=$(printf '\t')
 if [ -f "$list" ]; then
   while IFS="$tab" read -r target link; do
@@ -726,8 +880,26 @@ if [ -f "$list" ]; then
   done < "$list"
 fi
 mkdir -p "$HOME/.dungeon"
-: > "$list"
-while [ "$#" -ge 2 ]; do
+: > "$list""#;
+
+/// Create the directories given as arguments for mounting. Empty ones left by
+/// projects no longer mounted go away; hidden ones may be the guest's own.
+const MOUNT_POINTS: &str = r#"made="$HOME/.dungeon/mounts"
+if [ -f "$made" ]; then
+  while read -r old; do
+    for dir in "$@"; do [ "$dir" = "$old" ] && continue 2; done
+    case "$old" in "$HOME"/.*) ;; "$HOME"/*) rmdir -- "$old" 2>/dev/null ;; esac
+  done < "$made"
+fi
+: > "$made"
+for dir in "$@"; do
+  mkdir -p -- "$dir" 2>/dev/null
+  [ "$(cd "$dir" 2>/dev/null && pwd -P)" = "$dir" ] || { printf '%s\n' "$dir"; exit 9; }
+  printf '%s\n' "$dir" >> "$made"
+done"#;
+
+/// Arguments are `TARGET LINK` pairs.
+const LINKS: &str = r#"while [ "$#" -ge 2 ]; do
   target=$1 link=$2 dir=${2%/*}
   shift 2
   if [ -e "$link" ] || [ -L "$link" ]; then continue; fi
@@ -902,7 +1074,10 @@ mod tests {
         assert!(joined.contains("--publish 127.0.0.1:42022:2222"));
         assert!(joined.contains("--userns=keep-id"));
         assert!(joined.contains("--cap-drop=ALL"));
-        assert!(joined.contains("type=volume,src=dungeon-demo-home,dst=/home/dungeon"));
+        assert!(joined.contains(&format!(
+            "type=volume,src=dungeon-demo-home,dst={}",
+            guest_home()
+        )));
         assert!(joined.contains("type=bind,src=/src/app,dst=/src/app"));
         assert_eq!(args.iter().filter(|a| a.starts_with("type=")).count(), 2);
         assert!(!joined.contains(".sock"));

@@ -1,5 +1,5 @@
 use crate::engine::{Engine, EngineChoice, Guest, State};
-use crate::env::{Client, Config, ConfigMode, Defaults, Env, GUEST_HOME, Harness, Mode, SCHEMA};
+use crate::env::{Client, Config, ConfigMode, Defaults, Env, Harness, Mode, SCHEMA, guest_home};
 use crate::{Error, Result, copy, import, ssh, ui};
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::{Path, PathBuf};
@@ -573,7 +573,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         .ok()
         .and_then(|p| std::fs::canonicalize(p).ok())
         .map(|p| env.guest_cwd(&p))
-        .unwrap_or_else(|| GUEST_HOME.into());
+        .unwrap_or_else(|| guest_home().into());
     if matches!(
         command,
         Cmd::Shell
@@ -983,7 +983,7 @@ fn open(
             None => cwd
                 .as_deref()
                 .map(|cwd| env.guest_cwd(cwd))
-                .unwrap_or_else(|| GUEST_HOME.into()),
+                .unwrap_or_else(|| guest_home().into()),
         }
     };
     if let (None, None, Some(cwd)) = (&target, &safe_project, cwd.as_deref())
@@ -1368,7 +1368,7 @@ fn guest_login(env: &mut Env, harness: Harness, browser: bool) -> Result<i32> {
     let code = match harness {
         Harness::Codex if device => guest.exec(
             &["codex".into(), "login".into(), "--device-auth".into()],
-            GUEST_HOME,
+            guest_home(),
             &[],
         )?,
         Harness::Codex => ssh::browser_login(&guest, &["codex", "login"])?,
@@ -1543,6 +1543,7 @@ fn approve_mount(
         if existed { "" } else { " (created now)" }
     );
     ui::warn("The guest and its agents can change these files immediately.");
+    settings_warning(env, project);
     if *state != State::Absent {
         eprintln!(
             "This recreates container dungeon-{}{}.\n\
@@ -1559,6 +1560,29 @@ fn approve_mount(
         return Err(Error::new("not approved; nothing changed"));
     }
     Ok(())
+}
+
+/// What sharing a settings directory means beyond sharing source code.
+fn settings_warning(env: &Env, project: &crate::env::Project) {
+    if !crate::env::is_settings(&project.path) || project.mode == Mode::Copy {
+        return;
+    }
+    if project.mode == Mode::Live {
+        ui::warn(
+            "Programs on this computer load these settings, so an agent can change what they run here.",
+        );
+    }
+    ui::warn("The guest can read any API keys stored in them.");
+    if import::shared(env) {
+        ui::note("They replace the dungeon's own OpenCode settings and imports while shared.");
+        let broken = import::unloadable(env);
+        if !broken.is_empty() {
+            ui::warn(&format!(
+                "These load files the guest does not have. OpenCode keeps retrying them there:\n{}",
+                ui::clean_lines(&broken)
+            ));
+        }
+    }
 }
 
 fn prompt_harness() -> Result<Harness> {
@@ -1607,7 +1631,7 @@ fn install(guest: &Guest<'_>, harnesses: &[Harness]) -> Result<i32> {
     let names = names.join(", ");
     ui::section("Harness install");
     let status = ui::run(
-        &mut guest.exec_command(&argv, GUEST_HOME)?,
+        &mut guest.exec_command(&argv, guest_home())?,
         ui::Task {
             running: &format!("Installing {names} in guest ~/.local"),
             done: &format!("Installed {names} in guest ~/.local"),
@@ -1679,6 +1703,7 @@ fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
                 );
             } else {
                 env.save()?;
+                settings_warning(&env, &project);
             }
             eprintln!(
                 "Added {} ({}) -> {}. Run {} to mount it (home is kept).",
@@ -2534,7 +2559,7 @@ fn open_folder(env: &Env) -> String {
         .and_then(|dir| std::fs::canonicalize(dir).ok())
         .and_then(|dir| env.mapped(&dir))
         .or_else(|| env.config.projects.first().map(|p| env.guest_path(p)))
-        .unwrap_or_else(|| GUEST_HOME.into())
+        .unwrap_or_else(|| guest_home().into())
 }
 
 /// Print the one command that gives a computer the `dungeon-NAME` SSH name and
@@ -2655,7 +2680,11 @@ fn status(guest: &Guest<'_>) -> Result<i32> {
     } else {
         "created on next up"
     };
-    println!("Home         {} -> {GUEST_HOME} ({volume})", guest.volume());
+    println!(
+        "Home         {} -> {} ({volume}; separate from this computer's home)",
+        guest.volume(),
+        guest_home()
+    );
     if env.config.projects.is_empty() {
         println!(
             "Projects     none (open one with {})",
@@ -2685,17 +2714,21 @@ fn status(guest: &Guest<'_>) -> Result<i32> {
         );
     }
     let imported = if env.config.opencode_import.is_empty() {
-        "no snapshot".into()
+        "no snapshot".to_string()
     } else {
         format!(
             "{} (read-only snapshot)",
             env.config.opencode_import.join(", ")
         )
     };
-    println!(
-        "OpenCode cfg {}: {imported}",
-        env.config.config_mode().label()
-    );
+    if import::shared(env) {
+        println!("OpenCode cfg shared with this computer (~/.config/opencode)");
+    } else {
+        println!(
+            "OpenCode cfg {}: {imported}",
+            env.config.config_mode().label()
+        );
+    }
     let fingerprint = ssh::fingerprint(env).unwrap_or_else(|| "no key yet".into());
     let extra = ssh::extra_keys(env)?.lines().count();
     println!(

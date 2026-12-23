@@ -45,6 +45,35 @@ pub(crate) fn snapshot_dir(env: &Env) -> PathBuf {
     env.dir.join("import").join("opencode")
 }
 
+/// OpenCode's configuration directory in the guest.
+pub(crate) fn guest_dir() -> String {
+    format!("{}/.config/opencode", crate::env::guest_home())
+}
+
+/// The guest uses a shared host directory, so there is nothing to import.
+pub(crate) fn shared(env: &Env) -> bool {
+    env.supplier(&guest_dir()).is_some()
+}
+
+/// Plugins and tools in the host configuration that cannot load in the guest.
+pub(crate) fn unloadable(env: &Env) -> Vec<String> {
+    source_dir()
+        .and_then(|source| {
+            let entries: Vec<String> = EXTENSIONS
+                .iter()
+                .filter(|e| source.join(e).is_dir())
+                .map(|e| e.to_string())
+                .collect();
+            if entries.is_empty() {
+                return Ok(vec![]);
+            }
+            let mut selection = select(&source, &entries)?;
+            selection.leave_out_broken(&source, env)?;
+            Ok(selection.broken)
+        })
+        .unwrap_or_default()
+}
+
 pub(crate) fn source_dir() -> Result<PathBuf> {
     Ok(config_home()?.join("opencode"))
 }
@@ -338,6 +367,7 @@ fn matches_snapshot(source: &Path, selection: &Selection, snapshot: &Path) -> Re
 pub(crate) fn refresh(env: &mut Env) -> Result<bool> {
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal()
+        || shared(env)
         || env
             .config
             .opencode_import
@@ -386,6 +416,11 @@ pub(crate) fn refresh(env: &mut Env) -> Result<bool> {
 
 /// Review, approve and publish a new snapshot. Takes effect on recreation.
 pub(crate) fn import(env: &mut Env, requested: &[String], yes: bool, add: bool) -> Result<()> {
+    if shared(env) {
+        return Err(Error::new(
+            "this dungeon shares ~/.config/opencode, so it already uses your current settings; there is nothing to import",
+        ));
+    }
     let source = source_dir()?;
     let requested = if add {
         merged(&source, &env.config.opencode_import, requested)?

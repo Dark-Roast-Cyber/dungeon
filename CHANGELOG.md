@@ -2,9 +2,12 @@
 
 ## Unreleased
 
-- Changed: projects appear at their host path in the guest, and `~/PATH` works there
-  too, so Git worktrees and copied paths work on both sides. `/workspace/NAME`
-  remains as a link. Existing dungeons switch on their next `reload`.
+- Changed: projects appear at their host path in the guest, and the guest's own home
+  has the host home's path, so `~/PATH`, Git worktrees and copied paths work on both
+  sides. `/workspace/NAME` and `/home/dungeon` remain as links. Existing dungeons
+  switch on their next `reload --quick`. Custom images need a rebuild with
+  `--build-arg DUNGEON_HOME=$HOME`.
+- Settings directories such as `~/.config/opencode` can be shared live by naming them.
 - `import opencode` leaves out plugins and tools that import host files the guest
   doesn't have, which OpenCode would retry without end, and keeps scripts
   executable. `doctor` reports how often a plugin failed.

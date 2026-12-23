@@ -7,7 +7,7 @@ use crate::{Error, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const HOST_KEY: &str = "/home/dungeon/.dungeon/sshd/ssh_host_ed25519_key.pub";
+const HOST_KEY: &str = "cat \"$HOME/.dungeon/sshd/ssh_host_ed25519_key.pub\"";
 const INSTALL_KEY: &str = r#"set -eu
 umask 077
 mkdir -p "$HOME/.dungeon"
@@ -299,7 +299,7 @@ pub(crate) fn install_access(guest: &Guest<'_>) -> Result<()> {
     }
     let mut line = None;
     for _ in 0..50 {
-        if let Ok((status, out)) = guest.script("cat \"$1\"", &[HOST_KEY], None, 30)
+        if let Ok((status, out)) = guest.script(HOST_KEY, &[], None, 30)
             && status.success()
         {
             line = host_key_line(&out);
@@ -475,7 +475,7 @@ pub(crate) fn browser_login(guest: &Guest<'_>, login: &[&str]) -> Result<i32> {
     let dir = format!("/tmp/dungeon-login-{}", std::process::id());
     let mut argv = vec!["sh".into(), "-c".into(), LOGIN.into(), dir.clone()];
     argv.extend(login.iter().map(|s| s.to_string()));
-    let mut child = guest.spawn_exec(&argv, crate::env::GUEST_HOME, &[])?;
+    let mut child = guest.spawn_exec(&argv, crate::env::guest_home(), &[])?;
     let standalone = login.contains(&"--standalone");
     let mut api = None;
     let mut last = None;

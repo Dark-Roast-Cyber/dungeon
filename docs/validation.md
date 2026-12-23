@@ -479,6 +479,24 @@ Not exercised: Claude Desktop, ChatGPT Desktop, OpenCode Desktop or VS Code usin
 name; a graphical terminal placing the text on a real clipboard; signed-in agents;
 running the `connect local` command, which would edit `~/.ssh`.
 
+### Guest home at the host path, and shared settings (2026-12-22)
+
+40 unit, 28 CLI and 3 install-helper tests and 11 Node tests passed, with
+formatting and warnings-denied Clippy.
+
+On Fedora with rootless Podman and OpenCode 2.6.7, using a temporary host home, a
+dungeon with one session was created by the previous build and moved with
+`reload --quick`. OpenCode's own folder list for `~` then included the project, which it
+had left out before; the session, guest files and Git worked. A synthetic
+`~/.config/opencode` was shared: edits appeared on both sides, the private service file
+was mounted over the shared one, and OpenCode's service ran. Removing both
+projects brought back the guest's own settings and removed the empty mount point. A
+full `reload` ran with image cleanup, and images used by other containers stayed.
+
+Not exercised: a real settings directory, whether the private service file survives a host
+rewrite, `opencode service set` in the guest, Docker, custom images, homes outside
+`/home`, and desktop apps.
+
 ### Host paths in the guest, and plugin imports (2026-12-22)
 
 39 unit, 25 CLI and 3 install-helper tests and 11 Node tests passed, with

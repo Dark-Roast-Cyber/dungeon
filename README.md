@@ -99,12 +99,31 @@ default. Two other modes keep the host files out of reach:
 
 A project keeps its host path in the container, so paths in agent output, scripts and
 Git worktrees work on both sides. (A worktree also needs its main repository
-shared.) The container's home is still its own: `~/src/app` there is a link to the
-project, and is skipped if it would replace something or is a hidden directory.
+shared.)
+
+The container's home has the same path as yours, so `~/src/app` means the same in
+both. Only the path matches: `~/.config`, `~/.claude` and the rest are the
+container's own, and changes there never reach the host.
+
+A directory you name replaces the container's own copy while it is shared. To use
+your real OpenCode settings and let the agent edit them:
+
+```sh
+dungeon ~/.config/opencode
+```
+
+Both sides then see every change at once, so an agent can change what your own
+OpenCode runs, and can read any keys stored there. OpenCode's service file stays
+separate; `opencode service set` doesn't work in the container while it is shared.
+Settings that point to other host files need those shared too. Directories holding
+logins or program data, such as `~/.ssh`, `~/.config` or `~/.claude` as a whole, are
+refused; `~/.claude/skills` is fine. To stop sharing, run
+`dungeon project remove ~/.config/opencode` and `dungeon reload --quick`.
 
 `/workspace/NAME` always works as a second name. It is the only one for projects in
 system directories such as `/usr` or `/tmp`, and for a safe copy that overlaps
-another project. Dungeons created before this change switch on their next `reload`.
+another project. Dungeons created before this change switch on their next
+`reload --quick`, which builds the new image; logins and sessions are kept.
 OpenCode lists sessions by folder, so open `/workspace/NAME` to see earlier ones.
 
 ### Safe mode
@@ -420,7 +439,8 @@ and below; at the top level it replaces `default` everywhere. `-d` and
 for you. These settings live only in this file. Nothing is read from a project
 checkout, so a repository cannot choose its own dungeon, image or harness.
 Use absolute paths; the closest matching directory wins. A custom image applies
-only to a new dungeon and must derive from the [Dungeon guest image](image/Containerfile).
+only to a new dungeon and must derive from the [Dungeon guest image](image/Containerfile),
+built with `--build-arg DUNGEON_HOME=$HOME`.
 
 Dungeon tries Podman before Docker. To choose explicitly, run
 `dungeon -d work init --engine docker` before the first launch.

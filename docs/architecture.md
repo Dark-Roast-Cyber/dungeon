@@ -38,9 +38,9 @@ The npm package is a launcher for the native binary and implements no behavior.
 | Config (`config.json`), SSH key, `known_hosts`, `ssh_config`, import snapshot | `${XDG_CONFIG_HOME:-~/.config}/dungeon/envs/NAME/` (0700) | until `destroy` |
 | Project copies (guest-writable) | `envs/NAME/copies/PROJECT` | until `discard`, `project remove --delete-copy` or `destroy` |
 | Copy baselines (path to SHA-256 at copy time, advanced by `apply` and reopen) | `envs/NAME/baselines/PROJECT.json` | with the copy |
-| Guest home: harnesses, logins, sessions, sshd host key, VS Code server | volume `dungeon-NAME-home` at `/home/dungeon` | until `destroy` |
+| Guest home: harnesses, logins, sessions, sshd host key, VS Code server | volume `dungeon-NAME-home` at the host home's path | until `destroy` |
 | Guest system files | container `dungeon-NAME` | until `reload` |
-| Image | `localhost/dungeon-guest:VERSION-uUID-gGID` (or `--image`) | engine cache |
+| Image | `localhost/dungeon-guest:VERSION-uUID-gGID-HASH` (or `--image`) | engine cache |
 
 `config.json` schema 3:
 
@@ -68,9 +68,14 @@ records the original source for display only; the mount source is
 `envs/NAME/copies/NAME`. A missing copy stops `up` with a message and is never recopied.
 
 `Env::guest_path` decides where a project appears: its host path, or `/workspace/NAME` when
-that would hide guest files or, for a copy, overlap another project. `up` then links
-`~/PATH` and `/workspace/NAME` to it. The links made are listed in `~/.dungeon/links` in the
-guest, so those of removed projects go away.
+that would hide guest system files or, for a copy, overlap another project. `up` links
+`/workspace/NAME` to it. `env::guest_home` is the host home's path, or `/home/dungeon` when
+an image cannot use that; then `up` also adds `~/PATH` links. Links and mount points made
+are listed in `~/.dungeon/` in the guest, so those of removed projects go away.
+
+A project that supplies `~/.config/opencode` replaces the import mounts, and
+`envs/NAME/opencode-service.json` is mounted over its `service.json`. It is created with a
+password because OpenCode replaces the file by renaming, which a mount prevents.
 
 Older OpenShell-era configurations (`dungeon/projects/...`, schema 2) are neither
 read nor migrated. Remove old guests with the engine or with the previous release.
@@ -93,7 +98,8 @@ opens with its guest CLI. OpenCode's uses the guest's shared background service.
    recorded at creation, and recreates after a typed `yes`. If declined, it
    opens the running guest with its old settings.
 3. If absent: build the image if missing, create the labeled volume if missing,
-   then create the container.
+   create the mount points inside it with a short-lived container, then create the
+   container. `reload` does this before removing the old one.
 4. Start the container if it is not running.
 5. Install the public key in `~/.dungeon/authorized_keys` through `engine exec`.
    Read and validate the guest host key, then write `known_hosts` and `ssh_config`.
@@ -105,7 +111,7 @@ opens with its guest CLI. OpenCode's uses the guest's shared background service.
 3. List running work and ask before stopping it. `--yes` does not answer this.
 4. Install the selected harnesses into the home volume.
 5. Stop OpenCode's service and the container, remove it, then `up`.
-6. Start the service again if it was running, and prune untagged, unused images
+6. Start the service again if it was running, and remove unused older images
    carrying Dungeon's image label.
 
 `reload --quick` skips steps 2, 4 and pruning. The hidden `recreate` is
@@ -140,7 +146,9 @@ are deferred, not implemented. A future option must fail closed:
 ## Guest image
 
 Based on `debian:trixie-slim` with bash, git, curl, Node.js/npm, OpenSSH, ripgrep and
-basic tools. The `dungeon` user gets the host UID/GID from build arguments. The home
+basic tools. The `dungeon` user gets the host UID/GID and home path from build arguments,
+and `/home/dungeon` links to that home. The image tag includes a hash of the recipe, so a
+changed one is rebuilt. A custom image needs a matching `dev.dungeon.home` label. The home
 skeleton includes `~/.config/opencode` and `~/.local/bin`, so read-only snapshot
 mount points sit inside a guest-owned, writable parent. The entrypoint creates the
 sshd host key in the home volume once, then execs key-only `sshd` as that user.

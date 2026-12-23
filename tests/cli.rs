@@ -18,7 +18,10 @@ case "$1" in
     [ ! -e "$s/build-failed" ] || {
       echo "STEP 3/9: RUN apt-get update"; echo "synthetic build error" >&2; exit 125; }
     touch "$s/image" ;;
-  image) [ "$2" = prune ] || [ -e "$s/image" ] ;;
+  image)
+    case "$*" in *dungeon.home*) cat "$s/image-home" 2>/dev/null || echo "$HOME" ;; esac
+    [ "$2" = prune ] || [ -e "$s/image" ] ;;
+  run) [ ! -e "$s/home-blocked" ] || { echo "$HOME/src/my app"; exit 9; } ;;
   volume)
     case "$2" in
       inspect) [ -e "$s/volume" ] && cat "$s/volume" ;;
@@ -46,7 +49,7 @@ case "$1" in
       *"auth login"*|*"login --device-auth"*) [ ! -e "$s/login-failed" ] || exit 17 ;;
       *"opencode --version"*) echo "opencode v2.6.3" ;;
       */proc/net/tcp6*) [ ! -e "$s/v6-only" ] || echo 6 ;;
-      *"failed to load plugin"*) [ ! -e "$s/plugin-failed" ] || echo '     25 /home/dungeon/.config/opencode/plugins/host.js' ;;
+      *"failed to load plugin"*) [ ! -e "$s/plugin-failed" ] || echo '     25 /home/me/.config/opencode/plugins/host.js' ;;
       *ssh_host_ed25519_key.pub*) echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQ9bVbVf3H8a0gq1n1k2P3d9jvX0bJkYw9fX7bH5S2c dungeon-guest" ;;
       *"for h in opencode"*) printf 'opencode|unknown|2.5.1\nclaude|no|2.1.0\ncodex|missing|\n' ;;
       *"command -v"*) for h in opencode claude codex; do
@@ -247,14 +250,24 @@ fn bare_dungeon_creates_starts_and_opens_the_remembered_harness_without_sharing_
             .contains("npm install --global --no-fund --no-audit @anthropic-ai/claude-code@latest")
     );
     assert!(
-        opened(&calls, "/home/dungeon", "dungeon-default", "claude"),
+        opened(
+            &calls,
+            f.home.to_str().unwrap(),
+            "dungeon-default",
+            "claude"
+        ),
         "{calls}"
     );
 
     f.ok(&[]);
     let calls = f.take_calls();
     assert!(
-        opened(&calls, "/home/dungeon", "dungeon-default", "claude"),
+        opened(
+            &calls,
+            f.home.to_str().unwrap(),
+            "dungeon-default",
+            "claude"
+        ),
         "{calls}"
     );
     assert!(!calls.contains("npm install"));
@@ -368,7 +381,12 @@ fn auth_setup_is_per_harness_and_a_failed_login_does_not_launch_or_mark_setup() 
     assert_eq!(failed.status.code(), Some(17));
     let calls = f.take_calls();
     assert!(calls.contains("codex login --device-auth"));
-    assert!(!opened(&calls, "/home/dungeon", "dungeon-default", "codex"));
+    assert!(!opened(
+        &calls,
+        f.home.to_str().unwrap(),
+        "dungeon-default",
+        "codex"
+    ));
     assert_eq!(
         config(&f.env_dir())["auth_setup"],
         serde_json::json!(["claude"])
@@ -691,7 +709,10 @@ fn up_creates_a_loopback_guest_with_persistent_home_and_pinned_host_key() {
     let lines: Vec<&str> = args.lines().collect();
     for expected in [
         "127.0.0.1:42999:2222",
-        "type=volume,src=dungeon-default-home,dst=/home/dungeon",
+        &format!(
+            "type=volume,src=dungeon-default-home,dst={}",
+            f.home.display()
+        ),
         "--userns=keep-id",
         "--cap-drop=ALL",
         "label=disable",
@@ -703,7 +724,9 @@ fn up_creates_a_loopback_guest_with_persistent_home_and_pinned_host_key() {
         lines.contains(&format!("type=bind,src={},dst=/workspace/app", f.work("app")).as_str())
     );
     assert_eq!(lines.iter().filter(|l| l.starts_with("type=")).count(), 2);
-    assert!(!args.contains(".sock") && !args.contains(&f.home.display().to_string()));
+    assert!(!args.contains(".sock"));
+    // The host home gives the guest home its path, never its content.
+    assert!(!args.contains(&format!("src={}", f.home.display())));
     assert!(f.read("calls").contains("--build-arg DUNGEON_UID="));
     assert_eq!(f.read("stdin"), "ssh-ed25519 AAAAsynthetic dungeon\n");
     let known = fs::read_to_string(f.env_dir().join("known_hosts")).unwrap();
@@ -985,7 +1008,7 @@ fn host_home_and_foreign_containers_are_refused() {
     for extra in [None, Some("--copy"), Some("--readonly")] {
         let mut args = vec!["project", "add", ssh_dir.as_str()];
         args.extend(extra);
-        assert!(f.err(&args).contains("credential"), "{args:?}");
+        assert!(f.err(&args).contains("holds logins"), "{args:?}");
     }
     assert!(
         f.err(&["project", "add", &home, "--copy"])
@@ -1101,10 +1124,11 @@ fn opencode_import_is_a_reviewed_read_only_snapshot_without_credentials() {
     f.ok(&["up"]);
     let args = f.read("create-args");
     assert!(args.contains(&format!(
-        "type=bind,src={}/agents,dst=/home/dungeon/.config/opencode/agents,readonly",
-        snapshot.display()
+        "type=bind,src={}/agents,dst={}/agents,readonly",
+        snapshot.display(),
+        source.display()
     )));
-    assert!(!args.contains(&source.display().to_string()));
+    assert!(!args.contains(&format!("src={}", source.display())));
     let pending = f.ok(&["import", "opencode", "--yes"]);
     assert!(
         pending.contains("Apply this configuration with `dungeon reload --quick`"),
@@ -1628,24 +1652,12 @@ fn connect_routes_to_existing_handlers_and_starts_only_initialized_guests() {
 }
 
 #[test]
-fn projects_under_the_home_keep_their_path_and_get_home_links() {
+fn projects_under_the_home_keep_their_path_in_a_home_with_the_same_path() {
     let f = Fixture::new();
     let app = f.home.join("src/my app");
     fs::create_dir_all(app.join("sub")).unwrap();
-    fs::create_dir_all(f.home.join(".tools/kit")).unwrap();
-    let (app, tools) = (
-        app.canonicalize().unwrap().display().to_string(),
-        f.home.join(".tools/kit").display().to_string(),
-    );
-    f.ok(&[
-        "init",
-        "--project",
-        &app,
-        "--project",
-        &tools,
-        "--ssh-port",
-        "42999",
-    ]);
+    let app = app.display().to_string();
+    f.ok(&["init", "--project", &app, "--ssh-port", "42999"]);
     f.ok(&["up"]);
     let args = f.read("create-args");
     assert!(
@@ -1653,15 +1665,115 @@ fn projects_under_the_home_keep_their_path_and_get_home_links() {
         "{args}"
     );
     let calls = f.read("calls");
-    for link in [
-        format!("{app} /workspace/my-app"),
-        format!("{app} /home/dungeon/src/my app"),
-        format!("{tools} /workspace/kit"),
-    ] {
-        assert!(calls.contains(&link), "{link}: {calls}");
-    }
-    // The guest's own hidden directories are never replaced.
-    assert!(!calls.contains("/home/dungeon/.tools/kit"), "{calls}");
+    assert!(
+        calls.contains(&format!("DUNGEON_HOME={}", f.home.display())),
+        "{calls}"
+    );
+    // The mount point is made as the guest user, before the container exists.
+    let prepared = calls.find(&format!(
+        "exit 9; }}\n  printf '%s\\n' \"$dir\" >> \"$made\"\ndone sh {app}"
+    ));
+    assert!(
+        prepared.unwrap() < calls.find("\ncreate ").unwrap(),
+        "{calls}"
+    );
+    assert!(
+        calls.contains(&format!("{app} /workspace/my-app")),
+        "{calls}"
+    );
     f.run_in(&["exec", "pwd"], "home/src/my app/sub", &[]);
     assert!(f.read("calls").contains(&format!("--workdir {app}/sub")));
+
+    // A guest file in the way leaves the running guest alone.
+    fs::write(f.fake.join("home-blocked"), "").unwrap();
+    let blocked = f.err(&["reload", "--quick"]);
+    assert!(blocked.contains("has its own file or link"), "{blocked}");
+    assert!(f.read("container").starts_with("running|"));
+}
+
+#[test]
+fn a_custom_image_for_another_home_is_refused_before_anything_is_replaced() {
+    let f = Fixture::new();
+    f.ok(&["init", "--image", "localhost/mine:1", "--ssh-port", "42999"]);
+    f.ok(&["up"]);
+    fs::write(f.fake.join("image-home"), "").unwrap();
+    let refused = f.err(&["reload", "--quick"]);
+    assert!(refused.contains("--build-arg DUNGEON_HOME="), "{refused}");
+    assert!(f.read("container").starts_with("running|"));
+}
+
+#[test]
+fn sharing_opencode_settings_replaces_the_import_and_hides_the_service_file() {
+    let f = Fixture::new();
+    let config = f.home.join(".config/opencode");
+    for dir in ["agents", "plugins"] {
+        fs::create_dir_all(config.join(dir)).unwrap();
+    }
+    fs::write(config.join("agents/a.md"), "a").unwrap();
+    let missing = f.home.join("gone/x.mjs").display().to_string();
+    fs::write(
+        config.join("plugins/broken.js"),
+        format!("import \"{missing}\";"),
+    )
+    .unwrap();
+    let config = config.display().to_string();
+    f.ok(&["init", "--ssh-port", "42999"]);
+    f.ok(&["import", "opencode", "--yes"]);
+    let added = f.ok(&["project", "add", &config]);
+    for expected in [
+        "can change what they run here",
+        "API keys",
+        &format!("plugins/broken.js imports {missing}"),
+    ] {
+        assert!(added.contains(expected), "{expected}: {added}");
+    }
+    f.ok(&["up"]);
+    let args = f.read("create-args");
+    assert!(
+        args.contains(&format!("type=bind,src={config},dst={config}\n")),
+        "{args}"
+    );
+    assert!(!args.contains("opencode/agents"), "{args}");
+    // No host service file: mounting over it would create one.
+    assert!(!args.contains("service.json"), "{args}");
+    assert!(f.ok(&["status"]).contains("shared with this computer"));
+    assert!(f.err(&["import", "opencode"]).contains("nothing to import"));
+
+    fs::write(format!("{config}/service.json"), "{}").unwrap();
+    f.ok(&["reload", "--quick"]);
+    let private = f.env_dir().join("opencode-service.json");
+    assert!(f.read("create-args").contains(&format!(
+        "type=bind,src={},dst={config}/service.json\n",
+        private.display()
+    )));
+    assert_eq!(
+        fs::metadata(&private).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(fs::read(format!("{config}/service.json")).unwrap(), b"{}");
+}
+
+#[test]
+fn directories_with_logins_or_program_data_are_refused() {
+    let f = Fixture::new();
+    f.ok(&["init", "--ssh-port", "42999"]);
+    for dir in [
+        ".config",
+        ".config/gh",
+        ".claude",
+        ".local",
+        ".local/share",
+        ".local/share/opencode/log",
+        ".ssh/x",
+    ] {
+        let path = f.home.join(dir);
+        fs::create_dir_all(&path).unwrap();
+        let refused = f.err(&["project", "add", path.to_str().unwrap()]);
+        assert!(refused.contains("refusing"), "{dir}: {refused}");
+    }
+    for dir in [".claude/skills", ".local/share/tool"] {
+        let path = f.home.join(dir);
+        fs::create_dir_all(&path).unwrap();
+        f.ok(&["project", "add", path.to_str().unwrap()]);
+    }
 }

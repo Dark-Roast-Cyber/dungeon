@@ -37,7 +37,7 @@ running `dungeon reload --quick`.
   This trades isolation for usability. Dungeon leaves host enforcement unchanged
   and does not request relabeling of bind sources. Use a disposable copy for untrusted changes, and keep secrets
   out of everything the guest can read.
-- **Mounts.** Dungeon mounts one home volume at `/home/dungeon`, explicitly
+- **Mounts.** Dungeon mounts one home volume at the path of the host home, explicitly
   selected projects and optional read-only snapshots. It shares no host home,
   engine socket, SSH agent or credential store.
 - **Networking.** The engine publishes only `127.0.0.1:PORT -> 2222`.
@@ -68,8 +68,10 @@ back on unsupported engines.
 ## Projects and configuration
 
 Projects are canonicalized and must not be `/`, the host home or any of its ancestors,
-Dungeon's configuration directory, or anything under `~/.ssh`, `~/.gnupg`, `~/.aws`,
-`~/.config`, `~/.local` or `~/.cache`. Paths with commas, quotes or control characters
+Dungeon's configuration directory, or a directory of logins, keys or program data:
+`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.docker`, `~/.kube`, `~/.cache`, the `gh`, `gcloud` and
+`containers` directories in `~/.config`, OpenCode's data, keyrings, and any directory
+containing one of these. `~/.claude` and `~/.codex` are refused as a whole. Paths with commas, quotes or control characters
 are refused rather than escaped. Guest writes to live projects reach the host
 immediately. `--readonly` mounts the live directory read-only.
 
@@ -171,8 +173,20 @@ host shell commands. Configuration and engine output are never evaluated.
 
 Projects are mounted at their host path, which shows the guest the host user name and
 directory layout above them. Only the named directories are mounted. Paths that would
-cover guest system files or the guest home use `/workspace/NAME` instead. A fixed
-script run as the guest user adds links in the guest home and never replaces a file.
+cover guest system files use `/workspace/NAME` instead.
+
+The guest home is a separate volume mounted at the host home's path. Matching paths do
+not mean shared content: only named directories are shared, and `status` says so. Before
+the container is replaced, a short-lived container without network access creates the
+mount points in the volume as the guest user.
+
+**Shared settings directories** such as `~/.config/opencode` are an explicit choice that
+weakens isolation. Host programs load plugins, commands and MCP servers from them, so a
+guest that can write there can run code on the host. It can also read stored keys.
+Dungeon warns about both when one is added. OpenCode's `service.json` is covered by a
+private file with its own password, so the guest does not learn the host service's
+password. There are two gaps: a host without that file has nothing to cover until the
+next `reload`, and when the host rewrites it, the guest may see the host's file until then.
 
 ## Credentials and configuration imports
 
