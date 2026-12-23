@@ -479,6 +479,20 @@ Not exercised: Claude Desktop, ChatGPT Desktop, OpenCode Desktop or VS Code usin
 name; a graphical terminal placing the text on a real clipboard; signed-in agents;
 running the `connect local` command, which would edit `~/.ssh`.
 
+### Default dungeon, completion and review fixes (2026-12-23)
+
+41 unit, 36 CLI and 3 install-helper tests passed, with formatting and warnings-denied
+Clippy.
+
+On Fedora with rootless Podman and OpenCode 2.6.7, a disposable dungeon was driven through
+a pseudo-terminal: agent menu, sharing the current folder, image build, skipped sign-in and
+OpenCode opening in the shared folder at its host path. `dungeon update` then rebuilt the
+image and updated the agent on that running dungeon in under a minute, and OpenCode's
+service was running again afterwards. Zsh completed commands, dungeon names and options.
+
+Not exercised: Bash and fish completion in a real shell, `update` with work running,
+linked dotfiles on a live engine, Docker, and desktop apps.
+
 ### Simpler commands, status and first run (2026-12-23)
 
 41 unit, 31 CLI and 3 install-helper tests and 11 Node tests passed, with
