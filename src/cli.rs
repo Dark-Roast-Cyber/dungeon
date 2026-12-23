@@ -33,7 +33,7 @@ More: dungeon help --all, or dungeon help COMMAND
 #[derive(Parser)]
 #[command(
     name = "dungeon",
-    version,
+    version = env!("DUNGEON_VERSION"),
     about = "A persistent container for your coding agents",
     disable_help_subcommand = true
 )]

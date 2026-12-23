@@ -31,6 +31,7 @@
 - Updating OpenCode restarts its background service unless an agent is working.
 - Containers restart unless stopped, and `dungeon config boot` starts them after a
   reboot. Existing dungeons need one `reload` for this.
+- `dungeon --version` includes the commit it was built from.
 - `dungeon config` shows your defaults; `dungeon config agent NAME` changes the agent.
 - With one dungeon, commands use it without `-d`. `dungeon config default NAME` chooses
   one when you have several.

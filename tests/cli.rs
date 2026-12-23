@@ -1877,3 +1877,17 @@ fn config_shows_and_changes_the_default_agent_and_reads_older_files() {
     let saved = fs::read_to_string(f.defaults()).unwrap();
     assert!(!saved.contains("start_at_boot"), "{saved}");
 }
+
+#[test]
+fn version_names_the_release_and_the_commit_it_was_built_from() {
+    let version = Fixture::new().ok(&["--version"]);
+    let rest = version
+        .strip_prefix(concat!("dungeon ", env!("CARGO_PKG_VERSION")))
+        .unwrap()
+        .trim_end();
+    // An archive without Git has no commit to name.
+    assert!(
+        rest.is_empty() || (rest.starts_with(" (") && rest.ends_with(')')),
+        "{version}"
+    );
+}
