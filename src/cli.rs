@@ -127,7 +127,11 @@ enum Cmd {
         to: Option<ConnectCmd>,
     },
     /// Show what is running, shared and signed in
-    Status,
+    Status {
+        /// Also show the image, storage, SSH key and settings details
+        #[arg(short, long)]
+        verbose: bool,
+    },
     /// Apply changed settings by restarting the dungeon. Logins, sessions and the
     /// home are kept
     Reload {
@@ -712,7 +716,13 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         Cmd::Reload { yes, .. } => reload(&guest, false, false, yes),
         Cmd::Recreate => reload(&guest, false, false, true),
         Cmd::Destroy { yes } => destroy(&guest, yes),
-        Cmd::Status => status(&guest),
+        Cmd::Status { verbose } => {
+            if verbose || ui::verbose() {
+                status_details(&guest)
+            } else {
+                status(&guest)
+            }
+        }
         Cmd::Shell => guest.exec(&["sh".into(), "-c".into(), SHELL.into()], &cwd, &[]),
         Cmd::Exec { command } => guest.exec(&command, &cwd, &[]),
         Cmd::Run { harness, args } => {
@@ -896,17 +906,25 @@ fn new_env(
     })
 }
 
+/// Where a default was saved; only with `--verbose`.
+fn saved_in() -> Result<String> {
+    Ok(if ui::verbose() {
+        format!("\n  {}", Defaults::path()?.display())
+    } else {
+        String::new()
+    })
+}
+
 fn created(env: &Env) {
     eprintln!();
     ui::ok(&format!("Created dungeon {:?}", env.name));
+    if !ui::verbose() {
+        return;
+    }
     ui::kv("Engine", env.config.engine.program());
     ui::kv("SSH", format!("127.0.0.1:{}", env.config.ssh_port));
     ui::kv("Config", env.dir.display());
     ui::kv("Image", env.config.image.as_deref().unwrap_or("built in"));
-    ui::note(&format!(
-        "connect desktop apps, VS Code or other computers with {}",
-        ui::command(&hint(&env.name, "connect"))
-    ));
 }
 
 fn init(
@@ -921,7 +939,7 @@ fn init(
         "Next: {} (or {}, then {}).",
         ui::command(&hint(name, "")),
         ui::command(&hint(name, "up")),
-        ui::command(&hint(name, "login HARNESS"))
+        ui::command(&hint(name, "login AGENT"))
     );
     Ok(0)
 }
@@ -1009,7 +1027,7 @@ fn open(
     if let Some(image) = settings.image.as_ref().filter(|_| existed)
         && env.config.image.as_ref() != Some(image)
     {
-        ui::note(&format!(
+        ui::later(&format!(
             "defaults select image {image}, but dungeon {name:?} keeps {}; an existing dungeon's image never changes.",
             env.config.image.as_deref().unwrap_or("the built-in image")
         ));
@@ -1116,19 +1134,19 @@ fn open(
             .or_default()
             .dungeon = Some(name.into());
         defaults.save()?;
-        ui::note(&format!(
-            "plain `dungeon` in {} now selects dungeon {name:?}.\n  {}",
-            ui::clean(&target.display().to_string()),
-            Defaults::path()?.display()
+        ui::later(&format!(
+            "plain `dungeon` in {} now selects dungeon {name:?}.{}",
+            crate::env::tilde(target),
+            saved_in()?
         ));
     }
     if settings.harness.is_none() {
         defaults.harness = Some(harness);
         defaults.save()?;
-        ui::note(&format!(
-            "Default agent: {}\n  {}",
-            harness.command(),
-            Defaults::path()?.display()
+        ui::later(&format!(
+            "`dungeon` now opens {} by default.{}",
+            harness.name(),
+            saved_in()?
         ));
     }
 
@@ -1149,8 +1167,8 @@ fn open(
         }
     }
     if keep && state == State::Running {
-        ui::note(&format!(
-            "Opening the running dungeon with its old settings. Apply the new ones with {}.",
+        ui::later(&format!(
+            "this dungeon still runs with its old settings. Apply the new ones with {}.",
             hint(name, "reload")
         ));
     } else if recreate && state != State::Absent {
@@ -1532,15 +1550,15 @@ fn approve_drift(guest: &Guest<'_>, spec: &str, yes: bool) -> Result<bool> {
     )
 }
 
+/// Say in plain words what applying the current settings changes. What the
+/// dungeon may write to and where it listens is always shown.
 fn show_drift(guest: &Guest<'_>, spec: &str) -> Result<()> {
+    let env = guest.env;
     let new = guest.create_args()?;
-    ui::section("Configuration changed");
-    eprintln!(
-        "{} was created with different container settings.",
-        guest.container()
-    );
-    match guest.recorded_args(spec) {
-        Some(old) => {
+    let old = guest.recorded_args(spec);
+    ui::section("Settings changed");
+    match &old {
+        Some(old) if ui::verbose() => {
             for arg in old.iter().filter(|a| !new.contains(a)) {
                 eprintln!("  - {}", ui::clean(arg));
             }
@@ -1548,14 +1566,124 @@ fn show_drift(guest: &Guest<'_>, spec: &str) -> Result<()> {
                 eprintln!("  + {}", ui::clean(arg));
             }
         }
+        Some(old) => {
+            for line in describe_changes(env, old, &new) {
+                eprintln!("  {}", ui::clean(&line));
+            }
+        }
         None => {
-            eprintln!("Its settings were not recorded, so only the new ones can be shown:");
-            for arg in &new {
-                eprintln!("    {}", ui::clean(arg));
+            eprintln!("An older version created this dungeon, so the exact changes are unknown.");
+            if ui::verbose() {
+                for arg in &new {
+                    eprintln!("    {}", ui::clean(arg));
+                }
             }
         }
     }
+    let folders = |mode: Mode| {
+        let paths: Vec<String> = env
+            .config
+            .projects
+            .iter()
+            .filter(|p| p.mode == mode)
+            .map(|p| crate::env::tilde(&p.path))
+            .collect();
+        paths.join(", ")
+    };
+    let writable = folders(Mode::Live);
+    eprintln!();
+    ui::kv(
+        "Can change",
+        if writable.is_empty() {
+            "no files on this computer"
+        } else {
+            &writable
+        },
+    );
+    let readable = folders(Mode::Readonly);
+    if !readable.is_empty() {
+        ui::kv("Can read", readable);
+    }
+    ui::kv(
+        "SSH",
+        format!("port {} on this computer only", env.config.ssh_port),
+    );
     Ok(())
+}
+
+/// A bind mount argument as (source, target, read-only).
+fn bind(arg: &str) -> Option<(&str, &str, bool)> {
+    let (source, rest) = arg.strip_prefix("type=bind,src=")?.split_once(",dst=")?;
+    Some(match rest.strip_suffix(",readonly") {
+        Some(target) => (source, target, true),
+        None => (source, rest, false),
+    })
+}
+
+/// Differences between two sets of create arguments. Anything without its own
+/// wording is shown as it is, so no change goes unmentioned.
+fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec<String> {
+    let access = |readonly| if readonly { "read-only" } else { "read/write" };
+    let name = |source: &str| {
+        let path = Path::new(source);
+        let own = |dir: &str| {
+            path.strip_prefix(env.dir.join(dir))
+                .ok()
+                .map(|rest| rest.display().to_string())
+        };
+        if let Some(entry) = own("import/opencode") {
+            format!("your OpenCode settings: {entry}")
+        } else if let Some(copy) = own("copies") {
+            format!("private copy {copy}")
+        } else if path == env.dir.join("opencode-service.json") {
+            "a separate OpenCode service file".into()
+        } else {
+            crate::env::tilde(path)
+        }
+    };
+    let find = |args: &[String], source: &str| -> Option<(String, bool)> {
+        args.iter()
+            .filter_map(|arg| bind(arg))
+            .find(|(s, ..)| *s == source)
+            .map(|(_, target, readonly)| (target.to_string(), readonly))
+    };
+    let mut lines = Vec::new();
+    for arg in old.iter().filter(|arg| !new.contains(arg)) {
+        if let Some((source, ..)) = bind(arg) {
+            if find(new, source).is_none() {
+                lines.push(format!("- {}", name(source)));
+            }
+        } else if !["type=volume,", "127.0.0.1:"]
+            .iter()
+            .any(|known| arg.starts_with(known))
+            && Some(arg) != old.last()
+        {
+            lines.push(format!("- container option {arg}"));
+        }
+    }
+    for arg in new.iter().filter(|arg| !old.contains(arg)) {
+        lines.push(if let Some((source, target, readonly)) = bind(arg) {
+            match find(old, source) {
+                Some((_, before)) if before != readonly => format!(
+                    "{} is now {}, not {}",
+                    name(source),
+                    access(readonly),
+                    access(before)
+                ),
+                Some(_) => format!("{} is now at {target}", name(source)),
+                None => format!("+ {} ({})", name(source), access(readonly)),
+            }
+        } else if arg.starts_with("type=volume,") {
+            format!("The dungeon's home is now at {}", guest_home())
+        } else if arg.starts_with("127.0.0.1:") {
+            format!("SSH port is now {}", env.config.ssh_port)
+        } else if Some(arg) == new.last() {
+            "New system image".into()
+        } else {
+            format!("+ container option {arg}")
+        });
+    }
+    lines
 }
 
 /// Point at dungeons that already mount this directory. Selection stays explicit.
@@ -1568,8 +1696,8 @@ fn suggest_dungeon(current: &str, cwd: &Path) {
         .map(|other| ui::command(&hint(&other, "")))
         .collect();
     if !others.is_empty() {
-        ui::note(&format!(
-            "this directory is not mounted in dungeon {current:?}. It is mounted in: {}\n  \
+        ui::later(&format!(
+            "this folder is not shared with dungeon {current:?}. It is shared with: {}\n  \
              Add `.` once (`dungeon -d NAME .`) to make plain `dungeon` select that one here.",
             others.join(", ")
         ));
@@ -2851,7 +2979,7 @@ fn offer_connect(env: &mut Env, folder: &str) -> Result<()> {
 }
 
 fn connect_note(env: &Env) {
-    ui::note(&format!(
+    ui::later(&format!(
         "connect apps and other computers at any time with {}",
         ui::command(&hint(&env.name, "connect"))
     ));
@@ -2867,7 +2995,146 @@ fn require_ssh(env: &Env) -> Result<()> {
     Ok(())
 }
 
+/// One line per fact, then the one next step that matters most.
 fn status(guest: &Guest<'_>) -> Result<i32> {
+    let env = guest.env;
+    let (state, spec) = guest.state()?;
+    let running = state == State::Running;
+    println!(
+        "{}: {}",
+        env.name,
+        match &state {
+            State::Absent => "not started yet",
+            State::Running => "running",
+            State::Stopped => "stopped",
+            State::Other(other) => other,
+        }
+    );
+    let row = |label: &str, text: &str| println!("  {label:<8} {text}");
+    let mut review = None;
+    for (i, project) in env.config.projects.iter().enumerate() {
+        let detail = match (project.mode, pending(env, project)) {
+            (Mode::Copy, Some(count)) if count > 0 => {
+                review.get_or_insert(&project.name);
+                format!("private copy, {count} change(s) to review")
+            }
+            (Mode::Copy, Some(_)) => "private copy, nothing to apply".into(),
+            (Mode::Live, _) if crate::env::is_settings(&project.path) => {
+                "read/write, used by programs on this computer".into()
+            }
+            (mode, _) => mode.access().to_string(),
+        };
+        row(
+            if i == 0 { "Shares" } else { "" },
+            &format!("{} ({detail})", crate::env::tilde(&project.path)),
+        );
+    }
+    if env.config.projects.is_empty() {
+        row("Shares", "nothing");
+    }
+    let mut sign_in = None;
+    let mut reachable = true;
+    if running {
+        let agents: Vec<String> = probe(guest)
+            .into_iter()
+            .filter(|(_, auth, _)| !matches!(auth.as_str(), "missing" | ""))
+            .map(|(agent, auth, version)| {
+                let signed = match auth.as_str() {
+                    "yes" => " (signed in)",
+                    "no" => {
+                        sign_in.get_or_insert(agent);
+                        " (not signed in)"
+                    }
+                    _ => "",
+                };
+                format!("{} {}{signed}", agent.name(), short_version(&version))
+            })
+            .collect();
+        row(
+            "Agents",
+            &if agents.is_empty() {
+                "none installed yet".into()
+            } else {
+                agents.join(", ")
+            },
+        );
+        reachable = ssh::config_path(env).exists() && ssh::reachable(env);
+        row(
+            "SSH",
+            &format!(
+                "{}, port {} on this computer only{}",
+                ssh::alias(env),
+                env.config.ssh_port,
+                if reachable { "" } else { " (not reachable)" }
+            ),
+        );
+    }
+    let name = &env.name;
+    let next = if state != State::Absent && spec != guest.spec()? {
+        format!(
+            "Settings changed. Apply them with {}.",
+            hint(name, "reload")
+        )
+    } else if !running {
+        format!("Start it with {}.", hint(name, ""))
+    } else if !reachable {
+        format!("Repair SSH access with {}.", hint(name, "up"))
+    } else if let Some(copy) = review {
+        format!(
+            "Review the changes with {}.",
+            hint(name, &format!("diff {copy}"))
+        )
+    } else if env.config.projects.is_empty() {
+        format!("Share a folder with {}.", hint(name, "share PATH"))
+    } else if let Some(agent) = sign_in {
+        format!(
+            "Sign in with {}.",
+            hint(name, &format!("login {}", agent.command()))
+        )
+    } else {
+        format!("Use it from other apps with {}.", hint(name, "connect"))
+    };
+    println!("{next}");
+    Ok(0)
+}
+
+/// The number in text such as `opencode v2.6.7` or `2.1.357 (Claude Code)`.
+fn short_version(text: &str) -> &str {
+    text.split_whitespace()
+        .map(|word| word.trim_start_matches('v'))
+        .find(|word| word.starts_with(|c: char| c.is_ascii_digit()))
+        .unwrap_or("")
+}
+
+/// Each agent with its sign-in state (`yes`, `no`, `unknown`, `missing`) and version.
+fn probe(guest: &Guest<'_>) -> Vec<(Harness, String, String)> {
+    let out = guest
+        .script(PROBE, &[], None, 60)
+        .ok()
+        .map(|(_, out)| out)
+        .unwrap_or_default();
+    Harness::ALL
+        .into_iter()
+        .map(|harness| {
+            let line = out
+                .lines()
+                .find(|l| l.starts_with(&format!("{}|", harness.command())))
+                .unwrap_or("");
+            let mut parts = line.splitn(3, '|').skip(1);
+            let auth = parts.next().unwrap_or("").to_string();
+            let version = parts
+                .next()
+                .unwrap_or("")
+                .chars()
+                .filter(|c| c.is_ascii_graphic() || *c == ' ')
+                .take(60)
+                .collect();
+            (harness, auth, version)
+        })
+        .collect()
+}
+
+fn status_details(guest: &Guest<'_>) -> Result<i32> {
     let env = guest.env;
     let (state, spec) = guest.state()?;
     let drift = state != State::Absent && spec != guest.spec()?;
@@ -2877,7 +3144,7 @@ fn status(guest: &Guest<'_>) -> Result<i32> {
         State::Stopped => format!("stopped (run {})", hint(&env.name, "up")),
         State::Other(s) => s.clone(),
     };
-    println!("Environment  {} ({})", env.name, env.dir.display());
+    println!("Dungeon      {} ({})", env.name, env.dir.display());
     println!("Engine       {}", env.config.engine.program());
     let image = guest.image()?;
     let present = if guest.image_present()? {
@@ -2970,27 +3237,11 @@ fn status(guest: &Guest<'_>) -> Result<i32> {
             hint(&env.name, "up")
         );
     }
-    let probe = guest
-        .script(PROBE, &[], None, 60)
-        .ok()
-        .map(|(_, out)| out)
-        .unwrap_or_default();
-    for (i, harness) in Harness::ALL.iter().enumerate() {
-        let label = if i == 0 { "Harnesses" } else { "" };
-        let line = probe
-            .lines()
-            .find(|l| l.starts_with(&format!("{}|", harness.command())))
-            .unwrap_or("");
-        let mut parts = line.splitn(3, '|').skip(1);
-        let (auth, version) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-        let version: String = version
-            .chars()
-            .filter(|c| c.is_ascii_graphic() || *c == ' ')
-            .take(60)
-            .collect();
+    for (i, (harness, auth, version)) in probe(guest).into_iter().enumerate() {
+        let label = if i == 0 { "Agents" } else { "" };
         let name = harness.command();
         let login = hint(&env.name, &format!("login {name}"));
-        let text = match auth {
+        let text = match auth.as_str() {
             "missing" | "" => format!(
                 "not installed: {}",
                 hint(&env.name, &format!("update agent {name}"))

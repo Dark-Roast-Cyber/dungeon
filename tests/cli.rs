@@ -51,7 +51,7 @@ case "$1" in
       */proc/net/tcp6*) [ ! -e "$s/v6-only" ] || echo 6 ;;
       *"failed to load plugin"*) [ ! -e "$s/plugin-failed" ] || echo '     25 /home/me/.config/opencode/plugins/host.js' ;;
       *ssh_host_ed25519_key.pub*) echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQ9bVbVf3H8a0gq1n1k2P3d9jvX0bJkYw9fX7bH5S2c dungeon-guest" ;;
-      *"for h in opencode"*) printf 'opencode|unknown|2.5.1\nclaude|no|2.1.0\ncodex|missing|\n' ;;
+      *"for h in opencode"*) printf 'opencode|unknown|2.5.1\nclaude|no|2.1.0 (Claude Code)\ncodex|missing|\n' ;;
       *"command -v"*) for h in opencode claude codex; do
           case " $* " in *" $h "*) grep -qx "$h" "$s/installed" 2>/dev/null || echo "$h" ;; esac
         done ;;
@@ -280,12 +280,12 @@ fn bare_dungeon_creates_starts_and_opens_the_remembered_harness_without_sharing_
     f.ok(&["-d", "work", "init", "--project", &f.work("app")]);
     let hinted = f.ok(&[]);
     assert!(
-        hinted.contains("not mounted in dungeon \"default\"")
+        hinted.contains("not shared with dungeon \"default\"")
             && hinted.contains("`dungeon -d work`"),
         "{hinted}"
     );
     let elsewhere = f.run_in(&[], "work/lib", &[]);
-    assert!(!String::from_utf8_lossy(&elsewhere.stderr).contains("not mounted"));
+    assert!(!String::from_utf8_lossy(&elsewhere.stderr).contains("not shared with"));
     f.take_calls();
 
     f.ok(&["shell"]);
@@ -308,13 +308,13 @@ fn bare_dungeon_creates_starts_and_opens_the_remembered_harness_without_sharing_
     assert_eq!(defaults["projects"][&app]["dungeon"], "work");
     f.take_calls();
     let again = f.ok(&[]);
-    assert!(!again.contains("now selects") && !again.contains("not mounted"));
+    assert!(!again.contains("now selects") && !again.contains("not shared with"));
     let calls = f.take_calls();
     assert!(
         opened(&calls, "/workspace/app", "dungeon-work", "claude"),
         "{calls}"
     );
-    assert!(f.ok(&["status"]).contains("Environment  work"));
+    assert!(f.ok(&["status"]).starts_with("work: "));
     // Other directories and DUNGEON_ENV still select as before.
     for (cwd, vars) in [
         ("work/lib", vec![]),
@@ -322,7 +322,7 @@ fn bare_dungeon_creates_starts_and_opens_the_remembered_harness_without_sharing_
     ] {
         let other = f.run_in(&["status"], cwd, &vars);
         assert!(!other.status.success());
-        assert!(!String::from_utf8_lossy(&other.stdout).contains("Environment  work"));
+        assert!(!String::from_utf8_lossy(&other.stdout).starts_with("work: "));
     }
 }
 
@@ -560,7 +560,7 @@ fn defaults_pick_image_and_harnesses_and_named_update_refreshes_them() {
                 .contains("npm install --global --no-fund --no-audit @anthropic-ai/claude-code@latest @openai/codex@latest")
         );
     }
-    let status = f.ok(&["-d", "work", "status"]);
+    let status = f.ok(&["-d", "work", "status", "-v"]);
     assert!(
         status.contains("`dungeon -d work login claude`"),
         "{status}"
@@ -751,7 +751,25 @@ fn added_projects_need_recreate_which_keeps_the_home_volume() {
     assert!(!calls.contains("volume rm"));
     assert!(f.read("create-args").contains("dst=/workspace/lib"));
     f.ok(&["project", "remove", "lib"]);
-    assert!(f.ok(&["status"]).contains("configuration changed"));
+    assert!(
+        f.ok(&["status"])
+            .contains("Settings changed. Apply them with `dungeon reload`")
+    );
+
+    // Changes are described; raw container options only appear with --verbose.
+    f.ok(&["project", "add", &f.work("lib"), "--readonly"]);
+    let change = f.ok(&["reload"]);
+    assert!(
+        change.contains("lib is now read-only, not read/write")
+            && change.contains("Can change  /tmp")
+            && change.contains("Can read    /tmp")
+            && change.contains("SSH         port 42999"),
+        "{change}"
+    );
+    assert!(!change.contains("type=bind"), "{change}");
+    f.ok(&["project", "remove", "lib"]);
+    let change = f.ok(&["--verbose", "reload"]);
+    assert!(change.contains("- type=bind,src="), "{change}");
 }
 
 #[test]
@@ -822,7 +840,7 @@ fn named_env_copy_is_isolated_persistent_and_removed_only_explicitly() {
         f.ok(&["list"])
             .contains("work\tpodman\t127.0.0.1:42997\tapp(live) scratch(copy) lib(readonly)")
     );
-    let status = f.ok(&["-e", "work", "status"]);
+    let status = f.ok(&["-e", "work", "status", "-v"]);
     assert!(
         status.contains("-> /workspace/scratch (isolated copy, read/write)"),
         "{status}"
@@ -907,10 +925,7 @@ fn named_env_copy_is_isolated_persistent_and_removed_only_explicitly() {
         "--delete-copy",
     ]);
     assert!(!copy.exists() && !env_dir.join("baselines/scratch.json").exists());
-    assert!(
-        f.ok(&["-e", "work", "status"])
-            .contains("configuration changed")
-    );
+    assert!(f.ok(&["-e", "work", "status"]).contains("Settings changed"));
     assert!(
         !f.env_dir().exists(),
         "the default environment was never touched"
@@ -1182,11 +1197,17 @@ fn lifecycle_updates_status_and_destroy() {
         f.read("calls")
             .contains("npm install --global --no-fund --no-audit @anthropic-ai/claude-code@latest")
     );
-    let status = f.ok(&["status"]);
+    let short = f.ok(&["status"]);
+    assert!(
+        short.contains("OpenCode 2.5.1, Claude Code 2.1.0 (not signed in)")
+            && short.ends_with("Sign in with `dungeon login claude`.\n"),
+        "{short}"
+    );
+    let status = f.ok(&["status", "-v"]);
     for text in [
         "running",
         "127.0.0.1:42999 key-only",
-        "claude: 2.1.0, not logged in: `dungeon login claude`",
+        "claude: 2.1.0 (Claude Code), not logged in: `dungeon login claude`",
         "codex: not installed: `dungeon update agent codex`",
         "reachable: `dungeon connect`",
     ] {
@@ -1560,7 +1581,7 @@ fn connect_routes_to_existing_handlers_and_starts_only_initialized_guests() {
 
     let g = Fixture::new();
     let setup = g.ok(&["-d", "work", "init", "--ssh-port", "42996"]);
-    assert!(setup.contains("`dungeon -d work connect`"), "{setup}");
+    assert!(setup.contains("`dungeon -d work up`"), "{setup}");
     let over_ssh = [
         ("USER", "synthetic"),
         ("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22"),
@@ -1730,7 +1751,10 @@ fn sharing_opencode_settings_replaces_the_import_and_hides_the_service_file() {
     assert!(!args.contains("opencode/agents"), "{args}");
     // No host service file: mounting over it would create one.
     assert!(!args.contains("service.json"), "{args}");
-    assert!(f.ok(&["status"]).contains("shared with this computer"));
+    assert!(
+        f.ok(&["status"])
+            .contains("used by programs on this computer")
+    );
     assert!(f.err(&["import", "opencode"]).contains("nothing to import"));
 
     fs::write(format!("{config}/service.json"), "{}").unwrap();

@@ -185,7 +185,7 @@ shows the current state and the commands to enable it later.
 
 | Task | Command |
 | --- | --- |
-| Check status or list dungeons | `dungeon status` · `dungeon list` |
+| Check status or list dungeons | `dungeon status` (`-v` for details) · `dungeon list` |
 | Find setup problems (changes nothing) | `dungeon doctor` |
 | Share or stop sharing a folder | `dungeon share PATH` · `dungeon unshare PATH` |
 | Choose another agent | `dungeon --agent codex` |

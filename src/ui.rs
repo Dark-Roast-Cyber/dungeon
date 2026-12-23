@@ -70,11 +70,28 @@ pub(crate) fn section(title: &str) {
 }
 
 pub(crate) fn kv(key: &str, value: impl Display) {
-    eprintln!("  {}  {value}", paint(DIM, format!("{key:<6}")));
+    eprintln!("  {}  {value}", paint(DIM, format!("{key:<10}")));
 }
 
 pub(crate) fn note(text: &str) {
     eprintln!("{} {text}", paint(DIM, "note:"));
+}
+
+static LATER: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// A note that is not urgent: shown after everything else, once the agent has
+/// closed, instead of scrolling past before it opens.
+pub(crate) fn later(text: &str) {
+    if let Ok(mut notes) = LATER.lock() {
+        notes.push(text.into());
+    }
+}
+
+pub(crate) fn flush_later() {
+    let notes = LATER.lock().map(|mut n| std::mem::take(&mut *n));
+    for text in notes.unwrap_or_default() {
+        note(&text);
+    }
 }
 
 /// Continuation lines align under the first line's text.

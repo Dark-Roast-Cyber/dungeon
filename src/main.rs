@@ -38,7 +38,9 @@ impl From<serde_json::Error> for Error {
 }
 
 fn main() {
-    std::process::exit(match cli::run() {
+    let result = cli::run();
+    ui::flush_later();
+    std::process::exit(match result {
         Ok(code) => code,
         Err(error) => {
             ui::error(error);

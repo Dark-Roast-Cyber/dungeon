@@ -104,12 +104,13 @@ mode 0700. Nothing is read from project checkouts. Dungeon only acts on
 containers and volumes that carry its `dev.dungeon.env=NAME` label, and it refuses a
 same-named resource it does not own. Configuration changes are detected via a
 digest label and require an explicit `reload`, `share` or `unshare`. `dungeon` can also recreate
-after showing the create arguments that changed and receiving a typed `yes`
-or `--yes`. If work is running in the guest, stopping it always needs a typed
+after describing what changed and receiving a typed `yes` or `--yes`. The description always
+names the folders the guest can write to and the SSH port, and shows any other changed
+container option as it is; `--verbose` shows the raw create arguments. If work is running in the guest, stopping it always needs a typed
 `yes` on a terminal. The list of running work comes from guest processes and
 OpenCode's own API, so a guest can misreport it. Dungeon records those arguments in the private environment
 directory at creation. For a container created before that record existed
-it shows the complete new arguments instead.
+it says that the exact changes are unknown; `--verbose` then lists all new arguments.
 
 `defaults.json` may name the dungeon that commands without `-d` use in a
 directory. Dungeon writes that entry only when the host user names a dungeon
