@@ -24,7 +24,7 @@ developer / VS Code / host OpenCode UI
 - `update`: rebuild the source-installed CLI using its installer receipt.
 - `copy`: safe-mode project copy (`--safe`, `project add --copy`), its hash baseline, refresh and reviewed write-back, all walked without following symlinks.
 - `ui`: stderr rendering only: headings, progress for long commands, the import review.
-- `image/`: the guest recipe (`Containerfile`, `sshd_config`, `entrypoint`),
+- `image/`: the guest recipe (`Containerfile`, `sshd_config`, `entrypoint`, `session`, `tmux.conf`),
   embedded in the binary and written to a temporary build context.
 
 There is no backend trait, daemon, plugin ABI, policy language or compatibility layer.
@@ -66,6 +66,11 @@ succeeded. It does not record credentials or indicate current login status.
 `mode` is `live` (default when absent), `readonly` or `copy`. For a copy, `path`
 records the original source for display only; the mount source is
 `envs/NAME/copies/NAME`. A missing copy stops `up` with a message and is never recopied.
+
+`Env::guest_path` decides where a project appears: its host path, or `/workspace/NAME` when
+that would hide guest files or, for a copy, overlap another project. `up` then links
+`~/PATH` and `/workspace/NAME` to it. The links made are listed in `~/.dungeon/links` in the
+guest, so those of removed projects go away.
 
 Older OpenShell-era configurations (`dungeon/projects/...`, schema 2) are neither
 read nor migrated. Remove old guests with the engine or with the previous release.

@@ -76,7 +76,7 @@ enum Cmd {
         /// Container engine; auto prefers a usable rootless Podman, then Docker [env: DUNGEON_ENGINE]
         #[arg(long, value_enum)]
         engine: Option<EngineChoice>,
-        /// Live project directory mounted read/write at /workspace/NAME (repeatable)
+        /// Live project directory mounted read/write at the same path in the guest (repeatable)
         #[arg(long = "project", value_name = "PATH")]
         projects: Vec<PathBuf>,
         /// Use a custom image built FROM the Dungeon guest image
@@ -250,7 +250,7 @@ enum ProjectCmd {
     /// Add a project directory, live read/write by default (takes effect on `dungeon reload --quick`)
     Add {
         path: PathBuf,
-        /// Guest name under /workspace (default: directory name)
+        /// Project name for Dungeon commands (default: directory name)
         #[arg(long)]
         name: Option<String>,
         /// Copy the directory once into private storage; the guest writes only the copy
@@ -856,7 +856,7 @@ fn create(
         eprintln!(
             "  {} -> {}",
             project.path.display(),
-            Env::guest_path(project)
+            env.guest_path(project)
         );
     }
     Ok(())
@@ -966,7 +966,7 @@ fn open(
             report.skipped.len()
         );
         recreate = true;
-        let dir = Env::guest_path(&project);
+        let dir = env.guest_path(&project);
         safe_project = Some(project);
         dir
     } else {
@@ -977,7 +977,7 @@ fn open(
                     let project = env.add_project(target, None, Mode::Live)?.clone();
                     approve_mount(&env, &project, existed, &state, yes)?;
                     recreate = true;
-                    Env::guest_path(&project)
+                    env.guest_path(&project)
                 }
             },
             None => cwd
@@ -1095,11 +1095,11 @@ fn approve_copy(
     yes: bool,
 ) -> Result<()> {
     eprintln!(
-        "Safe mode: copy {} to {} in dungeon {:?}{}.\n\
+        "Safe mode: a private copy of {} appears at {} in dungeon {:?}{}.\n\
          The guest reads and edits only the copy. Nothing reaches {} until you approve it with {}.\n\
          Credential-like names and symlinks are not copied.",
         project.path.display(),
-        Env::guest_path(project),
+        env.guest_path(project),
         env.name,
         if existed { "" } else { " (created now)" },
         project.path.display(),
@@ -1538,7 +1538,7 @@ fn approve_mount(
     eprintln!(
         "Mount {} live (read/write) at {} in dungeon {:?}{}.",
         project.path.display(),
-        Env::guest_path(project),
+        env.guest_path(project),
         env.name,
         if existed { "" } else { " (created now)" }
     );
@@ -1684,7 +1684,7 @@ fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
                 "Added {} ({}) -> {}. Run {} to mount it (home is kept).",
                 project.path.display(),
                 mode.describe(),
-                Env::guest_path(&project),
+                env.guest_path(&project),
                 hint(&env.name, "reload --quick")
             );
         }
@@ -1735,7 +1735,7 @@ fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
             for project in &env.config.projects {
                 println!(
                     "{}\t{}\t{}",
-                    Env::guest_path(project),
+                    env.guest_path(project),
                     project.mode.label(),
                     project.path.display()
                 );
@@ -1786,11 +1786,14 @@ enum Review {
     Offer,
 }
 
-/// Plugins OpenCode recently failed to load, by file name. Fixed script; the
+/// `COUNT PATH` of plugins OpenCode recently failed to load and that are still
+/// installed. Fixed script; the
 /// output is guest text and is cleaned and bounded before display.
 const PLUGIN_FAILURES: &str = r#"f="$HOME/.local/share/opencode/log/opencode.log"
 [ -r "$f" ] || exit 0
-tail -n 2000 "$f" | grep -a "failed to load plugin" | sed -n 's/.* target=\([^ ]*\).*/\1/p' | sort -u | head -n 10"#;
+tail -n 2000 "$f" | grep -a "failed to load plugin" | sed -n 's/.* target=\([^ ]*\).*/\1/p' | sort | uniq -c | while read -r count path; do
+  [ -e "$path" ] && echo "$count $path"
+done | head -n 10"#;
 
 fn check(problems: &mut u32, ok: bool, text: &str, fix: &str) {
     if ok {
@@ -1919,19 +1922,28 @@ fn doctor(name: &str) -> Result<i32> {
     if let Ok((status, out)) = guest.script(PLUGIN_FAILURES, &[], None, 30)
         && status.success()
     {
-        let failed: Vec<String> = out
+        let failed: Vec<(u32, String)> = out
             .lines()
-            .filter_map(|line| line.rsplit('/').next())
-            .filter(|file| !file.is_empty() && file.len() <= 80)
-            .map(ui::clean)
+            .filter_map(|line| {
+                let (count, path) = line.trim().split_once(' ')?;
+                let file = path.rsplit('/').next()?;
+                (!file.is_empty() && file.len() <= 80)
+                    .then(|| (count.parse().unwrap_or(1), ui::clean(file)))
+            })
             .collect();
-        for file in &failed {
+        for (count, file) in &failed {
+            // A few failures are restarts; many are OpenCode retrying in a loop.
+            let looping = if *count > 20 {
+                format!(" and keeps retrying ({count} recent failures)")
+            } else {
+                String::new()
+            };
             check(
                 &mut problems,
                 false,
-                &format!("OpenCode could not load plugin {file} in the guest"),
-                "It probably imports a host path or package the guest lacks. Fix the plugin, or\n    \
-                 import again without it. Details are in the guest's OpenCode log.",
+                &format!("OpenCode could not load plugin {file} in the guest{looping}"),
+                "It probably loads a host file or package the guest lacks. Importing again leaves out\n    \
+                 plugins that load missing host files. Details are in the guest's OpenCode log.",
             );
         }
         if failed.is_empty() {
@@ -2521,7 +2533,7 @@ fn open_folder(env: &Env) -> String {
         .ok()
         .and_then(|dir| std::fs::canonicalize(dir).ok())
         .and_then(|dir| env.mapped(&dir))
-        .or_else(|| env.config.projects.first().map(Env::guest_path))
+        .or_else(|| env.config.projects.first().map(|p| env.guest_path(p)))
         .unwrap_or_else(|| GUEST_HOME.into())
 }
 
@@ -2668,7 +2680,7 @@ fn status(guest: &Guest<'_>) -> Result<i32> {
         };
         println!(
             "{label:<12} {source} -> {} ({})",
-            Env::guest_path(project),
+            env.guest_path(project),
             project.mode.describe()
         );
     }

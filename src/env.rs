@@ -449,8 +449,67 @@ impl Env {
         Ok(())
     }
 
-    pub(crate) fn guest_path(project: &Project) -> String {
-        format!("{GUEST_WORKSPACE}/{}", project.name)
+    /// Where a project appears in the guest: at its host path, so paths and Git
+    /// worktrees work on both sides, otherwise at `/workspace/NAME`.
+    pub(crate) fn guest_path(&self, project: &Project) -> String {
+        self.mirrored(project)
+            .map_or_else(|| workspace_path(project), str::to_string)
+    }
+
+    fn mirrored<'a>(&self, project: &'a Project) -> Option<&'a str> {
+        let path = &project.path;
+        // A copy must not cover, or appear inside, another project's files.
+        let overlaps = |other: &Project| {
+            !std::ptr::eq(other, project)
+                && (other.path.starts_with(path) || path.starts_with(&other.path))
+        };
+        if project.mode == Mode::Copy
+            && self
+                .config
+                .projects
+                .iter()
+                .any(|other| other.name != project.name && overlaps(other))
+        {
+            return None;
+        }
+        path.to_str().filter(|_| free_in_guest(path, &host_home()))
+    }
+
+    /// `~/PATH` names for the guest home, as (path below home, target), so `~`
+    /// paths match the host too. Hidden directories hold the guest's own
+    /// settings, and a project inside another one is already reachable.
+    fn home_links(&self) -> Vec<(String, String)> {
+        let home = host_home();
+        self.config
+            .projects
+            .iter()
+            .filter_map(|project| {
+                let target = self.mirrored(project)?;
+                let below = project.path.strip_prefix(&home).ok()?.to_str()?;
+                let inside = self
+                    .config
+                    .projects
+                    .iter()
+                    .any(|p| p.path != project.path && project.path.starts_with(&p.path));
+                (!below.starts_with('.') && !inside).then(|| (below.into(), target.into()))
+            })
+            .collect()
+    }
+
+    /// Arguments for the guest's link script: `TARGET LINK` pairs.
+    pub(crate) fn guest_links(&self) -> Vec<String> {
+        let workspace = self.config.projects.iter().filter_map(|project| {
+            let target = self.mirrored(project)?;
+            Some((workspace_path(project), target.to_string()))
+        });
+        let home = self
+            .home_links()
+            .into_iter()
+            .map(|(below, target)| (format!("{GUEST_HOME}/{below}"), target));
+        workspace
+            .chain(home)
+            .flat_map(|(link, target)| [target, link])
+            .collect()
     }
 
     /// Where a copied project's private, guest-writable bytes live.
@@ -486,7 +545,7 @@ impl Env {
             .iter()
             .filter(|p| (p.mode == Mode::Copy) == copies && dir.starts_with(&p.path))
             .max_by_key(|p| p.path.components().count())?;
-        let mut path = Self::guest_path(project);
+        let mut path = self.guest_path(project);
         for component in dir.strip_prefix(&project.path).ok()?.components() {
             let Component::Normal(part) = component else {
                 return None;
@@ -503,7 +562,7 @@ impl Env {
             return path;
         }
         match self.config.projects.as_slice() {
-            [only] => Self::guest_path(only),
+            [only] => self.guest_path(only),
             _ => GUEST_HOME.into(),
         }
     }
@@ -580,6 +639,48 @@ impl Env {
             ))),
         }
     }
+}
+
+pub(crate) fn workspace_path(project: &Project) -> String {
+    format!("{GUEST_WORKSPACE}/{}", project.name)
+}
+
+/// The host home as project paths spell it (they are canonical).
+fn host_home() -> PathBuf {
+    let home = home().unwrap_or_default();
+    fs::canonicalize(&home).unwrap_or(home)
+}
+
+/// True when mounting at `path` hides nothing the guest system or its home needs.
+fn free_in_guest(path: &Path, host_home: &Path) -> bool {
+    const SYSTEM: &[&str] = &[
+        "bin",
+        "boot",
+        "dev",
+        "etc",
+        "lib",
+        "lib32",
+        "lib64",
+        "libx32",
+        "proc",
+        "root",
+        "run",
+        "sbin",
+        "sys",
+        "tmp",
+        "usr",
+        "var",
+        "workspace",
+    ];
+    let guest_home = Path::new(GUEST_HOME);
+    if path.starts_with(guest_home) || guest_home.starts_with(path) {
+        return false;
+    }
+    let top = path.components().nth(1).map(|c| c.as_os_str());
+    let system = top.is_none_or(|top| SYSTEM.iter().any(|name| top == *name));
+    let in_home = host_home.components().count() > 1 && path.starts_with(host_home);
+    // Some hosts keep homes in /var/home; /root is the guest's own.
+    !system || (in_home && !path.starts_with("/root"))
 }
 
 fn validate_project_name(name: &str) -> Result<()> {
@@ -798,9 +899,9 @@ mod tests {
         ]);
         assert_eq!(
             e.guest_cwd(Path::new("/src/app/sub/dir")),
-            "/workspace/app/sub/dir"
+            "/src/app/sub/dir"
         );
-        assert_eq!(e.guest_cwd(Path::new("/src/lib")), "/workspace/lib");
+        assert_eq!(e.guest_cwd(Path::new("/src/lib")), "/src/lib");
         assert_eq!(e.guest_cwd(Path::new("/src/scratch")), GUEST_HOME);
         assert_eq!(e.guest_cwd(Path::new("/elsewhere")), GUEST_HOME);
         let nested = env(vec![
@@ -809,11 +910,40 @@ mod tests {
         ]);
         assert_eq!(
             nested.mapped(Path::new("/src/app/x")).as_deref(),
-            Some("/workspace/app/x")
+            Some("/src/app/x")
         );
         assert_eq!(nested.mapped(Path::new("/other")), None);
         let one = env(vec![project("/src/app", "app", Mode::Live)]);
-        assert_eq!(one.guest_cwd(Path::new("/elsewhere")), "/workspace/app");
+        assert_eq!(one.guest_cwd(Path::new("/elsewhere")), "/src/app");
+    }
+
+    #[test]
+    fn projects_keep_their_host_path_unless_it_hides_guest_files() {
+        let free = |path: &str, home: &str| free_in_guest(Path::new(path), Path::new(home));
+        assert!(free("/home/me/src/app", "/home/me"));
+        assert!(free("/srv/app", "/home/me"));
+        assert!(free("/var/home/me/app", "/var/home/me"));
+        for path in ["/usr/src/app", "/etc/app", "/tmp/app", "/var/lib/app"] {
+            assert!(!free(path, "/home/me"), "{path}");
+        }
+        assert!(!free("/root/app", "/root"));
+        assert!(!free("/home/dungeon/app", "/home/dungeon"));
+
+        // A copy keeps the host path only while it cannot be taken for live files.
+        let alone = env(vec![project("/src/app", "scratch", Mode::Copy)]);
+        assert_eq!(alone.guest_path(&alone.config.projects[0]), "/src/app");
+        for live in ["/src/app", "/src", "/src/app/sub"] {
+            let e = env(vec![
+                project("/src/app", "scratch", Mode::Copy),
+                project(live, "live", Mode::Live),
+            ]);
+            assert_eq!(
+                e.guest_path(&e.config.projects[0]),
+                "/workspace/scratch",
+                "{live}"
+            );
+            assert_eq!(e.guest_path(&e.config.projects[1]), live);
+        }
     }
 
     #[test]

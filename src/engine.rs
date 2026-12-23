@@ -437,7 +437,7 @@ impl<'a> Guest<'a> {
                 format!(
                     "type=bind,src={},dst={}{readonly}",
                     path_text(&source)?,
-                    Env::guest_path(project)
+                    env.guest_path(project)
                 ),
             ]);
         }
@@ -513,7 +513,16 @@ impl<'a> Guest<'a> {
         if !matches!(self.state()?.0, State::Running) {
             self.checked(&["start", &self.container()], 120, "start the container")?;
         }
+        self.link_projects();
         crate::ssh::install_access(self)
+    }
+
+    /// Make `~/PATH` and `/workspace/NAME` lead to projects mounted at their host
+    /// path. A convenience: failure is not an error, and nothing is replaced.
+    fn link_projects(&self) {
+        let links = self.env.guest_links();
+        let args: Vec<&str> = links.iter().map(String::as_str).collect();
+        let _ = self.script(LINKS, &args, None, 30);
     }
 
     fn check_mounts(&self) -> Result<()> {
@@ -707,6 +716,26 @@ impl<'a> Guest<'a> {
     }
 }
 
+/// Arguments are `TARGET LINK` pairs. Links made earlier are removed first, only
+/// while they still point where this script pointed them.
+const LINKS: &str = r#"list="$HOME/.dungeon/links"
+tab=$(printf '\t')
+if [ -f "$list" ]; then
+  while IFS="$tab" read -r target link; do
+    [ "$(readlink -- "$link" 2>/dev/null)" = "$target" ] && rm -f -- "$link"
+  done < "$list"
+fi
+mkdir -p "$HOME/.dungeon"
+: > "$list"
+while [ "$#" -ge 2 ]; do
+  target=$1 link=$2 dir=${2%/*}
+  shift 2
+  if [ -e "$link" ] || [ -L "$link" ]; then continue; fi
+  mkdir -p -- "$dir" 2>/dev/null && [ "$(cd "$dir" && pwd -P)" = "$dir" ] || continue
+  ln -s -- "$target" "$link" 2>/dev/null && printf '%s\t%s\n' "$target" "$link" >> "$list"
+done
+true"#;
+
 const STOP_SERVICE: &str =
     "command -v opencode >/dev/null 2>&1 || exit 0; opencode service stop >/dev/null 2>&1";
 
@@ -874,7 +903,7 @@ mod tests {
         assert!(joined.contains("--userns=keep-id"));
         assert!(joined.contains("--cap-drop=ALL"));
         assert!(joined.contains("type=volume,src=dungeon-demo-home,dst=/home/dungeon"));
-        assert!(joined.contains("type=bind,src=/src/app,dst=/workspace/app"));
+        assert!(joined.contains("type=bind,src=/src/app,dst=/src/app"));
         assert_eq!(args.iter().filter(|a| a.starts_with("type=")).count(), 2);
         assert!(!joined.contains(".sock"));
         assert!(!joined.contains("--privileged"));
@@ -942,7 +971,7 @@ mod tests {
         assert_ne!(before, live);
         e.config.projects[1].mode = Mode::Readonly;
         let args = Guest::new(&e).create_args().unwrap();
-        assert!(args.contains(&"type=bind,src=/src/lib,dst=/workspace/lib,readonly".to_string()));
+        assert!(args.contains(&"type=bind,src=/src/lib,dst=/src/lib,readonly".to_string()));
         assert_ne!(live, Guest::new(&e).spec().unwrap());
         e.config.projects[1].mode = Mode::Copy;
         let missing = Guest::new(&e).create_args().unwrap_err().to_string();

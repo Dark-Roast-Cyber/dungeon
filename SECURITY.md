@@ -167,6 +167,13 @@ host shell commands. Configuration and engine output are never evaluated.
   if its terminal allows OSC 52. The guest's tmux configuration passes this on so
   copying works. Check pasted commands that an agent copied.
 
+## Project paths
+
+Projects are mounted at their host path, which shows the guest the host user name and
+directory layout above them. Only the named directories are mounted. Paths that would
+cover guest system files or the guest home use `/workspace/NAME` instead. A fixed
+script run as the guest user adds links in the guest home and never replaces a file.
+
 ## Credentials and configuration imports
 
 During browser login Dungeon infers a callback from a single loopback TCP
@@ -193,6 +200,8 @@ not parse the login terminal stream or log redirect URLs.
   counted per directory unless `--verbose` is given, and they can still carry
   instructions or secrets. Plugins and custom tool directories require
   explicit selection by name, even with `--yes`. They execute inside the guest.
+  Those with a literal import of an unshared file under the host home are left out;
+  this finds broken plugins, not malicious ones. Owner-executable files stay executable.
   Instructions, skills and mounted projects may still reference executable code.
   Interactive OpenCode launch can propose updating the snapshot when the static
   files change. There is no live mount of host configuration, authentication or

@@ -16,7 +16,8 @@ RUN groupadd --non-unique --gid "$DUNGEON_GID" dungeon \
     && useradd --non-unique --uid "$DUNGEON_UID" --gid "$DUNGEON_GID" \
        --home-dir /home/dungeon --create-home --shell /bin/bash dungeon \
     && usermod --password '*' dungeon \
-    && mkdir -p /workspace /run/sshd /etc/dungeon \
+    && mkdir -p /run/sshd /etc/dungeon \
+    && install -d -o dungeon -g dungeon /workspace \
     && install -d -o dungeon -g dungeon -m 0700 \
        /home/dungeon/.dungeon /home/dungeon/.config /home/dungeon/.config/opencode \
        /home/dungeon/.local /home/dungeon/.local/bin /home/dungeon/.local/share \

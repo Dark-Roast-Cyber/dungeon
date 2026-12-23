@@ -46,7 +46,7 @@ case "$1" in
       *"auth login"*|*"login --device-auth"*) [ ! -e "$s/login-failed" ] || exit 17 ;;
       *"opencode --version"*) echo "opencode v2.6.3" ;;
       */proc/net/tcp6*) [ ! -e "$s/v6-only" ] || echo 6 ;;
-      *"failed to load plugin"*) [ ! -e "$s/plugin-failed" ] || echo /home/dungeon/.config/opencode/plugins/host.js ;;
+      *"failed to load plugin"*) [ ! -e "$s/plugin-failed" ] || echo '     25 /home/dungeon/.config/opencode/plugins/host.js' ;;
       *ssh_host_ed25519_key.pub*) echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQ9bVbVf3H8a0gq1n1k2P3d9jvX0bJkYw9fX7bH5S2c dungeon-guest" ;;
       *"for h in opencode"*) printf 'opencode|unknown|2.5.1\nclaude|no|2.1.0\ncodex|missing|\n' ;;
       *"command -v"*) for h in opencode claude codex; do
@@ -1041,6 +1041,21 @@ fn host_extensions_are_skipped_with_guidance_unless_explicitly_named() {
     );
     assert!(snapshot.join("plugins/host.js").exists() && snapshot.join("tools/host.js").exists());
     assert!(f.err(&["import", "opencode", "--add"]).contains("ENTRIES"));
+
+    // A plugin that loads an unshared host file is left out; the others stay.
+    let missing = f.home.join(".local/share/x.mjs").display().to_string();
+    fs::write(
+        source.join("plugins/broken.js"),
+        format!("import x from \"{missing}\";\n"),
+    )
+    .unwrap();
+    let review = f.ok(&["import", "opencode", "plugins", "--yes"]);
+    assert!(
+        review.contains(&format!("plugins/broken.js imports {missing}")),
+        "{review}"
+    );
+    assert!(snapshot.join("plugins/host.js").exists());
+    assert!(!snapshot.join("plugins/broken.js").exists());
 }
 
 #[test]
@@ -1137,7 +1152,7 @@ fn lifecycle_updates_status_and_destroy() {
     assert_eq!(sick.status.code(), Some(1));
     let sick = String::from_utf8_lossy(&sick.stderr);
     assert!(
-        sick.contains("could not load plugin host.js")
+        sick.contains("could not load plugin host.js in the guest and keeps retrying (25")
             && sick.contains("Settings changed since it was created")
             && sick.contains("2 problem(s) found."),
         "{sick}"
@@ -1610,4 +1625,43 @@ fn connect_routes_to_existing_handlers_and_starts_only_initialized_guests() {
     ] {
         assert!(hints.contains(expected), "{expected}: {hints}");
     }
+}
+
+#[test]
+fn projects_under_the_home_keep_their_path_and_get_home_links() {
+    let f = Fixture::new();
+    let app = f.home.join("src/my app");
+    fs::create_dir_all(app.join("sub")).unwrap();
+    fs::create_dir_all(f.home.join(".tools/kit")).unwrap();
+    let (app, tools) = (
+        app.canonicalize().unwrap().display().to_string(),
+        f.home.join(".tools/kit").display().to_string(),
+    );
+    f.ok(&[
+        "init",
+        "--project",
+        &app,
+        "--project",
+        &tools,
+        "--ssh-port",
+        "42999",
+    ]);
+    f.ok(&["up"]);
+    let args = f.read("create-args");
+    assert!(
+        args.contains(&format!("type=bind,src={app},dst={app}\n")),
+        "{args}"
+    );
+    let calls = f.read("calls");
+    for link in [
+        format!("{app} /workspace/my-app"),
+        format!("{app} /home/dungeon/src/my app"),
+        format!("{tools} /workspace/kit"),
+    ] {
+        assert!(calls.contains(&link), "{link}: {calls}");
+    }
+    // The guest's own hidden directories are never replaced.
+    assert!(!calls.contains("/home/dungeon/.tools/kit"), "{calls}");
+    f.run_in(&["exec", "pwd"], "home/src/my app/sub", &[]);
+    assert!(f.read("calls").contains(&format!("--workdir {app}/sub")));
 }

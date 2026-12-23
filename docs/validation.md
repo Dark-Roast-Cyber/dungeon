@@ -478,3 +478,20 @@ including non-ASCII text, and a bracketed paste arrived.
 Not exercised: Claude Desktop, ChatGPT Desktop, OpenCode Desktop or VS Code using the
 name; a graphical terminal placing the text on a real clipboard; signed-in agents;
 running the `connect local` command, which would edit `~/.ssh`.
+
+### Host paths in the guest, and plugin imports (2026-12-22)
+
+39 unit, 25 CLI and 3 install-helper tests and 11 Node tests passed, with
+formatting and warnings-denied Clippy.
+
+On Fedora with rootless Podman and OpenCode 2.6, a disposable dungeon was created
+with the previous build, with a Git worktree that failed in the guest and one
+OpenCode session. After a full `reload` with the new build, `git status` worked in the
+worktree, `~/PROJECT` and `/workspace/PROJECT` led to the project, and the
+session was listed under its old `/workspace` folder but not under the new path. Links
+survived a second reload. A real host selection of five plugins was imported: the one
+importing a host-only file was left out, the other four logged no load failure,
+and a skill script kept its executable bit.
+
+Not exercised: Docker, homes outside `/home`, safe copies at the host path in a live
+guest, and desktop apps using the new paths.

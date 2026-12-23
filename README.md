@@ -81,7 +81,8 @@ containers. See [installation and removal](docs/distribution.md).
    with `dungeon login claude`, for example.
 3. To also use desktop apps or another computer, choose where they run and
    paste the command Dungeon prints. Press Enter to skip.
-4. Run `dungeon ~/src/app` to open a project at `/workspace/app`. Dungeon
+4. Run `dungeon ~/src/app` to open a project. It has the same path in the
+   container, and `~/src/app` works there too. Dungeon
    asks before sharing a new directory. Running `dungeon` alone never shares
    the current directory automatically.
 
@@ -93,6 +94,18 @@ default. Two other modes keep the host files out of reach:
 | Live | `dungeon ~/src/app` | Straight to the host |
 | Safe | `dungeon --safe ~/src/app` | To a private copy, until you apply them |
 | Read-only | `dungeon project add ~/src/docs --readonly` | Guest writes are blocked |
+
+### Project paths
+
+A project keeps its host path in the container, so paths in agent output, scripts and
+Git worktrees work on both sides. (A worktree also needs its main repository
+shared.) The container's home is still its own: `~/src/app` there is a link to the
+project, and is skipped if it would replace something or is a hidden directory.
+
+`/workspace/NAME` always works as a second name. It is the only one for projects in
+system directories such as `/usr` or `/tmp`, and for a safe copy that overlaps
+another project. Dungeons created before this change switch on their next `reload`.
+OpenCode lists sessions by folder, so open `/workspace/NAME` to see earlier ones.
 
 ### Safe mode
 
@@ -249,7 +262,7 @@ this dungeon. `dungeon` offers it once when you first open a dungeon.
 | Claude Desktop | Code tab, environment menu, **Add SSH connection** | Nothing: it installs Claude Code and signs in itself |
 | ChatGPT Desktop | **Settings > Connections** | Codex, signed in |
 | VS Code | Remote - SSH | Nothing |
-| OpenCode, Claude Code or Codex in a terminal | `ssh -t dungeon-work dungeon-session claude /workspace/app` | That agent, signed in |
+| OpenCode, Claude Code or Codex in a terminal | `ssh -t dungeon-work dungeon-session claude ~/src/app` | That agent, signed in |
 
 Dungeon has not been tested with Claude Desktop or ChatGPT Desktop yet. Claude
 Desktop from the Microsoft Store may not support the jump host this uses.
@@ -354,6 +367,9 @@ such as `.git`, `.github` and `.ruff_cache`, and `__pycache__`. Claude Code
 and Codex settings stay guest-local.
 
 Plugins and custom tools may depend on missing host packages or services.
+A plugin or tool that loads a file from your home that isn't shared with the
+container is left out, and the review names it. Paths built at run time and missing
+packages aren't detected.
 They’re opt-in, as are `opencode.json` and `opencode.jsonc`, which can contain
 API keys. Add them to the current selection with `--add`:
 

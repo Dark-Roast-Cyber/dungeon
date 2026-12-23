@@ -17,6 +17,8 @@ const DIRS: &[&str] = &[
 /// Files that may embed provider keys are only copied when named explicitly.
 const EXPLICIT_ONLY: &[&str] = &["opencode.json", "opencode.jsonc"];
 const EXTENSIONS: &[&str] = &["plugin", "plugins", "tool", "tools"];
+/// Source files checked for host-only imports.
+const CODE: &[&str] = &["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"];
 const OMITTED: &str = "Skipped OpenCode directories:";
 const MAX_FILE: u64 = 4 << 20;
 const MAX_TOTAL: u64 = 32 << 20;
@@ -72,6 +74,8 @@ pub(crate) struct Selection {
     pub(crate) entries: Vec<String>,
     pub(crate) files: Vec<(PathBuf, u64)>,
     pub(crate) skipped: Vec<String>,
+    /// Plugins and tools left out because they import files the guest lacks.
+    broken: Vec<String>,
     total: u64,
 }
 
@@ -82,6 +86,43 @@ impl Selection {
             &self.omitted_extensions,
             &opt_in(env, &self.omitted_extensions),
         );
+    }
+
+    /// Leave out each plugin or tool that imports a file under the host home that
+    /// is not shared with the guest. OpenCode would retry loading it forever.
+    /// Only literal imports are found; nothing is executed.
+    fn leave_out_broken(&mut self, source: &Path, env: &Env) -> Result<()> {
+        let home = crate::env::home()?;
+        let mut broken = std::collections::BTreeMap::new();
+        for (rel, _) in &self.files {
+            let mut parts = rel.components();
+            let extension = parts
+                .next()
+                .and_then(|p| p.as_os_str().to_str())
+                .is_some_and(|entry| EXTENSIONS.contains(&entry));
+            let code = rel
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| CODE.contains(&e));
+            if !extension || !code {
+                continue;
+            }
+            let text = read_no_follow(source, rel)?;
+            let missing = host_imports(&String::from_utf8_lossy(&text), &home)
+                .into_iter()
+                .find(|path| env.mapped(Path::new(path)).as_deref() != Some(path));
+            if let Some(path) = missing {
+                let unit: PathBuf = rel.components().take(2).collect();
+                broken.entry(unit).or_insert(path);
+            }
+        }
+        self.files
+            .retain(|(rel, _)| !broken.keys().any(|unit| rel.starts_with(unit)));
+        for (unit, path) in broken {
+            self.broken
+                .push(format!("{} imports {path}", unit.display()));
+        }
+        Ok(())
     }
 
     fn walk(&mut self, root: &Path, rel: &Path, depth: usize) -> Result<()> {
@@ -129,6 +170,37 @@ impl Selection {
         }
         Ok(())
     }
+}
+
+/// Absolute paths under `home` in literal `import`, `from` and `require` forms.
+fn host_imports(text: &str, home: &Path) -> Vec<String> {
+    let Some(home) = home.to_str().filter(|home| *home != "/") else {
+        return vec![];
+    };
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if ["//", "*", "/*"].iter().any(|mark| line.starts_with(mark)) {
+            continue;
+        }
+        for (start, quote) in line.match_indices(['"', '\'', '`']) {
+            let before = line[..start].trim_end_matches(|c: char| c == '(' || c.is_whitespace());
+            let loads = ["from", "import", "require"].iter().any(|word| {
+                before.strip_suffix(word).is_some_and(|rest| {
+                    !rest.ends_with(|c: char| c.is_alphanumeric() || "_$.".contains(c))
+                })
+            });
+            let Some(end) = line[start + 1..].find(quote) else {
+                continue;
+            };
+            let path = &line[start + 1..start + 1 + end];
+            let path = path.strip_prefix("file://").unwrap_or(path);
+            if loads && Path::new(path).starts_with(home) {
+                found.push(path.to_string());
+            }
+        }
+    }
+    found
 }
 
 /// Select entries from the host OpenCode configuration directory.
@@ -190,7 +262,7 @@ fn copy(source: &Path, selection: &Selection, staging: &Path) -> Result<()> {
     for (rel, size) in &selection.files {
         let target = staging.join(rel);
         private_dir(target.parent().expect("relative file has a parent"))?;
-        let bytes = read_no_follow(source, rel)?;
+        let (bytes, executable) = read_with_mode(source, rel)?;
         if bytes.len() as u64 != *size {
             return Err(Error::new(format!(
                 "{} changed during review; rerun the import",
@@ -198,27 +270,38 @@ fn copy(source: &Path, selection: &Selection, staging: &Path) -> Result<()> {
             )));
         }
         crate::env::write_private(&target, &bytes)?;
+        if executable {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o700))?;
+        }
     }
     Ok(())
 }
 
-/// Read a reviewed file without following a symlink swapped in after review.
 fn read_no_follow(root: &Path, rel: &Path) -> Result<Vec<u8>> {
+    Ok(read_with_mode(root, rel)?.0)
+}
+
+/// Read a reviewed file without following a symlink swapped in after review,
+/// and whether its owner may execute it.
+fn read_with_mode(root: &Path, rel: &Path) -> Result<(Vec<u8>, bool)> {
     use crate::copy::{fd_path, open_dir, open_file};
     use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
     let mut parent = open_dir(root)?;
     for part in rel.parent().expect("selected relative file").iter() {
         parent = open_dir(&fd_path(&parent).join(part))?;
     }
     let file = open_file(&fd_path(&parent).join(rel.file_name().expect("selected file")))?;
-    if !file.metadata()?.is_file() {
+    let meta = file.metadata()?;
+    if !meta.is_file() {
         return Err(Error::new(
             "configuration entry is no longer a regular file",
         ));
     }
     let mut bytes = Vec::new();
     file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
-    Ok(bytes)
+    Ok((bytes, meta.permissions().mode() & 0o100 != 0))
 }
 
 pub(crate) fn confirm(prompt: &str) -> Result<bool> {
@@ -232,7 +315,8 @@ pub(crate) fn confirm(prompt: &str) -> Result<bool> {
     Ok(line.trim() == "yes")
 }
 
-/// Compare actual bytes, including same-size edits and files removed on the host.
+/// Compare actual bytes and executable bits, including same-size edits and files
+/// removed on the host.
 fn matches_snapshot(source: &Path, selection: &Selection, snapshot: &Path) -> Result<bool> {
     if !snapshot.is_dir() {
         return Ok(false);
@@ -242,7 +326,7 @@ fn matches_snapshot(source: &Path, selection: &Selection, snapshot: &Path) -> Re
         return Ok(false);
     }
     for (rel, _) in &selection.files {
-        if read_no_follow(source, rel)? != read_no_follow(snapshot, rel)? {
+        if read_with_mode(source, rel)? != read_with_mode(snapshot, rel)? {
             return Ok(false);
         }
     }
@@ -308,7 +392,8 @@ pub(crate) fn import(env: &mut Env, requested: &[String], yes: bool, add: bool) 
     } else {
         requested.to_vec()
     };
-    let selection = select(&source, &requested)?;
+    let mut selection = select(&source, &requested)?;
+    selection.leave_out_broken(&source, env)?;
     if !publish(
         env,
         &source,
@@ -383,6 +468,12 @@ fn publish(
     {
         warnings.push(format!(
             "{entry} may embed provider API keys.\nReview it before approving."
+        ));
+    }
+    if !selection.broken.is_empty() {
+        warnings.push(format!(
+            "Left out, because the guest does not have the files they load:\n{}",
+            ui::clean_lines(&selection.broken)
         ));
     }
     let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
@@ -541,6 +632,52 @@ mod tests {
         assert!(!matches());
         fs::remove_file(file).unwrap();
         assert!(!matches());
+    }
+
+    #[test]
+    fn plugins_importing_unshared_host_files_are_left_out() {
+        let home = Path::new("/home/me");
+        for text in [
+            "import { x } from \"/home/me/.local/x.mjs\";",
+            "import '/home/me/.local/x.mjs'",
+            "const x = await import(`file:///home/me/.local/x.mjs`)",
+            "const x = require( \"/home/me/.local/x.mjs\" )",
+        ] {
+            assert_eq!(
+                host_imports(text, home),
+                ["/home/me/.local/x.mjs"],
+                "{text}"
+            );
+        }
+        for text in [
+            "// import x from \"/home/me/x.mjs\"",
+            "const log = \"/home/me/x.log\"",
+            "import x from \"/home/mel/x.mjs\"",
+            "import x from \"./x.mjs\"",
+            "Array.from(\"/home/me/x\")",
+        ] {
+            assert!(host_imports(text, home).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn copy_keeps_the_owner_executable_bit() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = fixture();
+        let script = dir.path().join("agents/run");
+        fs::write(&script, "#!/bin/sh").unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let current = || select(dir.path(), &[]).unwrap();
+        copy(dir.path(), &current(), out.path()).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!matches_snapshot(dir.path(), &current(), out.path()).unwrap());
+        copy(dir.path(), &current(), out.path()).unwrap();
+        let mode = |name: &str| {
+            let meta = fs::metadata(out.path().join(name)).unwrap();
+            meta.permissions().mode() & 0o777
+        };
+        assert_eq!(mode("agents/run"), 0o700);
+        assert_eq!(mode("agents/review.md"), 0o600);
     }
 
     #[test]

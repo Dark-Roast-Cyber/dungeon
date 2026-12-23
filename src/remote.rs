@@ -5,6 +5,7 @@ use crate::engine::capture;
 use crate::env::{Env, Harness};
 use crate::{Error, Result, ssh};
 use std::net::{IpAddr, UdpSocket};
+use std::path::Path;
 use std::process::Command;
 
 /// Text placed in the script unquoted or inside double quotes.
@@ -79,9 +80,10 @@ fn openings(harnesses: &[Harness], alias: &str, folder: &str) -> Vec<(&'static s
     };
     for harness in harnesses {
         match harness {
-            Harness::Opencode => {
-                rows.push(("OpenCode Desktop", format!("Add SSH server: {alias}")))
-            }
+            Harness::Opencode => rows.push((
+                "OpenCode Desktop",
+                format!("Add SSH server: {alias}, then open {folder}"),
+            )),
             Harness::Claude => rows.push((
                 "Claude Desktop",
                 format!("Code tab, environment menu, Add SSH connection: {alias}"),
@@ -100,7 +102,14 @@ fn openings(harnesses: &[Harness], alias: &str, folder: &str) -> Vec<(&'static s
 /// Shell lines that test the connection and print the openings.
 fn finish(env: &Env, folder: &str) -> String {
     let alias = ssh::alias(env);
-    let folder = if plain(folder) { folder } else { "/workspace" };
+    // Host paths may have spaces or quotes; the short link never does.
+    let short = env
+        .config
+        .projects
+        .iter()
+        .find(|p| Path::new(folder).starts_with(env.guest_path(p)))
+        .map_or("/workspace".into(), crate::env::workspace_path);
+    let folder = if plain(folder) { folder } else { &short };
     let mut text = format!(
         r#"if [ "$(ssh -n {alias} whoami)" != dungeon ]; then
   echo "Set up, but the test login to {alias} failed."
@@ -227,7 +236,6 @@ END
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::Path;
 
     /// Fails for the DNS name, then stores the key and answers the test login.
     const SSH: &str = r#"#!/bin/sh

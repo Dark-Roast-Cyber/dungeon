@@ -135,6 +135,12 @@ pub(crate) fn clean(text: &str) -> String {
         .collect()
 }
 
+/// One indented, cleaned line per item.
+pub(crate) fn clean_lines(items: &[String]) -> String {
+    let lines: Vec<String> = items.iter().map(|i| format!("  {}", clean(i))).collect();
+    lines.join("\n")
+}
+
 fn size(bytes: u64) -> String {
     match bytes {
         0..1024 => format!("{bytes} B"),

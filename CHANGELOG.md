@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Changed: projects appear at their host path in the guest, and `~/PATH` works there
+  too, so Git worktrees and copied paths work on both sides. `/workspace/NAME`
+  remains as a link. Existing dungeons switch on their next `reload`.
+- `import opencode` leaves out plugins and tools that import host files the guest
+  doesn't have, which OpenCode would retry without end, and keeps scripts
+  executable. `doctor` reports how often a plugin failed.
 - Changed: `dungeon update` now updates the selected dungeon's agents.
   `dungeon update self` rebuilds the CLI.
 - Changed: `dungeon` opens OpenCode with the guest's client on the background
