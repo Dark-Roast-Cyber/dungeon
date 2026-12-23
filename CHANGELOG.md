@@ -29,8 +29,10 @@
 - Stopping running sessions always needs a typed `yes`, even with `--yes`.
   `-y` is short for `--yes`, which now also approves changed settings.
 - Updating OpenCode restarts its background service unless an agent is working.
-- Containers restart unless stopped, and `dungeon` offers once to start them
-  after a reboot. Existing dungeons need one `reload` for this.
+- Containers restart unless stopped, and `dungeon config boot` starts them after a
+  reboot. Existing dungeons need one `reload` for this.
+- `dungeon config` shows your defaults; `dungeon config agent NAME` changes the agent.
+- The first run offers to share the current folder, and picks an agent by number.
 
 - Sign-in from an SSH session explains how to finish with a browser on another
   computer instead of telling you to open the URL on the host.

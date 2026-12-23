@@ -115,10 +115,13 @@ fn host_answer(program: &str, args: &[&str]) -> Option<String> {
     Some(out.trim().to_string()).filter(|out| !out.is_empty())
 }
 
-/// Whether guests that were running come back after a host reboot. Rootless
-/// Podman needs its user restart unit and lingering. `None`: not known here,
-/// for example with Docker, whose daemon restarts them itself.
-pub(crate) fn starts_at_boot(engine: Engine) -> Option<bool> {
+/// A host command: program and arguments.
+type Step = (&'static str, &'static [&'static str]);
+
+/// The setup still missing for running guests to come back after a host reboot.
+/// Rootless Podman needs its user restart unit and lingering. `None`: not known
+/// here, for example with Docker, whose daemon restarts them itself.
+pub(crate) fn boot_missing(engine: Engine) -> Option<Vec<Step>> {
     if engine != Engine::Podman {
         return None;
     }
@@ -136,18 +139,27 @@ pub(crate) fn starts_at_boot(engine: Engine) -> Option<bool> {
             "--value",
         ],
     );
-    Some(unit == "enabled" && linger.as_deref() == Some("yes"))
+    let mut missing: Vec<Step> = Vec::new();
+    if unit != "enabled" {
+        missing.push(("systemctl", &["--user", "enable", BOOT_UNIT]));
+    }
+    if linger.as_deref() != Some("yes") {
+        missing.push(("loginctl", &["enable-linger"]));
+    }
+    Some(missing)
 }
 
-pub(crate) const BOOT_COMMANDS: &str =
-    "systemctl --user enable podman-restart.service && loginctl enable-linger";
+pub(crate) fn boot_commands(steps: &[Step]) -> String {
+    let lines: Vec<String> = steps
+        .iter()
+        .map(|(program, args)| format!("{program} {}", args.join(" ")))
+        .collect();
+    lines.join(" && ")
+}
 
-pub(crate) fn enable_boot() -> Result<()> {
-    for (program, args) in [
-        ("systemctl", &["--user", "enable", BOOT_UNIT][..]),
-        ("loginctl", &["enable-linger"][..]),
-    ] {
-        if !Command::new(program).args(args).status()?.success() {
+pub(crate) fn enable_boot(steps: &[Step]) -> Result<()> {
+    for (program, args) in steps {
+        if !Command::new(program).args(*args).status()?.success() {
             return Err(Error::new(format!("{program} {} failed", args.join(" "))));
         }
     }

@@ -285,7 +285,11 @@ fn bare_dungeon_creates_starts_and_opens_the_remembered_harness_without_sharing_
         "{hinted}"
     );
     let elsewhere = f.run_in(&[], "work/lib", &[]);
-    assert!(!String::from_utf8_lossy(&elsewhere.stderr).contains("not shared with"));
+    let elsewhere = String::from_utf8_lossy(&elsewhere.stderr).into_owned();
+    assert!(
+        elsewhere.contains("`dungeon share .`") && !elsewhere.contains("dungeon -d work"),
+        "{elsewhere}"
+    );
     f.take_calls();
 
     f.ok(&["shell"]);
@@ -1320,12 +1324,18 @@ fn doctor_reports_whether_dungeons_return_after_a_reboot() {
     assert!(!f.ok(&["doctor"]).contains("reboot"));
     f.tool("systemctl", "#!/bin/sh\necho disabled\nexit 1\n");
     f.tool("loginctl", "#!/bin/sh\necho yes\n");
+    assert!(f.ok(&["doctor"]).contains("`dungeon config boot`"));
+    // Only the missing part is offered, and never without a terminal.
+    let offer = f.run(&["config", "boot"]);
+    let offer = String::from_utf8_lossy(&offer.stderr).into_owned();
     assert!(
-        f.ok(&["doctor"])
-            .contains("systemctl --user enable podman-restart.service")
+        offer.contains("  systemctl --user enable podman-restart.service\n")
+            && offer.contains("on a terminal"),
+        "{offer}"
     );
     f.tool("systemctl", "#!/bin/sh\necho enabled\n");
     assert!(f.ok(&["doctor"]).contains("start again after a reboot"));
+    assert!(f.ok(&["config", "boot"]).contains("already start again"));
     f.tool("loginctl", "#!/bin/sh\necho no\n");
     assert!(f.ok(&["doctor"]).contains("stay stopped after a reboot"));
 }
@@ -1854,4 +1864,20 @@ fn help_is_short_and_lists_everything_only_on_request() {
             .contains("only the agents")
     );
     assert!(f.err(&["help", "nope"]).contains("no command"));
+}
+
+#[test]
+fn config_shows_and_changes_the_default_agent_and_reads_older_files() {
+    let f = Fixture::new();
+    assert!(f.ok(&["config"]).contains("not chosen yet"));
+    fs::create_dir_all(f.defaults().parent().unwrap()).unwrap();
+    fs::write(
+        f.defaults(),
+        r#"{"harness":"opencode","start_at_boot":false}"#,
+    )
+    .unwrap();
+    f.ok(&["config", "agent", "claude"]);
+    assert!(f.ok(&["config"]).contains("Claude Code"));
+    let saved = fs::read_to_string(f.defaults()).unwrap();
+    assert!(!saved.contains("start_at_boot"), "{saved}");
 }

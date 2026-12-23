@@ -223,6 +223,11 @@ enum Cmd {
     /// Same as `reload --yes`
     #[command(hide = true)]
     Recreate,
+    /// Show your defaults, or change the agent `dungeon` opens and start at boot
+    Config {
+        #[command(subcommand)]
+        change: Option<ConfigCmd>,
+    },
     /// Delete the dungeon with its home: logins, sessions, agents and settings
     Destroy {
         #[arg(short = 'y', long)]
@@ -308,6 +313,17 @@ enum Cmd {
         all: bool,
         command: Vec<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum ConfigCmd {
+    /// Choose the agent `dungeon` opens
+    Agent {
+        #[arg(value_enum, value_name = "AGENT")]
+        agent: Harness,
+    },
+    /// Start running dungeons again after this computer restarts
+    Boot,
 }
 
 #[derive(Subcommand)]
@@ -499,6 +515,7 @@ pub(crate) fn run() -> Result<i32> {
             ssh_port,
         } => init(&name, engine, projects, image, ssh_port),
         Cmd::List => list(),
+        Cmd::Config { change } => configure(change),
         Cmd::Doctor => doctor(&name),
         Cmd::Diff { project } => {
             let env = Env::load(&name)?;
@@ -852,6 +869,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         Cmd::Attach { port } => attach(&guest, port, &cwd),
         Cmd::Init { .. }
         | Cmd::List
+        | Cmd::Config { .. }
         | Cmd::Doctor
         | Cmd::Diff { .. }
         | Cmd::Apply { .. }
@@ -1037,6 +1055,9 @@ fn open(
     } else {
         (State::Absent, String::new())
     };
+    if !existed && target.is_none() && !safe && interactive() {
+        offer_folder(&mut env, cwd.as_deref())?;
+    }
     let mut recreate = false;
     // Safe mode works on a private copy of the directory. `--safe` starts or
     // reopens one; plain `dungeon` inside a copied directory reopens it.
@@ -1192,7 +1213,6 @@ fn open(
         }
     }
     if !yes {
-        offer_boot(env.config.engine)?;
         offer_connect(&mut env, &workdir)?;
     }
     let guest = Guest::new(&env);
@@ -1252,31 +1272,70 @@ fn selected_harnesses(env: &Env) -> Result<Vec<Harness>> {
 const SERVICE_RUNNING: &str = r#"command -v opencode >/dev/null 2>&1 || exit 0
 case "$(opencode service status 2>/dev/null)" in http*) echo yes ;; esac"#;
 
-/// Offer once to bring running dungeons back after a host reboot. This changes
-/// the user's systemd setup, so `--yes` never answers it.
-fn offer_boot(engine: Engine) -> Result<()> {
+fn configure(change: Option<ConfigCmd>) -> Result<i32> {
     let mut defaults = Defaults::load()?;
-    if defaults.start_at_boot.is_some()
-        || !interactive()
-        || crate::engine::starts_at_boot(engine) != Some(false)
-    {
-        return Ok(());
-    }
-    ui::section("Start at boot");
-    eprintln!(
-        "Running dungeons stop when this computer restarts. Podman can start them again,\n\
-         with any other of your containers set to restart always. Dungeon would run:\n  {}",
-        ui::command(crate::engine::BOOT_COMMANDS)
-    );
-    let accepted = import::confirm("Type yes to enable it (asked once): ")?;
-    if accepted {
-        match crate::engine::enable_boot() {
-            Ok(()) => ui::ok("Dungeons you leave running start again after a reboot"),
-            Err(e) => ui::warn(&format!("could not enable start at boot: {e}")),
+    match change {
+        Some(ConfigCmd::Agent { agent }) => {
+            defaults.harness = Some(agent);
+            defaults.save()?;
+            ui::ok(&format!("`dungeon` now opens {}.", agent.name()));
+        }
+        Some(ConfigCmd::Boot) => return start_at_boot(),
+        None => {
+            println!(
+                "Agent  {} (change: `dungeon config agent NAME`)",
+                defaults.harness.map_or("not chosen yet", Harness::name)
+            );
+            let boot = Engine::select(EngineChoice::Auto)
+                .ok()
+                .and_then(crate::engine::boot_missing);
+            println!(
+                "Boot   {}",
+                match boot {
+                    Some(missing) if missing.is_empty() =>
+                        "running dungeons start again after a reboot",
+                    Some(_) =>
+                        "dungeons stay stopped after a reboot (change: `dungeon config boot`)",
+                    None => "decided by the container engine",
+                }
+            );
+            println!("File   {}", crate::env::tilde(&Defaults::path()?));
         }
     }
-    defaults.start_at_boot = Some(accepted);
-    defaults.save()
+    Ok(0)
+}
+
+/// Bring running dungeons back after a host reboot. This changes the user's
+/// systemd setup, so it is shown first and needs a typed answer.
+fn start_at_boot() -> Result<i32> {
+    let engine = Engine::select(EngineChoice::Auto)?;
+    let Some(missing) = crate::engine::boot_missing(engine) else {
+        eprintln!(
+            "{} is not started by your user services, so there is nothing to change here.",
+            engine.program()
+        );
+        return Ok(0);
+    };
+    if missing.is_empty() {
+        ui::ok("Running dungeons already start again after a reboot.");
+        return Ok(0);
+    }
+    eprintln!(
+        "Podman can start running dungeons again after a reboot, along with your other\n\
+         containers that restart automatically. This runs:\n  {}",
+        ui::command(&crate::engine::boot_commands(&missing))
+    );
+    if !interactive() {
+        return Err(Error::new(
+            "run this on a terminal to approve it, or run the command yourself",
+        ));
+    }
+    if !import::confirm("Type yes to turn it on: ")? {
+        return Err(Error::new("not approved; nothing changed"));
+    }
+    crate::engine::enable_boot(&missing)?;
+    ui::ok("Dungeons you leave running start again after a reboot.");
+    Ok(0)
 }
 
 fn interactive() -> bool {
@@ -1686,7 +1745,8 @@ fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec<String> {
     lines
 }
 
-/// Point at dungeons that already mount this directory. Selection stays explicit.
+/// Point at dungeons that already share this folder, or at sharing it. Selection
+/// stays explicit.
 fn suggest_dungeon(current: &str, cwd: &Path) {
     let others: Vec<String> = crate::env::list()
         .unwrap_or_default()
@@ -1695,7 +1755,14 @@ fn suggest_dungeon(current: &str, cwd: &Path) {
         .filter(|other| Env::load(other).is_ok_and(|env| env.mapped(cwd).is_some()))
         .map(|other| ui::command(&hint(&other, "")))
         .collect();
-    if !others.is_empty() {
+    if others.is_empty() {
+        if crate::env::check_project_path(cwd).is_ok() {
+            ui::later(&format!(
+                "this folder is not shared, so the agent could not see it. Share it with {}.",
+                ui::command(&hint(current, "share ."))
+            ));
+        }
+    } else {
         ui::later(&format!(
             "this folder is not shared with dungeon {current:?}. It is shared with: {}\n  \
              Add `.` once (`dungeon -d NAME .`) to make plain `dungeon` select that one here.",
@@ -1931,23 +1998,55 @@ fn settings_warning(env: &Env, project: &crate::env::Project) {
     }
 }
 
+/// A new dungeon sees no files. Offer the current folder, unless it is the home
+/// or another place that is never shared.
+fn offer_folder(env: &mut Env, cwd: Option<&Path>) -> Result<()> {
+    let Some(dir) = cwd.filter(|dir| crate::env::check_project_path(dir).is_ok()) else {
+        return Ok(());
+    };
+    ui::section("Folder");
+    eprintln!(
+        "Your agent only sees folders you share. Share {} (read/write)?",
+        crate::env::tilde(dir)
+    );
+    ui::warn("Agents can change these files immediately.");
+    if import::confirm("Type yes to share it, or press Enter to skip: ")? {
+        let project = env.add_project(dir, None, Mode::Live)?.clone();
+        settings_warning(env, &project);
+    }
+    Ok(())
+}
+
 fn prompt_harness() -> Result<Harness> {
-    use std::io::{BufRead, IsTerminal};
-    if !std::io::stdin().is_terminal() {
+    use std::io::BufRead;
+    if !interactive() {
         return Err(Error::new(
             "no default agent yet: rerun with --agent opencode|claude|codex (it is remembered)",
         ));
     }
-    ui::section("Agent");
-    ui::prompt("Default harness to open [opencode, claude, codex]: ")?;
-    let mut line = String::new();
-    std::io::stdin().lock().read_line(&mut line)?;
-    Harness::from_str(line.trim(), true).map_err(|_| {
-        Error::new(format!(
-            "unknown agent {:?}; choose opencode, claude or codex",
-            line.trim()
-        ))
-    })
+    ui::section("Which agent do you want to use?");
+    for (i, agent) in Harness::ALL.iter().enumerate() {
+        eprintln!("  {}  {}", ui::command(&(i + 1).to_string()), agent.name());
+    }
+    loop {
+        ui::prompt("Choose [1-3, Enter for 1]: ")?;
+        let mut line = String::new();
+        if std::io::stdin().lock().read_line(&mut line)? == 0 {
+            return Err(Error::new("no agent chosen"));
+        }
+        if let Some(agent) = agent_answer(line.trim()) {
+            return Ok(agent);
+        }
+    }
+}
+
+/// A menu number or name; Enter picks the first.
+fn agent_answer(answer: &str) -> Option<Harness> {
+    match answer {
+        "" => Some(Harness::ALL[0]),
+        "1" | "2" | "3" => Some(Harness::ALL[answer.parse::<usize>().ok()? - 1]),
+        name => Harness::from_str(name, true).ok(),
+    }
 }
 
 fn ensure_installed(guest: &Guest<'_>, wanted: &[Harness]) -> Result<()> {
@@ -2228,11 +2327,13 @@ fn doctor(name: &str) -> Result<i32> {
         }
     };
     ui::ok(&format!("{} responds", env.config.engine.program()));
-    match crate::engine::starts_at_boot(env.config.engine) {
-        Some(true) => ui::ok("running dungeons start again after a reboot"),
-        Some(false) => ui::note(&format!(
-            "dungeons stay stopped after a reboot. To change that:\n  {}",
-            ui::command(crate::engine::BOOT_COMMANDS)
+    match crate::engine::boot_missing(env.config.engine) {
+        Some(missing) if missing.is_empty() => {
+            ui::ok("running dungeons start again after a reboot");
+        }
+        Some(_) => ui::note(&format!(
+            "dungeons stay stopped after a reboot; {} changes that",
+            ui::command("`dungeon config boot`")
         )),
         None => {}
     }
@@ -3444,6 +3545,15 @@ fn ignore_interrupts() {
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn agent_menu_accepts_numbers_names_and_enter() {
+        use super::{Harness, agent_answer};
+        assert_eq!(agent_answer(""), Some(Harness::Opencode));
+        assert_eq!(agent_answer("2"), Some(Harness::Claude));
+        assert_eq!(agent_answer("Codex"), Some(Harness::Codex));
+        assert_eq!(agent_answer("4"), None);
+    }
+
     #[test]
     fn menu_choice_needs_an_explicit_number_and_enter_cancels() {
         use super::{Client, menu_choice, menu_order};

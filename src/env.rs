@@ -239,8 +239,8 @@ pub(crate) struct Defaults {
     /// Dungeon selected without `-d` or `DUNGEON_ENV`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) dungeon: Option<String>,
-    /// Answer to the one-time start-at-boot offer; absent means not asked yet.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Written by builds that asked about this once; read so their file still loads.
+    #[serde(default, skip_serializing)]
     pub(crate) start_at_boot: Option<bool>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) projects: std::collections::BTreeMap<PathBuf, Defaults>,

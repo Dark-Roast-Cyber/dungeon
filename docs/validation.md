@@ -479,6 +479,21 @@ Not exercised: Claude Desktop, ChatGPT Desktop, OpenCode Desktop or VS Code usin
 name; a graphical terminal placing the text on a real clipboard; signed-in agents;
 running the `connect local` command, which would edit `~/.ssh`.
 
+### Simpler commands, status and first run (2026-12-23)
+
+41 unit, 31 CLI and 3 install-helper tests and 11 Node tests passed, with
+formatting and warnings-denied Clippy.
+
+On Fedora with rootless Podman and OpenCode 2.6.7, using a temporary host home and a
+pseudo-terminal, a first run chose an agent, shared the current folder, built, installed
+and opened OpenCode. `share --read-only` restarted the dungeon, blocked writes and
+brought OpenCode's service back. With a process running, `share -y` without a terminal saved
+the change without restarting, `reload` stopped nothing after `no`, and applied it after
+`yes`. `unshare` removed the folder from the guest. `--safe` opened a private copy.
+
+Not exercised: `update` against a live guest, `config boot` enabling anything on a real host,
+Docker, and desktop apps.
+
 ### Guest home at the host path, and shared settings (2026-12-22)
 
 40 unit, 28 CLI and 3 install-helper tests and 11 Node tests passed, with

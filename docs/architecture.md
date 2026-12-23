@@ -82,7 +82,7 @@ read nor migrated. Remove old guests with the engine or with the previous releas
 
 ## Lifecycle
 
-`dungeon [PATH]` resolves the harness from `--harness`, the most specific
+`dungeon [PATH]` resolves the harness from `--agent`, the most specific
 project override, user defaults or a prompt. It creates a missing dungeon,
 asks before sharing a new path, and combines approved mount and static
 snapshot changes into one recreation. Otherwise it reuses the guest.

@@ -75,17 +75,17 @@ containers. See [installation and removal](docs/distribution.md).
 
 ## Quick start
 
-1. Run `dungeon` and choose a coding agent. Dungeon remembers your choice,
-   creates the container, and installs the agent, showing one progress line
-   per task. Use `dungeon --verbose` to see the full build and npm output.
+1. Run `dungeon` in your project folder and choose a coding agent. Dungeon
+   remembers your choice and offers to share that folder. It then creates the
+   container and installs the agent, showing one progress line per task. Use
+   `dungeon --verbose` to see the full build and npm output.
 2. Sign in inside the container or press Enter to skip. You can sign in later
    with `dungeon login claude`, for example.
 3. To also use desktop apps or another computer, choose where they run and
    paste the command Dungeon prints. Press Enter to skip.
 4. Run `dungeon ~/src/app` to open a project. It has the same path in the
    container, and `~/src/app` works there too. Dungeon
-   asks before sharing a new directory. Running `dungeon` alone never shares
-   the current directory automatically.
+   asks before sharing a new directory, and never shares one on its own.
 
 **Live access lets the agent edit your host files immediately.** That is the
 default. Two other modes keep the host files out of reach:
@@ -177,9 +177,9 @@ An idle OpenCode service or Desktop connection doesn't count as work.
 `dungeon` opens OpenCode on the same background service OpenCode Desktop uses,
 so sessions appear in both and survive closing the terminal.
 
-With rootless Podman, `dungeon` offers once to start running dungeons again after
-the computer restarts. A dungeon you stopped stays stopped. `dungeon doctor`
-shows the current state and the commands to enable it later.
+With rootless Podman, `dungeon config boot` makes running dungeons start again
+after the computer restarts. A dungeon you stopped stays stopped. `dungeon config`
+shows whether this is on.
 
 ## Everyday commands
 
@@ -188,7 +188,7 @@ shows the current state and the commands to enable it later.
 | Check status or list dungeons | `dungeon status` (`-v` for details) · `dungeon list` |
 | Find setup problems (changes nothing) | `dungeon doctor` |
 | Share or stop sharing a folder | `dungeon share PATH` · `dungeon unshare PATH` |
-| Choose another agent | `dungeon --agent codex` |
+| Choose another agent, once or always | `dungeon --agent codex` · `dungeon config agent codex` |
 | Open a shell or run a command | `dungeon shell` · `dungeon exec -- git status` |
 | Connect a client | `dungeon connect` · `dungeon ssh` · `dungeon code` · `dungeon attach` |
 | [Preview a guest service](#preview-a-guest-service) | `dungeon tunnel 3000` in another terminal |
@@ -417,7 +417,8 @@ review the defaults, then reload.
 <details>
 <summary><strong>Set defaults by user or project</strong></summary>
 
-Edit `${XDG_CONFIG_HOME:-~/.config}/dungeon/defaults.json`:
+`dungeon config` shows your defaults. For anything beyond the default agent, edit
+`${XDG_CONFIG_HOME:-~/.config}/dungeon/defaults.json`:
 
 ```json
 {

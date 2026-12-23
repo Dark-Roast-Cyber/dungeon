@@ -228,8 +228,8 @@ not parse the login terminal stream or log redirect URLs.
   paths have not been audited.
 
 Containers use the `unless-stopped` restart policy. Starting them after a host
-reboot also needs the user's `podman-restart.service` and lingering. Dungeon
-enables those only after a typed `yes`; `--yes` does not. They apply to all of the
+reboot also needs the user's `podman-restart.service` and lingering. `dungeon config boot`
+enables whichever is missing, only after a typed `yes`. They apply to all of the
 user's containers with a restart policy, not only Dungeon's.
 
 ## OpenCode attachment
