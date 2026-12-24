@@ -703,6 +703,40 @@ fn added_projects_need_recreate_which_keeps_the_home_volume() {
 }
 
 #[test]
+fn list_json_reports_config_state_drift_and_errors() {
+    let f = Fixture::new();
+    let list = || -> serde_json::Value {
+        let out = f.run(&["list", "--json"]);
+        assert!(out.status.success());
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    assert_eq!(list(), serde_json::json!([]));
+
+    f.init();
+    let seen = list();
+    assert_eq!(seen[0]["name"], "default");
+    assert_eq!(seen[0]["state"], "absent");
+    assert_eq!(seen[0]["needs_recreate"], false);
+    assert_eq!(seen[0]["config"], config(&f.env_dir()));
+
+    f.ok(&["up"]);
+    f.ok(&["project", "add", &f.work("lib"), "--readonly"]);
+    let seen = list();
+    assert_eq!(seen[0]["state"], "running");
+    assert_eq!(seen[0]["needs_recreate"], true);
+    assert_eq!(seen[0]["config"]["projects"][1]["mode"], "readonly");
+
+    // A container Dungeon does not own, then an unreadable configuration.
+    fs::write(f.fake.join("container"), "running|other|x").unwrap();
+    let seen = list();
+    assert!(seen[0]["error"].as_str().unwrap().contains("not owned"));
+    assert!(seen[0]["state"].is_null() && seen[0]["config"].is_object());
+    fs::write(f.env_dir().join("config.json"), "{").unwrap();
+    let seen = list();
+    assert!(seen[0]["error"].is_string() && seen[0]["config"].is_null());
+}
+
+#[test]
 fn named_env_copy_is_isolated_persistent_and_removed_only_explicitly() {
     let f = Fixture::new();
     let lib = f.root.join("work/lib");

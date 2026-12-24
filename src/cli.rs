@@ -116,7 +116,11 @@ enum Cmd {
     /// Show state plus connection and authentication guidance
     Status,
     /// List environments
-    List,
+    List {
+        /// Print configuration and container state as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Open a guest shell
     Shell,
     /// Run a command in the guest
@@ -371,7 +375,8 @@ pub(crate) fn run() -> Result<i32> {
         } => init(
             &name, engine, projects, image, ssh_port, pids_limit, git_guard,
         ),
-        Cmd::List => list(),
+        Cmd::List { json: false } => list(),
+        Cmd::List { json: true } => list_json(),
         Cmd::Connect { to } => connect(&name, to),
         Cmd::Project(cmd) => project(&name, cmd),
         Cmd::Import {
@@ -626,7 +631,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         }
         Cmd::Attach { port } => attach(&guest, port, &cwd),
         Cmd::Init { .. }
-        | Cmd::List
+        | Cmd::List { .. }
         | Cmd::Connect { .. }
         | Cmd::Project(_)
         | Cmd::Import { .. } => unreachable!(),
@@ -1281,6 +1286,50 @@ fn list() -> Result<i32> {
     Ok(0)
 }
 
+/// One `list --json` entry: `config.json` plus what the engine reports. A dungeon
+/// that cannot be read or inspected has an `error` instead of a state.
+#[derive(serde::Serialize)]
+struct Listed {
+    name: String,
+    config: Option<Config>,
+    state: Option<String>,
+    needs_recreate: bool,
+    error: Option<String>,
+}
+
+fn list_json() -> Result<i32> {
+    let mut dungeons = Vec::new();
+    for name in crate::env::list()? {
+        let (config, seen) = match Env::load(&name) {
+            Ok(env) => {
+                let seen = observe(&Guest::new(&env));
+                (Some(env.config), seen)
+            }
+            Err(e) => (None, Err(e)),
+        };
+        let (state, needs_recreate, error) = match seen {
+            Ok((state, drift)) => (Some(state.label().to_string()), drift, None),
+            Err(e) => (None, false, Some(e.to_string())),
+        };
+        dungeons.push(Listed {
+            name,
+            config,
+            state,
+            needs_recreate,
+            error,
+        });
+    }
+    println!("{}", serde_json::to_string(&dungeons)?);
+    Ok(0)
+}
+
+/// The container state, and whether its configuration changed since creation.
+fn observe(guest: &Guest<'_>) -> Result<(State, bool)> {
+    let (state, spec) = guest.state()?;
+    let drift = state != State::Absent && spec != guest.spec()?;
+    Ok((state, drift))
+}
+
 fn destroy(guest: &Guest<'_>, yes: bool) -> Result<i32> {
     let env = guest.env;
     eprintln!(
@@ -1660,8 +1709,7 @@ fn require_ssh(env: &Env) -> Result<()> {
 
 fn status(guest: &Guest<'_>) -> Result<i32> {
     let env = guest.env;
-    let (state, spec) = guest.state()?;
-    let drift = state != State::Absent && spec != guest.spec()?;
+    let (state, drift) = observe(guest)?;
     let state_text = match &state {
         State::Absent => format!("absent (run {})", hint(&env.name, "up")),
         State::Running => "running".into(),

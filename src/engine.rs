@@ -149,6 +149,17 @@ pub(crate) enum State {
     Other(String),
 }
 
+impl State {
+    pub(crate) fn label(&self) -> &str {
+        match self {
+            State::Absent => "absent",
+            State::Running => "running",
+            State::Stopped => "stopped",
+            State::Other(other) => other,
+        }
+    }
+}
+
 pub(crate) struct Guest<'a> {
     pub(crate) env: &'a Env,
     pub(crate) engine: Engine,
