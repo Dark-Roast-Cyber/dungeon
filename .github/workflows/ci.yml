@@ -24,6 +24,12 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: Experimental terminal interface
+        working-directory: tui
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
 
   live-guest:
     # A real guest on the runner: effective security settings, the live-project

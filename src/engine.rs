@@ -80,6 +80,11 @@ impl Engine {
         matches!(capture(command, None, 20), Ok((status, _)) if status.success())
     }
 
+    fn unusable(self) -> String {
+        let program = self.program();
+        format!("{program} is not usable; check `{program} info`")
+    }
+
     /// Resolve an explicit engine or the first usable one (Podman, then Docker).
     pub(crate) fn select(choice: EngineChoice) -> Result<Engine> {
         let candidates: &[Engine] = match choice {
@@ -94,7 +99,7 @@ impl Engine {
             .ok_or_else(|| {
                 Error::new(match choice {
                     EngineChoice::Auto => "no usable engine: install rootless Podman (preferred) or Docker and check `podman info` / `docker version`".to_string(),
-                    _ => format!("{} is not usable; check `{} info`", candidates[0].program(), candidates[0].program()),
+                    _ => candidates[0].unusable(),
                 })
             })
     }
@@ -147,6 +152,17 @@ pub(crate) enum State {
     Running,
     Stopped,
     Other(String),
+}
+
+impl State {
+    pub(crate) fn label(&self) -> &str {
+        match self {
+            State::Absent => "absent",
+            State::Running => "running",
+            State::Stopped => "stopped",
+            State::Other(other) => other,
+        }
+    }
 }
 
 pub(crate) struct Guest<'a> {
@@ -218,7 +234,13 @@ impl<'a> Guest<'a> {
         );
         let (status, out) = self.run(&["container", "inspect", "--format", &format, &name], 30)?;
         if !status.success() {
-            return Ok((State::Absent, String::new()));
+            // Inspect fails the same way when the engine is down. Calling that
+            // absent would let `destroy` forget a container that still exists.
+            return if self.engine.usable() {
+                Ok((State::Absent, String::new()))
+            } else {
+                Err(Error::new(self.engine.unusable()))
+            };
         }
         let mut parts = out.trim().splitn(3, '|');
         let (state, owner, spec) = (

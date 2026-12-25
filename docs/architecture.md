@@ -30,6 +30,13 @@ developer / VS Code / host OpenCode UI
 There is no backend trait, daemon, plugin ABI, policy language or compatibility layer.
 The npm package is a launcher for the native binary and implements no behavior.
 
+`dungeon list --json` is the one machine-readable output: an array with each dungeon's
+`name`, its `config` (the `config.json` below, with its `schema`), `state` (`absent`,
+`stopped`, `running` or another engine state) and `needs_recreate`. A dungeon that cannot
+be read or inspected has an `error` and no `state`. Paths and names in it are untrusted text.
+[`tui/`](../tui/README.md) is an experimental reader: a separate crate with its own lockfile
+that acts only by running `dungeon` commands.
+
 ## State
 
 | What | Where | Lifetime |

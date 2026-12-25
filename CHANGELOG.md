@@ -15,6 +15,13 @@
   existing guests are unchanged unless you turn one on and `recreate`.
 - Docs: where to put the SSH `Include` line, what the guest can reach on the
   network, and what `label=disable` means in practice.
+- `dungeon list --json` prints each dungeon's configuration, container state and
+  whether it needs `recreate`, for other programs to read.
+- Experiment: [`tui/`](tui/README.md), a separate terminal interface that reads
+  that output and runs the `dungeon` command. It is not part of releases.
+- When the engine is stopped or unreachable, commands say so instead of calling the
+  guest absent. `destroy` previously removed the configuration and reported success
+  while the container and its home volume stayed behind.
 - CI: a `live-guest` job creates a real guest with rootless Podman and Docker CE
   and checks its effective settings (`scripts/live-check.sh`).
 

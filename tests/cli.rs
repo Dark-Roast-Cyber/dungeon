@@ -12,6 +12,7 @@ s="$HOME/../fake"
 printf '%s\n' "$*" >> "$s/calls"
 [ -z "${DOCKER_HOST:-}${CONTAINER_HOST:-}" ] || echo leaked >> "$s/leaked"
 [ "$(basename "$0")" = docker ] && [ "$1" = --context ] && shift 2
+[ ! -e "$s/down" ] || exit 1
 case "$1" in
   info|version) [ ! -e "$s/$(basename "$0")-broken" ] ;;
   build|pull)
@@ -700,6 +701,59 @@ fn added_projects_need_recreate_which_keeps_the_home_volume() {
     assert!(f.read("create-args").contains("dst=/workspace/lib"));
     f.ok(&["project", "remove", "lib"]);
     assert!(f.ok(&["status"]).contains("configuration changed"));
+}
+
+#[test]
+fn a_stopped_engine_is_an_error_and_destroy_keeps_everything() {
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["up"]);
+    fs::write(f.fake.join("down"), "").unwrap();
+    for command in ["status", "up"] {
+        assert!(f.err(&[command]).contains("podman is not usable"));
+    }
+    assert!(
+        f.err(&["destroy", "--yes"])
+            .contains("podman is not usable")
+    );
+    assert!(f.env_dir().join("config.json").exists());
+    assert!(f.ok(&["list", "--json"]).contains("podman is not usable"));
+    fs::remove_file(f.fake.join("down")).unwrap();
+    assert!(f.ok(&["status"]).contains("running"));
+}
+
+#[test]
+fn list_json_reports_config_state_drift_and_errors() {
+    let f = Fixture::new();
+    let list = || -> serde_json::Value {
+        let out = f.run(&["list", "--json"]);
+        assert!(out.status.success());
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    assert_eq!(list(), serde_json::json!([]));
+
+    f.init();
+    let seen = list();
+    assert_eq!(seen[0]["name"], "default");
+    assert_eq!(seen[0]["state"], "absent");
+    assert_eq!(seen[0]["needs_recreate"], false);
+    assert_eq!(seen[0]["config"], config(&f.env_dir()));
+
+    f.ok(&["up"]);
+    f.ok(&["project", "add", &f.work("lib"), "--readonly"]);
+    let seen = list();
+    assert_eq!(seen[0]["state"], "running");
+    assert_eq!(seen[0]["needs_recreate"], true);
+    assert_eq!(seen[0]["config"]["projects"][1]["mode"], "readonly");
+
+    // A container Dungeon does not own, then an unreadable configuration.
+    fs::write(f.fake.join("container"), "running|other|x").unwrap();
+    let seen = list();
+    assert!(seen[0]["error"].as_str().unwrap().contains("not owned"));
+    assert!(seen[0]["state"].is_null() && seen[0]["config"].is_object());
+    fs::write(f.env_dir().join("config.json"), "{").unwrap();
+    let seen = list();
+    assert!(seen[0]["error"].is_string() && seen[0]["config"].is_null());
 }
 
 #[test]
