@@ -1,7 +1,7 @@
 use crate::engine::{Engine, EngineChoice, Guest, State};
 use crate::env::{Client, Config, ConfigMode, Defaults, Env, GUEST_HOME, Harness, Mode, SCHEMA};
-use crate::{Error, Result, copy, import, ssh, ui};
-use clap::{Parser, Subcommand, ValueEnum};
+use crate::{Error, Result, copy, import, session, ssh, ui};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
@@ -62,30 +62,36 @@ enum ConfigArg {
     None,
 }
 
+#[derive(Args, Default)]
+struct InitArgs {
+    /// Container engine; auto prefers a usable rootless Podman, then Docker [env: DUNGEON_ENGINE]
+    #[arg(long, value_enum)]
+    engine: Option<EngineChoice>,
+    /// Live project directory mounted read/write at /workspace/NAME (repeatable)
+    #[arg(long = "project", value_name = "PATH")]
+    projects: Vec<PathBuf>,
+    /// Use a custom image built FROM the Dungeon guest image
+    #[arg(long)]
+    image: Option<String>,
+    /// Host loopback port for guest SSH
+    #[arg(long)]
+    ssh_port: Option<u16>,
+    /// Cap guest processes and threads (default: the engine's own default)
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(64..))]
+    pids_limit: Option<u32>,
+    /// Keep live projects' .git/config and .git/hooks read-only in the guest,
+    /// for repositories you don't trust (default: off)
+    #[arg(long)]
+    git_guard: bool,
+    /// Experimental: add tmux to the guest image for background sessions (default: off)
+    #[arg(long)]
+    background: bool,
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Create an environment configuration (no container is started)
-    Init {
-        /// Container engine; auto prefers a usable rootless Podman, then Docker [env: DUNGEON_ENGINE]
-        #[arg(long, value_enum)]
-        engine: Option<EngineChoice>,
-        /// Live project directory mounted read/write at /workspace/NAME (repeatable)
-        #[arg(long = "project", value_name = "PATH")]
-        projects: Vec<PathBuf>,
-        /// Use a custom image built FROM the Dungeon guest image
-        #[arg(long)]
-        image: Option<String>,
-        /// Host loopback port for guest SSH
-        #[arg(long)]
-        ssh_port: Option<u16>,
-        /// Cap guest processes and threads (default: the engine's own default)
-        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(64..))]
-        pids_limit: Option<u32>,
-        /// Keep live projects' .git/config and .git/hooks read-only in the guest,
-        /// for repositories you don't trust (default: off)
-        #[arg(long)]
-        git_guard: bool,
-    },
+    Init(InitArgs),
     /// Manage live project directories
     #[command(subcommand)]
     Project(ProjectCmd),
@@ -105,9 +111,27 @@ enum Cmd {
     /// Build or pull the image if needed, then create and start the guest
     Up,
     /// Stop the guest (home, logins and files are kept)
-    Down,
+    Down {
+        /// End running background sessions without prompting
+        #[arg(long)]
+        yes: bool,
+    },
     /// Replace the container with the current configuration; the home volume is kept
-    Recreate,
+    Recreate {
+        /// Experimental: switch to a guest image with tmux for background sessions
+        /// (`--background=false` switches back)
+        #[arg(
+            long,
+            value_name = "BOOL",
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "true"
+        )]
+        background: Option<bool>,
+        /// End running background sessions without prompting
+        #[arg(long)]
+        yes: bool,
+    },
     /// Delete the container, home volume (logins, sessions, harnesses) and configuration
     Destroy {
         #[arg(long)]
@@ -130,6 +154,11 @@ enum Cmd {
         harness: Harness,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+    /// Experimental: run harnesses in background sessions that survive a closed terminal
+    Session {
+        #[command(subcommand)]
+        action: Option<SessionCmd>,
     },
     /// Log a harness in inside the guest; credentials stay in the guest home
     Login {
@@ -285,6 +314,26 @@ fn menu_order(preferred: Option<Client>) -> Vec<Client> {
 }
 
 #[derive(Subcommand)]
+enum SessionCmd {
+    /// Start a harness in a new session; arguments after the harness pass through
+    Start {
+        #[arg(value_enum)]
+        harness: Harness,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// List running sessions: name, guest directory and age (the default)
+    List,
+    /// Open a session in this terminal; Ctrl-b then d leaves it running
+    Open {
+        /// Default: the only running session
+        name: Option<String>,
+    },
+    /// End a session and its agent
+    End { name: String },
+}
+
+#[derive(Subcommand)]
 enum UpdateCmd {
     /// Install or update harnesses in the persistent guest home (default: all)
     Harness {
@@ -292,7 +341,11 @@ enum UpdateCmd {
         harnesses: Vec<Harness>,
     },
     /// Rebuild (or pull) the image with fresh system packages and recreate the guest
-    System,
+    System {
+        /// End running background sessions without prompting
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -361,16 +414,7 @@ pub(crate) fn run() -> Result<i32> {
     }
     match command {
         Cmd::Update { target: None } if !explicit => crate::update::run(),
-        Cmd::Init {
-            engine,
-            projects,
-            image,
-            ssh_port,
-            pids_limit,
-            git_guard,
-        } => init(
-            &name, engine, projects, image, ssh_port, pids_limit, git_guard,
-        ),
+        Cmd::Init(args) => init(&name, args),
         Cmd::List => list(),
         Cmd::Connect { to } => connect(&name, to),
         Cmd::Project(cmd) => project(&name, cmd),
@@ -418,8 +462,44 @@ pub(crate) fn run() -> Result<i32> {
                 }
                 return guest_login(&mut env, harness, browser);
             }
+            if let Cmd::Down { yes }
+            | Cmd::Recreate { yes, .. }
+            | Cmd::Update {
+                target: Some(UpdateCmd::System { yes }),
+            } = command
+            {
+                session::confirm_end(&Guest::new(&env), yes)?;
+            }
+            if let Cmd::Recreate {
+                background: Some(on),
+                ..
+            } = command
+            {
+                set_background(&mut env, on)?;
+            }
             dispatch(&env, command)
         }
+    }
+}
+
+/// Switch between the images with and without tmux. The new one is built before
+/// anything is saved or the current container is replaced.
+fn set_background(env: &mut Env, on: bool) -> Result<()> {
+    check_background(on, env.config.image.as_deref())?;
+    env.config.background = on;
+    let guest = Guest::new(env);
+    if env.config.image.is_none() && !guest.image_present()? {
+        guest.build_image(false)?;
+    }
+    env.save()
+}
+
+fn check_background(on: bool, image: Option<&str>) -> Result<()> {
+    match image {
+        Some(image) if on => Err(Error::new(format!(
+            "--background changes only the built-in image; install tmux in {image} instead"
+        ))),
+        _ => Ok(()),
     }
 }
 
@@ -454,6 +534,9 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         Cmd::Shell
             | Cmd::Exec { .. }
             | Cmd::Run { .. }
+            | Cmd::Session {
+                action: Some(SessionCmd::Start { .. })
+            }
             | Cmd::Update {
                 target: None | Some(UpdateCmd::Harness { .. })
             }
@@ -471,7 +554,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             );
             Ok(0)
         }
-        Cmd::Down => {
+        Cmd::Down { .. } => {
             if guest.down()? {
                 eprintln!(
                     "Stopped {}; home, logins and files are kept.",
@@ -482,7 +565,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             }
             Ok(0)
         }
-        Cmd::Recreate => {
+        Cmd::Recreate { .. } => {
             guest.remove_container()?;
             guest.up()?;
             eprintln!("Recreated {}; the home volume was kept.", guest.container());
@@ -492,6 +575,14 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         Cmd::Status => status(&guest),
         Cmd::Shell => guest.exec(&["sh".into(), "-c".into(), SHELL.into()], &cwd, &[]),
         Cmd::Exec { command } => guest.exec(&command, &cwd, &[]),
+        Cmd::Session { action } => match action {
+            Some(SessionCmd::Start { harness, args }) => {
+                session::start(&guest, harness, &args, &cwd)
+            }
+            None | Some(SessionCmd::List) => session::list(&guest),
+            Some(SessionCmd::Open { name }) => session::open(&guest, name.as_deref()),
+            Some(SessionCmd::End { name }) => session::end(&guest, &name),
+        },
         Cmd::Run { harness, args } => {
             let mut argv = vec![harness.command().to_string()];
             argv.extend(args);
@@ -528,7 +619,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             install(&guest, &wanted)
         }
         Cmd::Update {
-            target: Some(UpdateCmd::System),
+            target: Some(UpdateCmd::System { .. }),
         } => {
             guest.build_image(true)?;
             if guest.remove_container()? {
@@ -625,11 +716,9 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             )
         }
         Cmd::Attach { port } => attach(&guest, port, &cwd),
-        Cmd::Init { .. }
-        | Cmd::List
-        | Cmd::Connect { .. }
-        | Cmd::Project(_)
-        | Cmd::Import { .. } => unreachable!(),
+        Cmd::Init(_) | Cmd::List | Cmd::Connect { .. } | Cmd::Project(_) | Cmd::Import { .. } => {
+            unreachable!()
+        }
     }
 }
 
@@ -666,6 +755,7 @@ fn new_env(
             },
             pids_limit: None,
             git_guard: false,
+            background: false,
             projects: vec![],
             opencode_import: vec![],
             opencode_config: Some(ConfigMode::Follow),
@@ -686,6 +776,9 @@ fn created(env: &Env) {
     if env.config.git_guard {
         ui::kv("Git guard", "live .git/config and hooks read-only");
     }
+    if env.config.background {
+        ui::kv("Tmux", "added for background sessions (experimental)");
+    }
     ui::kv("Config", env.dir.display());
     ui::kv("Image", env.config.image.as_deref().unwrap_or("built in"));
     ui::note(&format!(
@@ -694,18 +787,8 @@ fn created(env: &Env) {
     ));
 }
 
-fn init(
-    name: &str,
-    engine: Option<EngineChoice>,
-    projects: Vec<PathBuf>,
-    image: Option<String>,
-    ssh_port: Option<u16>,
-    pids_limit: Option<u32>,
-    git_guard: bool,
-) -> Result<i32> {
-    create(
-        name, engine, projects, image, ssh_port, pids_limit, git_guard,
-    )?;
+fn init(name: &str, args: InitArgs) -> Result<i32> {
+    create(name, args)?;
     eprintln!(
         "Next: {} (or {}, then {}).",
         ui::command(&hint(name, "")),
@@ -716,27 +799,21 @@ fn init(
 }
 
 /// Create a dungeon's configuration and key from user defaults; no container.
-fn create(
-    name: &str,
-    engine: Option<EngineChoice>,
-    projects: Vec<PathBuf>,
-    image: Option<String>,
-    ssh_port: Option<u16>,
-    pids_limit: Option<u32>,
-    git_guard: bool,
-) -> Result<()> {
+fn create(name: &str, args: InitArgs) -> Result<()> {
     if exists(name)? {
         return Err(Error::new(format!("dungeon {name:?} already exists")));
     }
     ui::banner();
-    let image = match image {
+    let image = match args.image {
         Some(image) => Some(image),
         None => Defaults::load()?.image,
     };
-    let mut env = new_env(name, engine, image, ssh_port)?;
-    env.config.pids_limit = pids_limit;
-    env.config.git_guard = git_guard;
-    for path in &projects {
+    check_background(args.background, image.as_deref())?;
+    let mut env = new_env(name, args.engine, image, args.ssh_port)?;
+    env.config.pids_limit = args.pids_limit;
+    env.config.git_guard = args.git_guard;
+    env.config.background = args.background;
+    for path in &args.projects {
         env.add_project(path, None, Mode::Live)?;
     }
     let env = Env::create(name, env.config)?;
@@ -856,6 +933,12 @@ fn open(
 
     let guest = Guest::new(&env);
     if recreate && state != State::Absent {
+        session::confirm_end(&guest, false).map_err(|_| {
+            Error::new(format!(
+                "background sessions were kept; the change is saved and applies with {}",
+                hint(name, "recreate")
+            ))
+        })?;
         guest.remove_container()?;
         guest.up()?;
         eprintln!("Recreated {}; the home volume was kept.", guest.container());
@@ -1290,6 +1373,7 @@ fn destroy(guest: &Guest<'_>, yes: bool) -> Result<i32> {
         guest.volume(),
         env.dir.display()
     );
+    session::warn_running(guest)?;
     if !yes && !import::confirm("Type yes to destroy: ")? {
         return Err(Error::new("not confirmed; nothing changed"));
     }
@@ -1430,7 +1514,7 @@ fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
         if !import::confirm(&format!("Type yes to create dungeon {name:?}: "))? {
             return Err(Error::new("cancelled; nothing changed"));
         }
-        create(name, None, vec![], None, None, None, false)?;
+        create(name, InitArgs::default())?;
     }
     let env = Env::load(name)?;
     let env = &env;
@@ -1725,6 +1809,7 @@ fn status(guest: &Guest<'_>) -> Result<i32> {
         "OpenCode cfg {}: {imported}",
         env.config.config_mode().label()
     );
+    session::status(guest, &state);
     let fingerprint = ssh::fingerprint(env).unwrap_or_else(|| "no key yet".into());
     let extra = ssh::extra_keys(env)?.lines().count();
     println!(

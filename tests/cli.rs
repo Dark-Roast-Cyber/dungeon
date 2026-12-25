@@ -36,6 +36,13 @@ case "$1" in
   rm) rm "$s/container" ;;
   exec)
     case "$*" in
+      *"tmux -L dungeon"*) [ -e "$s/tmux" ] || exit 90
+        [ ! -e "$s/tmux-broken" ] || exit 1
+        case "$*" in
+          *new-session*) echo claude; echo "claude|1700000000|/workspace/app" >> "$s/sessions" ;;
+          *kill-session*) rm "$s/sessions" ;;
+          *list-sessions*) cat "$s/sessions" 2>/dev/null || true ;;
+        esac ;;
       *"grep -qxF"*) eval "key=\${$#}"
         [ ! -e "$s/grep-broken" ] || exit 127
         cat "$s/stdin" "$s/copied" 2>/dev/null | grep -qxF -- "$key" ;;
@@ -684,6 +691,129 @@ fn git_guard_is_opt_in_at_init() {
     let lines: Vec<&str> = args.lines().collect();
     let config = format!("type=bind,src={app}/.git/config,dst=/workspace/app/.git/config,readonly");
     assert!(lines.contains(&config.as_str()), "{args}");
+}
+
+#[test]
+fn background_sessions_are_opt_in_and_never_end_without_consent() {
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["up"]);
+    let default = f.read("create-args");
+    assert!(default.trim_end().lines().last().unwrap().contains("-g"));
+    assert!(!default.contains("tmux"));
+    assert!(config(&f.env_dir()).get("background").is_none());
+    f.take_calls();
+    // Off: no extra guest call, no status line, and the fix is named.
+    f.ok(&["down"]);
+    assert!(!f.take_calls().contains("tmux"));
+    f.ok(&["up"]);
+    assert!(!f.ok(&["status"]).contains("Background"));
+    let off = f.err(&["session", "start", "claude"]);
+    assert!(off.contains("`dungeon recreate --background`"), "{off}");
+    // Claude's own --background still reaches it.
+    f.take_calls();
+    f.ok(&["run", "claude", "--background", "task"]);
+    let calls = f.take_calls();
+    assert!(
+        calls.contains("dungeon-default claude --background task"),
+        "{calls}"
+    );
+
+    // Turning it on is a different image tag, built and recreated once.
+    fs::remove_file(f.fake.join("image")).unwrap();
+    f.ok(&["recreate", "--background"]);
+    fs::write(f.fake.join("tmux"), "").unwrap();
+    let calls = f.take_calls();
+    let at = |verb: &str| calls.lines().position(|l| l.starts_with(verb)).unwrap();
+    assert!(
+        at("build ") < at("rm "),
+        "built before the old guest is removed"
+    );
+    assert_eq!(config(&f.env_dir())["background"], true);
+    let on = f.read("create-args");
+    assert!(on.trim_end().ends_with("-tmux"), "{on}");
+    assert!(f.ok(&["status"]).contains("experimental: none"));
+
+    f.take_calls();
+    let out = f.ok(&["session", "start", "claude", "fix a;"]);
+    assert!(out.contains("`dungeon session open claude`"), "{out}");
+    let calls = f.take_calls();
+    assert!(calls.contains("--workdir /workspace/app"), "{calls}");
+    assert!(calls.contains("sh claude fix a\\;"), "{calls}");
+    assert!(f.ok(&["session"]).starts_with("claude\t/workspace/app\t"));
+    assert!(f.ok(&["status"]).contains("claude (/workspace/app)"));
+    assert!(f.err(&["session", "open"]).contains("requires a terminal"));
+    assert!(
+        f.err(&["session", "end", "codex"])
+            .contains("running: claude")
+    );
+
+    // Nothing that stops the container goes ahead without --yes or an answer.
+    f.take_calls();
+    for args in [
+        &["down"][..],
+        &["recreate"],
+        &["recreate", "--background=false"],
+        &["update", "system"],
+        &["destroy"],
+    ] {
+        let mut named = vec!["-d", "default"];
+        named.extend(args);
+        let refused = f.err(&named);
+        assert!(refused.contains("claude (/workspace/app)"), "{refused}");
+        assert!(refused.contains("--yes"), "{refused}");
+    }
+    // Approving a new mount is not approval to end sessions.
+    let kept = f.err(&["--yes", "--harness", "claude", &f.work("lib")]);
+    assert!(kept.contains("sessions were kept"), "{kept}");
+    fs::write(f.fake.join("tmux-broken"), "").unwrap();
+    assert!(f.err(&["down"]).contains("Could not check"));
+    fs::remove_file(f.fake.join("tmux-broken")).unwrap();
+    let calls = f.take_calls();
+    assert!(
+        !calls
+            .lines()
+            .any(|l| ["stop", "rm", "build"].iter().any(|v| l.starts_with(v))),
+        "{calls}"
+    );
+    f.ok(&["session", "end", "claude"]);
+    assert!(f.ok(&["session"]).contains("No background sessions"));
+    f.ok(&["session", "start", "claude"]);
+    f.ok(&["down", "--yes"]);
+    assert!(
+        f.err(&["session", "open"])
+            .contains("no background sessions")
+    );
+    fs::remove_file(f.fake.join("sessions")).unwrap();
+
+    // Off again: the configuration and create arguments are the original ones.
+    f.ok(&["project", "remove", "lib"]);
+    f.ok(&["recreate", "--background=false"]);
+    assert!(config(&f.env_dir()).get("background").is_none());
+    assert_eq!(f.read("create-args"), default);
+}
+
+#[test]
+fn background_leaves_custom_images_to_their_owner() {
+    let f = Fixture::new();
+    let refused = f.err(&["init", "--image", "localhost/mine:1", "--background"]);
+    assert!(
+        refused.contains("install tmux in localhost/mine:1"),
+        "{refused}"
+    );
+    assert!(!f.env_dir().join("config.json").exists());
+    f.ok(&["init", "--image", "localhost/mine:1"]);
+    let missing = f.err(&["session", "start", "claude"]);
+    assert!(
+        missing.contains("localhost/mine:1 has no tmux"),
+        "{missing}"
+    );
+    fs::write(f.fake.join("tmux"), "").unwrap();
+    f.ok(&["session", "start", "claude"]);
+    assert!(
+        f.err(&["down"])
+            .contains("ends background sessions: claude")
+    );
 }
 
 #[test]

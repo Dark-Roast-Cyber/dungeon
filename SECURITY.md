@@ -190,6 +190,15 @@ host shell commands. Configuration and engine output are never evaluated.
   (`IdentitiesOnly`, `IdentityAgent none`, `ForwardAgent no`). Dungeon never
   edits `~/.ssh`. Adding `Include ~/.config/dungeon/ssh_config` is the user's choice.
 
+## Background sessions (experimental)
+
+[Background sessions](README.md#setup-and-troubleshooting) add the tmux package to
+the image of a dungeon that opts in. They add no capability, mount, port or host
+service. The tmux server runs as the guest user, so anything in the guest, and anyone with
+a key for it, can read and control the sessions. An
+agent left running keeps its network and project access until you end the session or
+stop the guest.
+
 ## Credentials and configuration imports
 
 During browser login Dungeon infers a callback from a single loopback TCP

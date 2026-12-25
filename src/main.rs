@@ -3,6 +3,7 @@ mod copy;
 mod engine;
 mod env;
 mod import;
+mod session;
 mod ssh;
 mod ui;
 mod update;

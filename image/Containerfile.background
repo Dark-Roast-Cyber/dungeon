@@ -1,0 +1,9 @@
+
+# Experimental: `init --background` and `recreate --background` append this to
+# the Containerfile and build it under its own `-tmux` tag. Default images never
+# contain it.
+USER root
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tmux \
+    && rm -rf /var/lib/apt/lists/*
+USER dungeon

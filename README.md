@@ -268,6 +268,43 @@ review the defaults, then recreate.
 </details>
 
 <details>
+<summary><strong>Experimental: keep agents running in the background</strong></summary>
+
+Closing the terminal normally leaves you no way back to the agent that was
+running in it. A background session keeps it running and lets you reopen it. This is
+off by default because it adds tmux to the guest image. Turn it on for one dungeon:
+
+```sh
+dungeon -d work init --background        # A new dungeon
+dungeon -d work recreate --background    # An existing one; the guest home is kept
+```
+
+Then use sessions with any of the three agents:
+
+```sh
+dungeon -d work session start claude "fix the failing tests"
+dungeon -d work session                  # List: name, directory, age
+dungeon -d work session open claude      # Reopen; Ctrl-b then d leaves it running
+dungeon -d work session end claude
+```
+
+- `session start` uses the current project, like `run`. Arguments after the agent
+  go to the agent. A second Claude session is named `claude-2`.
+- Agents still stop to ask for approvals. Open the session to answer.
+- Sessions end when the guest stops. `down`, `recreate`, `update system` and
+  `destroy` name the running ones and ask first; scripts need `--yes`.
+- Rootless Podman may stop the guest when you log out of the host, for example over
+  SSH. `dungeon status` says when that applies. `loginctl enable-linger` prevents it.
+- tmux uses Ctrl-b, so press it twice to send it to the agent. Dungeon supplies its own
+  tmux settings, including those for Shift+Enter, and ignores `~/.tmux.conf`.
+- A custom image needs tmux installed; the `--background` options don't apply to it.
+
+`dungeon -d work recreate --background=false` goes back to the default image. See
+[what experimental means](ROADMAP.md#experimental).
+
+</details>
+
+<details>
 <summary><strong>Set defaults by user or project</strong></summary>
 
 Edit `${XDG_CONFIG_HOME:-~/.config}/dungeon/defaults.json`:

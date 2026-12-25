@@ -56,6 +56,31 @@ reached a guest service listening only on `::1`. `destroy` then removed it.
 This covers create, exec, tunnel and destroy, not `recreate`, `down`/`up`
 persistence, read-only or copied projects, or logins.
 
+### Background sessions (experimental, unreleased)
+
+On 2026-12-25 UTC, the `live-guest` CI job ran `scripts/live-check.sh` on rootless
+Podman and Docker CE ([run](https://github.com/Dark-Roast-Cyber/dungeon/actions/runs/51750456596)).
+With a stand-in agent, for each engine:
+
+- the default image had no tmux and refused `session start`;
+- `recreate --background` added it. Podman reported the image as 475.0 MB before and
+  484.0 MB after;
+- a session kept counting after the terminal showing it was killed;
+- `down` without approval left it running, and `session end` ended it;
+- `recreate --background=false` returned to an image of the default size.
+
+By hand on Docker 29.10.2, with the guest recipe on an Ubuntu 24.04 base (tmux 3.4):
+
+- Claude Code 2.1.358, Codex and OpenCode 2.6.7 started in sessions, not signed in.
+  Claude Code's first-run screen came back after its terminal was killed.
+- A simulated terminal's Shift+Enter, 24-bit colour and a desktop notification
+  passed through tmux, including with the `TERM` value of Ghostty.
+- The same commands without `--background` gave identical engine calls, build files,
+  `config.json` and output with `main` at `c7975dc` and with this change.
+
+Not exercised: a signed-in agent finishing a task, logout from the host with rootless
+Podman, or a real terminal application.
+
 ### OpenCode terminal client after recreation
 
 On 2026-12-20 UTC, the 0.4.0 Linux archive ran against rootless Podman 6.2.1.

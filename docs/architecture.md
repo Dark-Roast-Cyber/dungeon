@@ -20,11 +20,13 @@ developer / VS Code / host OpenCode UI
   container create arguments, lifecycle and guest exec.
 - `ssh`: client key, host-key pinning, private `ssh_config`, `ssh` invocation,
   validation of additional public keys and their `ssh-copy-id` install.
+- `session`: experimental background sessions in a guest tmux server.
 - `import`: reviewed OpenCode static-config snapshot.
 - `update`: rebuild the source-installed CLI using its installer receipt.
 - `copy`: one-time project copy (`project add --copy`), walked without following symlinks.
 - `ui`: stderr rendering only: headings, progress for long commands, the import review.
-- `image/`: the guest recipe (`Containerfile`, `sshd_config`, `entrypoint`),
+- `image/`: the guest recipe (`Containerfile`, `sshd_config`, `entrypoint`, and
+  `Containerfile.background`, appended only for `background` dungeons),
   embedded in the binary and written to a temporary build context.
 
 There is no backend trait, daemon, plugin ABI, policy language or compatibility layer.
@@ -39,7 +41,7 @@ The npm package is a launcher for the native binary and implements no behavior.
 | Project copies (guest-writable) | `envs/NAME/copies/PROJECT` | until `project remove --delete-copy` or `destroy` |
 | Guest home: harnesses, logins, sessions, sshd host key, VS Code server | volume `dungeon-NAME-home` at `/home/dungeon` | until `destroy` |
 | Guest system files | container `dungeon-NAME` | until `recreate` / `update system` |
-| Image | `localhost/dungeon-guest:VERSION-uUID-gGID` (or `--image`) | engine cache |
+| Image | `localhost/dungeon-guest:VERSION-uUID-gGID`, plus `-tmux` with `background` (or `--image`) | engine cache |
 
 `config.json` schema 3:
 
@@ -142,6 +144,24 @@ client to the top. Only the interactive menu creates a missing dungeon, after th
 user types `yes`. It uses the same `create` path as `init`, and nothing is created
 before cancelling the personal-key picker or choosing `attach`, which needs
 OpenCode in the guest.
+
+## Background sessions (experimental)
+
+`config.json` `background` selects the image tag with tmux. The tag is a create
+argument, so the spec digest reports the change and only `recreate` applies it.
+`recreate --background` builds the new image before it replaces the container.
+The default Containerfile is not edited for this; the tmux layer is appended to it.
+
+`session start` runs the harness in a tmux server on its own socket (`-L dungeon`).
+Its settings come from fixed command arguments in the binary, not from the image or
+`~/.tmux.conf`, so a custom image needs only tmux itself. Dungeon stores no session
+records: `session`, `status` and the checks before a stop ask that server. `down`,
+`recreate`, `update system`, `destroy` and a launch that must recreate the guest ask
+before ending sessions. If the check fails they ask too. Dungeons without `background`
+or a custom image skip the check.
+
+This is session persistence, not orchestration: no scheduling, queue, restart or
+host process.
 
 ## Guest services
 

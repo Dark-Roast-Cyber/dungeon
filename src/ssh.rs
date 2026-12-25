@@ -600,6 +600,7 @@ mod tests {
                 ssh_port: 42030,
                 pids_limit: None,
                 git_guard: false,
+                background: false,
                 projects: vec![],
                 opencode_import: vec![],
                 opencode_config: None,

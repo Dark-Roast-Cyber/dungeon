@@ -49,6 +49,22 @@ New options follow [#19](https://github.com/Dark-Roast-Cyber/dungeon/issues/19):
 closed, typed fields in the existing configuration, shown before they apply and
 never granted by project content.
 
+## Experimental
+
+An experimental feature is off by default and labeled "Experimental" in `--help`,
+`status` and the docs. While it is off, the guest image, engine arguments and behavior are
+the same as without it. It may change or be removed in any release. There is no
+separate labs switch: each feature has its own option.
+
+It becomes a normal feature once it has been used with real agents on rootless Podman and
+Docker, the results are in [validation](docs/validation.md), and its options are settled.
+Otherwise it is removed, and existing configurations keep loading.
+
+- **[Background sessions](README.md#setup-and-troubleshooting)**
+  (`init --background`, `recreate --background`, `session`).
+  Still to check: a signed-in agent finishing a task unattended, logout from a
+  headless host with rootless Podman, and Shift+Enter in common terminals.
+
 ## Open questions
 
 - **Shared logins across dungeons.** Only through a harness's supported
