@@ -19,6 +19,9 @@
   whether it needs `recreate`, for other programs to read.
 - Experiment: [`tui/`](tui/README.md), a separate terminal interface that reads
   that output and runs the `dungeon` command. It is not part of releases.
+- When the engine is stopped or unreachable, commands say so instead of calling the
+  guest absent. `destroy` previously removed the configuration and reported success
+  while the container and its home volume stayed behind.
 - CI: a `live-guest` job creates a real guest with rootless Podman and Docker CE
   and checks its effective settings (`scripts/live-check.sh`).
 

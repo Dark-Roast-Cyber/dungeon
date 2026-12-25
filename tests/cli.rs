@@ -12,6 +12,7 @@ s="$HOME/../fake"
 printf '%s\n' "$*" >> "$s/calls"
 [ -z "${DOCKER_HOST:-}${CONTAINER_HOST:-}" ] || echo leaked >> "$s/leaked"
 [ "$(basename "$0")" = docker ] && [ "$1" = --context ] && shift 2
+[ ! -e "$s/down" ] || exit 1
 case "$1" in
   info|version) [ ! -e "$s/$(basename "$0")-broken" ] ;;
   build|pull)
@@ -700,6 +701,25 @@ fn added_projects_need_recreate_which_keeps_the_home_volume() {
     assert!(f.read("create-args").contains("dst=/workspace/lib"));
     f.ok(&["project", "remove", "lib"]);
     assert!(f.ok(&["status"]).contains("configuration changed"));
+}
+
+#[test]
+fn a_stopped_engine_is_an_error_and_destroy_keeps_everything() {
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["up"]);
+    fs::write(f.fake.join("down"), "").unwrap();
+    for command in ["status", "up"] {
+        assert!(f.err(&[command]).contains("podman is not usable"));
+    }
+    assert!(
+        f.err(&["destroy", "--yes"])
+            .contains("podman is not usable")
+    );
+    assert!(f.env_dir().join("config.json").exists());
+    assert!(f.ok(&["list", "--json"]).contains("podman is not usable"));
+    fs::remove_file(f.fake.join("down")).unwrap();
+    assert!(f.ok(&["status"]).contains("running"));
 }
 
 #[test]
