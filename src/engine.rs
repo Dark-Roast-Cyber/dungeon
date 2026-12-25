@@ -13,6 +13,8 @@ pub(crate) const LABEL_ENV: &str = "dev.dungeon.env";
 pub(crate) const LABEL_SPEC: &str = "dev.dungeon.spec";
 const GUEST_SSH_PORT: u16 = 2222;
 const CONTAINERFILE: &str = include_str!("../image/Containerfile");
+/// Appended for `background` dungeons only, so a default build stays unchanged.
+const CONTAINERFILE_BACKGROUND: &str = include_str!("../image/Containerfile.background");
 const SSHD_CONFIG: &str = include_str!("../image/sshd_config");
 const ENTRYPOINT: &str = include_str!("../image/entrypoint");
 
@@ -175,8 +177,13 @@ impl<'a> Guest<'a> {
             Some(image) => Ok(image.clone()),
             None => {
                 let (uid, gid) = host_ids()?;
+                let tmux = if self.env.config.background {
+                    "-tmux"
+                } else {
+                    ""
+                };
                 Ok(format!(
-                    "localhost/dungeon-guest:{}-u{uid}-g{gid}",
+                    "localhost/dungeon-guest:{}-u{uid}-g{gid}{tmux}",
                     env!("CARGO_PKG_VERSION")
                 ))
             }
@@ -272,6 +279,14 @@ impl<'a> Guest<'a> {
         Ok(true)
     }
 
+    fn recipe(&self) -> String {
+        let mut recipe = CONTAINERFILE.to_string();
+        if self.env.config.background {
+            recipe.push_str(CONTAINERFILE_BACKGROUND);
+        }
+        recipe
+    }
+
     /// Build the embedded recipe. `fresh` pulls the base and ignores cached layers.
     pub(crate) fn build_image(&self, fresh: bool) -> Result<()> {
         if self.env.config.image.is_some() {
@@ -291,7 +306,7 @@ impl<'a> Guest<'a> {
         }
         let (uid, gid) = host_ids()?;
         let context = tempfile::tempdir()?;
-        std::fs::write(context.path().join("Containerfile"), CONTAINERFILE)?;
+        std::fs::write(context.path().join("Containerfile"), self.recipe())?;
         std::fs::write(context.path().join("sshd_config"), SSHD_CONFIG)?;
         std::fs::write(context.path().join("entrypoint"), ENTRYPOINT)?;
         let dir = context
@@ -718,6 +733,7 @@ mod tests {
                 ssh_port: 42022,
                 pids_limit: None,
                 git_guard: false,
+                background: false,
                 projects: vec![Project {
                     path: "/src/app".into(),
                     name: "app".into(),
@@ -789,6 +805,23 @@ mod tests {
                 .contains(&"--pids-limit=2048".to_string())
         );
         assert_ne!(unset, Guest::new(&e).spec().unwrap());
+    }
+
+    #[test]
+    fn background_adds_tmux_only_to_its_own_image_tag() {
+        let mut e = env(Engine::Podman);
+        let guest = Guest::new(&e);
+        assert_eq!(guest.recipe(), CONTAINERFILE);
+        assert!(!CONTAINERFILE.contains("tmux"));
+        let (image, spec) = (guest.image().unwrap(), guest.spec().unwrap());
+        e.config.background = true;
+        let guest = Guest::new(&e);
+        assert_eq!(guest.image().unwrap(), format!("{image}-tmux"));
+        assert_ne!(guest.spec().unwrap(), spec, "applied only by recreate");
+        let recipe = guest.recipe();
+        assert!(recipe.starts_with(CONTAINERFILE) && recipe.trim_end().ends_with("USER dungeon"));
+        e.config.image = Some("localhost/mine:1".into());
+        assert_eq!(Guest::new(&e).image().unwrap(), "localhost/mine:1");
     }
 
     fn live(path: &std::path::Path) -> Env {

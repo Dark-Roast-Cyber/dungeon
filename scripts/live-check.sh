@@ -1,12 +1,13 @@
 #!/bin/sh
 # Live check of a real guest: create one, read its effective settings back
 # from the engine and from inside the guest, and exercise the live-project Git
-# guard and a preview forward. It uses a throwaway configuration directory and
+# guard, a preview forward and background sessions. It uses a throwaway configuration directory and
 # a synthetic project, and destroys the guest at the end.
 #
 #   scripts/live-check.sh podman|docker [path/to/dungeon]
 #
-# Needs a working engine for the current (non-root) user, ssh, git and curl.
+# Needs a working engine for the current (non-root) user, ssh, git, curl and
+# util-linux script.
 # It builds the guest image on first use, which needs network access.
 set -eu
 
@@ -87,5 +88,42 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
 done
 [ "$body" = preview-ok ] || fail "preview forward to guest $host:3000"
 pass "preview forward reaches a guest service on $host"
+
+# Background sessions (experimental): absent by default, added by `recreate`.
+size() { $engine image inspect --format '{{.Size}}' "$($engine inspect --format '{{.Config.Image}}' "$container")"; }
+d exec -- sh -c 'command -v tmux' < /dev/null >/dev/null && fail "default image has tmux"
+if d session start claude 2>/dev/null; then fail "a session started without tmux"; fi
+default_size=$(size)
+d exec -- sh -c 'cat > ~/.local/bin/claude && chmod +x ~/.local/bin/claude' <<'EOF'
+#!/bin/sh
+# A stand-in harness: records its arguments, then counts.
+printf '%s|' "$@" > ~/args
+i=0
+while :; do i=$((i + 1)); echo "$i" | tee ~/count; sleep 1; done
+EOF
+d recreate --background
+echo "image size in bytes: default $default_size, with tmux $(size)"
+d session start claude 'one two' 'three;'
+[ "$(d exec -- sh -c 'cat ~/args' < /dev/null)" = 'one two|three;|' ] || fail "session arguments changed"
+# Open it in a pseudo-terminal and kill that terminal without detaching.
+TERM=xterm-256color setsid sh -c 'tail -f /dev/null | script -qefc "$1" "$2"' sh \
+    "stty cols 120 rows 30; $bin -d $name session open claude" "$work/screen" >/dev/null 2>&1 &
+terminal=$!
+sleep 4
+kill -KILL "-$terminal"
+grep -q 'leave it running' "$work/screen" || fail "session did not open in a terminal"
+before=$(d exec -- sh -c 'cat ~/count' < /dev/null)
+sleep 3
+after=$(d exec -- sh -c 'cat ~/count' < /dev/null)
+[ "$after" -gt "$before" ] || fail "session stopped with its terminal ($before, $after)"
+d session | grep -q '^claude' || fail "session is not listed"
+pass "background session outlives a killed terminal"
+if d down < /dev/null 2>/dev/null; then fail "down ended a session without approval"; fi
+d session end claude
+[ -z "$(d session 2>/dev/null)" ] || fail "session still listed after end"
+d recreate --background=false
+d exec -- sh -c 'command -v tmux' < /dev/null >/dev/null && fail "tmux remains after --background=false"
+[ "$(size)" = "$default_size" ] || fail "default image changed"
+pass "sessions end only on request, and the default image comes back"
 
 echo "live check passed ($engine)"

@@ -129,6 +129,10 @@ pub(crate) struct Config {
     /// (`init --git-guard`). Off by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) git_guard: bool,
+    /// Experimental: build the guest image with tmux for background sessions
+    /// (`init --background`, `recreate --background`). Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) background: bool,
     #[serde(default)]
     pub(crate) projects: Vec<Project>,
     /// Reviewed top-level OpenCode entries mounted read-only from the private snapshot.
@@ -692,6 +696,7 @@ mod tests {
                 ssh_port: 42022,
                 pids_limit: None,
                 git_guard: false,
+                background: false,
                 projects,
                 opencode_import: vec![],
                 opencode_config: None,

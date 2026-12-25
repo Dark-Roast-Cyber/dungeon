@@ -10,8 +10,12 @@
   (`git remote add`, upstream tracking) run on the host.
 - `dungeon init --pids-limit N` optionally caps a guest's processes. No limit
   is set by default.
+- Experimental, off by default: background sessions. `dungeon init --background` or
+  `recreate --background` adds tmux to that dungeon's image under a separate tag.
+  `dungeon session start|open|end` then runs agents that survive a closed terminal.
+  `down`, `recreate`, `update system` and `destroy` ask before ending them.
 - `dungeon tunnel` connects to guest `localhost`, so services on `::1` work.
-- Both options are stored in `config.json` and are part of the spec digest;
+- `--pids-limit` and `--git-guard` are stored in `config.json` and are part of the spec digest;
   existing guests are unchanged unless you turn one on and `recreate`.
 - Docs: where to put the SSH `Include` line, what the guest can reach on the
   network, and what `label=disable` means in practice.
