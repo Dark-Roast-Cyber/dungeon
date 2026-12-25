@@ -1,61 +1,80 @@
 //! Drawing. Colors are the terminal's own palette and never the only signal.
 //! Ratatui drops control characters from text, so names cannot move the cursor.
 
-use crate::app::{ACTIONS, App};
+use crate::app::{Action, App};
 use crate::dungeon::Dungeon;
 use ratatui::Frame;
-use ratatui::crossterm::event::KeyCode;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Stylize};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, List, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, Clear, List, Paragraph, Wrap};
 
-pub fn draw(frame: &mut Frame, app: &App) {
-    let footer = footer(app);
-    // One line, or room to wrap when it does not fit.
-    let fits = footer.width() <= frame.area().width as usize;
-    let rows = Layout::vertical([
-        Constraint::Min(3),
-        Constraint::Length(if fits { 1 } else { 3 }),
-    ])
-    .split(frame.area());
-    let (direction, list) = if frame.area().width < 70 {
-        let height = app.dungeons.len().clamp(1, 6) as u16 + 2;
-        (Direction::Vertical, Constraint::Length(height))
+pub fn draw(frame: &mut Frame, app: &mut App) {
+    let actions = app.actions();
+    let under = Constraint::Length(match actions.len() {
+        0 => 0,
+        some => some as u16 + 2,
+    });
+    let area = frame.area();
+    let [list, info, keys] = if area.width < 70 {
+        let rows = app.rows().len().clamp(1, 6) as u16 + 2;
+        Layout::vertical([Constraint::Length(rows), Constraint::Min(3), under]).areas(area)
     } else {
-        (Direction::Horizontal, Constraint::Percentage(35))
+        let halves = [Constraint::Percentage(35), Constraint::Min(3)];
+        let [left, right] = Layout::horizontal(halves).areas(area);
+        let [info, keys] = Layout::vertical([Constraint::Min(3), under]).areas(right);
+        [left, info, keys]
     };
-    let body = Layout::new(direction, [list, Constraint::Min(3)]).split(rows[0]);
-    draw_list(frame, app, body[0]);
-    let detail = Paragraph::new(detail(app)).wrap(Wrap { trim: false });
-    let title = app
-        .current()
-        .map_or(String::new(), |d| format!(" {} ", d.name));
-    frame.render_widget(detail.block(Block::bordered().title(title)), body[1]);
-    frame.render_widget(Paragraph::new(footer).wrap(Wrap { trim: true }), rows[1]);
+    draw_list(frame, app, list);
+    let title = app.selected().map_or("Dungeon", |(d, _)| &d.name);
+    let text = Paragraph::new(info_lines(app)).wrap(Wrap { trim: false });
+    frame.render_widget(text.block(titled(title)), info);
+    frame.render_widget(
+        List::new(actions.iter().map(hint)).block(titled("Keys")),
+        keys,
+    );
+    if let Some((title, text)) = app.confirm.as_ref().and_then(|a| a.question.as_ref()) {
+        let popup = area.centered(Constraint::Length(56), Constraint::Length(5));
+        let block = titled(title).title_bottom(" y: yes   any other key: no ");
+        let text = Paragraph::new(*text).wrap(Wrap { trim: true });
+        frame.render_widget(Clear, popup);
+        frame.render_widget(text.block(block.yellow()), popup);
+    }
 }
 
-fn draw_list(frame: &mut Frame, app: &App, area: Rect) {
-    let title = if app.loading {
-        " dungeons (refreshing) "
-    } else {
-        " dungeons "
-    };
-    let width = app.dungeons.iter().map(|d| d.name.len()).max().unwrap_or(0);
-    let items = app.dungeons.iter().map(|d| {
-        let (text, color) = state(d);
-        let mark = if d.needs_recreate { " *" } else { "" };
+fn titled(title: &str) -> Block<'static> {
+    Block::bordered().title(format!(" {title} "))
+}
+
+fn hint(action: &Action) -> Line<'_> {
+    let key = format!("{:<7}", action.key.to_string()).bold();
+    Line::from(vec![key, action.label.as_str().into()])
+}
+
+fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
+    let width = app.dungeons.iter().map(|d| d.name.len()).max();
+    let width = width.unwrap_or(0);
+    let rows = app.rows().into_iter().map(|(dungeon, project)| {
+        if let Some(project) = project {
+            return Line::from(format!(" \u{2514} {}", project.name));
+        }
+        let (state, color) = state(dungeon);
+        let changed = if dungeon.needs_recreate {
+            " (changed)"
+        } else {
+            ""
+        };
         Line::from(vec![
-            Span::raw(format!("{:width$}  ", d.name)),
-            Span::from(text.to_string()).fg(color),
-            mark.yellow(),
+            Span::raw(format!("{:width$}  ", dungeon.name)),
+            Span::from(state.to_string()).fg(color),
+            changed.yellow(),
         ])
     });
-    let list = List::new(items)
-        .block(Block::bordered().title(title))
-        .highlight_symbol("> ");
-    let mut state = ListState::default().with_selected(Some(app.selected));
-    frame.render_stateful_widget(list, area, &mut state);
+    let list = List::new(rows)
+        .block(titled("Dungeons").title_bottom(" \u{2191}\u{2193} select   q quit "))
+        .highlight_symbol("> ")
+        .highlight_style(Style::new().reversed());
+    frame.render_stateful_widget(list, area, &mut app.list);
 }
 
 fn state(dungeon: &Dungeon) -> (&str, Color) {
@@ -67,130 +86,120 @@ fn state(dungeon: &Dungeon) -> (&str, Color) {
     }
 }
 
-fn detail(app: &App) -> Vec<Line<'_>> {
+fn info_lines(app: &App) -> Vec<Line<'_>> {
     let mut lines = Vec::new();
-    if let Some(error) = &app.error {
-        lines.extend([Line::from(error.as_str()).red(), Line::default()]);
+    let selected = app.selected().map(|(dungeon, _)| dungeon);
+    let errors = [&app.error, &selected.and_then(|d| d.error.clone())];
+    for text in errors.into_iter().flatten().flat_map(|e| e.lines()) {
+        lines.push(Line::from(text.to_string()).red());
     }
-    let Some(dungeon) = app.current() else {
-        if app.error.is_none() && !app.loading {
-            lines.push("No dungeons yet.".into());
-            lines.push("Press Enter to create one and open a harness, like `dungeon`.".into());
-        }
+    let Some(dungeon) = selected else {
+        lines.push(match (app.ready, &app.error) {
+            (true, _) => "No dungeons yet. A dungeon is a container your coding agent runs in; of your files, it sees only what you share.".into(),
+            (false, None) => "Looking for dungeons...".into(),
+            (false, Some(_)) => Line::default(),
+        });
         return lines;
     };
-    let field =
-        |name: &str, value: String| Line::from(vec![format!("{name:<11}").dim(), value.into()]);
-    if let Some(error) = &dungeon.error {
-        lines.push(Line::from(error.as_str()).red());
-    }
-    lines.push(field("State", state(dungeon).0.into()));
-    if dungeon.needs_recreate {
-        lines.push(
-            "* Configuration changed: r applies it, home is kept"
-                .yellow()
-                .into(),
-        );
-    }
     let Some(config) = &dungeon.config else {
         return lines;
     };
-    lines.push(field("Engine", config.engine.clone()));
-    let image = config.image.as_deref().unwrap_or("built in");
-    lines.push(field("Image", image.into()));
-    lines.push(field("SSH", format!("127.0.0.1:{}", config.ssh_port)));
+    let mut field = |name: &str, value: String| {
+        lines.push(Line::from(vec![format!("{name:<11}").dim(), value.into()]));
+    };
+    field("State", state(dungeon).0.into());
     let harnesses = match config.harnesses.as_slice() {
         [] => "none yet".into(),
         some => some.join(", "),
     };
-    lines.push(field("Harnesses", harnesses));
+    field("Harnesses", harnesses);
+    field("Engine", config.engine.clone());
+    if let Some(image) = &config.image {
+        field("Image", image.clone());
+    }
+    field("SSH", format!("127.0.0.1:{}", config.ssh_port));
     if config.git_guard {
-        lines.push(field("Git guard", "on".into()));
+        field("Git guard", "on".into());
     }
     if let Some(limit) = config.pids_limit {
-        lines.push(field("Processes", format!("at most {limit}")));
+        field("Processes", format!("at most {limit}"));
     }
-    lines.push(Line::default());
     if config.projects.is_empty() {
-        lines.push(field("Projects", "none shared".into()));
-    } else {
-        lines.push(Line::from("Projects shared with the guest").dim());
+        field("Projects", "none shared".into());
+        return lines;
     }
+    lines.extend([
+        Line::default(),
+        "Projects shared with the guest".dim().into(),
+    ]);
     for p in &config.projects {
-        lines.push(format!("{} ({}) {}", p.name, p.mode, p.path).into());
+        lines.push(format!("{} ({}) {}", p.name, p.mode, p.path.display()).into());
     }
     lines
-}
-
-fn footer(app: &App) -> Line<'static> {
-    if let Some(question) = app.question() {
-        return question.yellow().bold().into();
-    }
-    let mut spans = Vec::new();
-    let mut hint = |key: String, label: &str| {
-        // Joined by a no-break space so wrapping keeps a key with its label.
-        spans.push(key.bold());
-        spans.push(format!("\u{a0}{label}  ").into());
-    };
-    for action in ACTIONS {
-        if app.current().is_none() && action.key != KeyCode::Enter {
-            continue;
-        }
-        hint(action.key.to_string(), action.label);
-    }
-    hint("g".into(), "refresh");
-    hint("q".into(), "quit");
-    Line::from(spans)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::tests::app;
+    use crate::app::tests::{LIST, app};
+    use ratatui::crossterm::event::{KeyCode, KeyEvent};
     use ratatui::{Terminal, backend::TestBackend};
 
-    fn screen(app: &App, width: u16, height: u16) -> String {
+    fn screen(app: &mut App, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|frame| draw(frame, app)).unwrap();
         terminal.backend().to_string()
     }
 
-    #[test]
-    fn shows_state_shared_paths_and_hardening() {
-        let text = screen(&app(), 100, 20);
-        for expected in [
-            "> default  running *",
-            "not created",
-            "app (live) /home/me/src/app",
-            "docs (readonly) /home/me/src/docs",
-            "Git guard  on",
-            "at most 4096",
-            "r applies it",
-            "destroy",
-        ] {
+    fn assert_shows(text: &str, expected: &[&str]) {
+        for expected in expected {
             assert!(text.contains(expected), "{expected}\n{text}");
         }
     }
 
     #[test]
+    fn shows_state_shared_paths_hardening_and_the_keys_that_apply() {
+        let mut app = app("/home/me/src/app", LIST);
+        let expected = [
+            "default  running (changed)",
+            ">  \u{2514} app",
+            "scratch  not created",
+            "app (live) /home/me/src/app",
+            "trial (copy) /home/me/src/app",
+            "docs (readonly) /home/me/src/docs",
+            "Git guard  on",
+            "at most 4096",
+            "Enter  Open your agent in app",
+            "Apply configuration changes",
+            "Stop",
+        ];
+        assert_shows(&screen(&mut app, 100, 24), &expected);
+        app.key(KeyEvent::from(KeyCode::Char('d')));
+        assert_shows(&screen(&mut app, 100, 24), &["Stop default?", "y: yes"]);
+    }
+
+    #[test]
     fn errors_are_shown_without_control_characters() {
-        let mut app = app();
-        app.selected = 2;
-        let text = screen(&app, 100, 20);
-        assert!(text.contains("EOF while parsing"), "{text}");
+        let mut app = app("/home/me", LIST);
+        app.list.select_last();
+        let text = screen(&mut app, 100, 20);
+        assert_shows(&text, &["EOF while parsing"]);
         assert!(!text.contains('\u{1b}'), "{text}");
     }
 
     #[test]
     fn narrow_empty_and_tiny_terminals_draw() {
-        let text = screen(&app(), 50, 24);
-        assert!(
-            text.contains("quit") && text.contains("app (live)"),
-            "{text}"
+        let text = screen(&mut app("/home/me/src/app", LIST), 50, 30);
+        assert_shows(&text, &["q quit", "app (live)", "Delete"]);
+        let text = screen(&mut app("/home/me/new", "[]"), 90, 12);
+        assert_shows(
+            &text,
+            &["No dungeons yet", "Create a dungeon", "Share ~/new"],
         );
-        assert!(screen(&App::default(), 80, 10).contains("No dungeons yet"));
         for size in [(1, 1), (5, 3), (20, 4)] {
-            screen(&app(), size.0, size.1);
+            let mut app = app("/home/me/src/app", LIST);
+            app.key(KeyEvent::from(KeyCode::Char('d')));
+            screen(&mut app, size.0, size.1);
         }
     }
 }

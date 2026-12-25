@@ -8,8 +8,9 @@ mod view;
 
 use app::{App, Request};
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event};
+use ratatui::crossterm::event;
 use std::io::{self, IsTerminal};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -26,17 +27,23 @@ fn main() -> io::Result<()> {
     #[cfg(unix)]
     signal_hook::flag::register(signal_hook::consts::SIGINT, Default::default())?;
 
-    let mut app = App::default();
+    let real = |path: io::Result<PathBuf>| path.and_then(|p| p.canonicalize());
+    let mut app = App {
+        default: std::env::var("DUNGEON_ENV").unwrap_or_else(|_| "default".into()),
+        cwd: real(std::env::current_dir())?,
+        home: real(std::env::home_dir().ok_or(io::ErrorKind::NotFound.into())).unwrap_or_default(),
+        ..App::default()
+    };
     // Each pass owns the screen until a command needs the terminal.
-    while let Request::Run { args, session } = ratatui::run(|t| interact(t, &mut app))? {
-        println!("$ dungeon {}", args.join(" "));
-        let ended = dungeon::run(&args);
-        match &ended {
-            Ok(status) if status.success() => {}
-            Ok(status) => println!("\ndungeon ended with {status}"),
-            Err(e) => println!("\ncould not run dungeon: {e}"),
+    while let Request::Run(action) = ratatui::run(|t| interact(t, &mut app))? {
+        println!("$ dungeon {}", action.args.join(" "));
+        let ended = dungeon::run(&action.args, action.dir.as_deref());
+        if let Err(e) = &ended {
+            // Quoted: a path can hold anything.
+            let dir = action.dir.unwrap_or_default();
+            println!("could not run dungeon in {dir:?}: {e}");
         }
-        if !session || !ended.is_ok_and(|s| s.success()) {
+        if action.pause || !ended.is_ok_and(|status| status.success()) {
             println!("\nPress Enter to go back.");
             io::stdin().read_line(&mut String::new())?;
         }
@@ -45,31 +52,29 @@ fn main() -> io::Result<()> {
 }
 
 fn interact(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<Request> {
-    let mut updates = refresh(app);
+    let updates = watch();
     loop {
         if let Ok(result) = updates.try_recv() {
             app.update(result);
         }
         terminal.draw(|frame| view::draw(frame, app))?;
-        if !event::poll(Duration::from_millis(200))? {
-            continue;
-        }
-        if let Event::Key(key) = event::read()?
-            && key.is_press()
+        if event::poll(Duration::from_millis(200))?
+            && let Some(key) = event::read()?.as_key_press_event()
+            && let Some(request) = app.key(key)
         {
-            match app.key(key) {
-                Some(Request::Refresh) if !app.loading => updates = refresh(app),
-                None | Some(Request::Refresh) => {}
-                Some(request) => return Ok(request),
-            }
+            return Ok(request);
         }
     }
 }
 
-/// List in the background: a slow engine must not freeze the keys.
-fn refresh(app: &mut App) -> mpsc::Receiver<Result<Vec<dungeon::Dungeon>, String>> {
-    app.loading = true;
+/// List now and every few seconds, off the main thread: a slow engine must not
+/// freeze the keys. It ends when the receiver is dropped.
+fn watch() -> mpsc::Receiver<Result<Vec<dungeon::Dungeon>, String>> {
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || tx.send(dungeon::list()));
+    std::thread::spawn(move || {
+        while tx.send(dungeon::list()).is_ok() {
+            std::thread::sleep(Duration::from_secs(5));
+        }
+    });
     rx
 }

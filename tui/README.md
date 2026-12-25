@@ -1,7 +1,8 @@
 # dungeon-tui (experiment)
 
-A small [Ratatui](https://ratatui.rs) interface for Dungeon: your dungeons on the
-left, the selected one's state, shared projects and options on the right.
+A small [Ratatui](https://ratatui.rs) interface for Dungeon. Choose a dungeon or one
+of its projects on the left; the right shows its state, what it can reach on your
+machine, and the keys that apply to it now.
 
 It reads `dungeon list --json` and runs the `dungeon` command for everything else,
 in the same terminal, so prompts, progress and confirmations are Dungeon's own. It
@@ -23,14 +24,19 @@ cargo build --release --locked --manifest-path tui/Cargo.toml
 PATH="$PWD/target/release:$PATH" tui/target/release/dungeon-tui
 ```
 
-| Key | Runs |
-| --- | --- |
-| `Enter` | `dungeon -d NAME`: opens your harness, for the directory you started in |
-| `s` `i` `c` | `shell`, `status`, `connect` |
-| `u` `d` `r` | `up`, `down`, `recreate` (the last two ask first) |
-| `x` | `destroy`, which asks you to type `yes` |
-| `g` `q` | refresh the list, quit |
+| Key | What it does | Runs |
+| --- | --- | --- |
+| `Enter` | Open your agent, in the selected project | `dungeon -d NAME` |
+| `s` | Open a shell, in the selected project | `shell` |
+| `c` | Connect an editor or SSH client | `connect` |
+| `a` | Share the directory you started in and open it | `dungeon -d NAME .` |
+| `r` | Apply configuration changes, when there are any | `recreate` |
+| `u` or `d` | Start or stop | `up` or `down` |
+| `i` | Full status and login help | `status` |
+| `x` | Delete | `destroy` |
 
-Arrow keys or `j`/`k` select. `*` marks a dungeon whose configuration changed since
-its container was created. The list refreshes when you come back from a command, not
-on a timer.
+Arrow keys or `j`/`k` select, and `q` quits. It starts on the project you are in, or
+on the dungeon plain `dungeon` would use. Stopping and recreating ask first. Sharing
+and deleting show Dungeon's own question, where you type `yes`. The list refreshes
+every five seconds. Copied projects are listed but cannot be selected, because
+Dungeon opens a project by its host directory.
