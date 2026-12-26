@@ -101,7 +101,10 @@ On another computer (macOS, Linux, or Git Bash on Windows), the command:
 
 1. sends that computer's Ed25519 public key to the dungeon through this host's
    SSH server, creating a key there first if it has none,
-2. writes `dungeon-NAME.COMPUTER.conf` and `.known_hosts` in its `~/.ssh` and
+2. checks that the computer can log in to this host without a password, which desktop
+   apps need. If not, it offers to add the key to your account here with `ssh-copy-id`.
+   That key then opens your whole account on this host, not only the dungeon,
+3. writes `dungeon-NAME.COMPUTER.conf` and `.known_hosts` in its `~/.ssh` and
    adds one `Include` line to `~/.ssh/config`.
 
 If that computer already uses the name for a dungeon elsewhere, it stops and says so.
@@ -110,7 +113,8 @@ On the dungeon's own computer the short `dungeon-NAME` works as well.
 It tries this host's DNS name first, if it has one that resolves back to it, and
 then its IP address. The dungeon's own SSH port stays on host loopback. Running it again is safe,
 and refreshes the port and host key. To undo it, delete the two files there and run
-`dungeon -d NAME key --clear-extra` here, which revokes every added key.
+`dungeon -d NAME key --clear-extra` here, which revokes every added key. If you let it
+add the key to your account, also remove that line from `~/.ssh/authorized_keys` here.
 
 Other destinations, usable in scripts:
 

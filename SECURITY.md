@@ -165,6 +165,9 @@ host shell commands. Configuration and engine output are never evaluated.
   `~/.ssh` and sends the public key through the host's own SSH server to
   `key --add -`. It publishes no port and copies no private key. The guest host key
   is pinned; that computer's SSH checks the host's own key as usual.
+  If this host still wants a password from that computer, the command offers, after a
+  typed yes, to add its key to the user's account here with `ssh-copy-id`. That is a full
+  login to the account, as the prompt says, and `key --clear-extra` does not revoke it.
   A DNS name is used only if it is a plain host name that resolves back to the
   host's address, and a wrong answer still meets that SSH host key check.
 - Over SSH, guest programs can write to the clipboard of the connecting computer

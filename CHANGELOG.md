@@ -5,6 +5,9 @@
 - SSH names include the computer, as in `dungeon-default.xps15`, so apps can use dungeons
   on several computers. Connections set up before keep working; run `dungeon connect`
   again for the new name. The prompt shows it after the next `dungeon reload`.
+- The `connect remote` command checks that this host accepts the other computer's key
+  without a password, and offers to set that up. Before, it could say `Connected` while
+  desktop apps could not connect.
 - Windows 11, new: `dungeon.exe` sets up its own WSL
   distribution and runs the same commands there, with Windows paths. See the
   [guide](docs/guide.md#windows).

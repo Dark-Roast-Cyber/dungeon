@@ -202,9 +202,11 @@ fn render(env: &Env, host_key: &str, targets: &[String], exe: &str, folder: &str
         r#"key="$dir/id_ed25519"
 if [ ! -e "$key" ] && [ ! -e "$key.pub" ]; then
   echo "This computer has no Ed25519 SSH key yet. Creating one."
+  echo "Press Enter for no passphrase. With one, desktop apps need an SSH agent."
   ssh-keygen -t ed25519 -f "$key"
 fi
-if [ -e "$key.pub" ]; then pub=$(cat "$key.pub"); else pub=$(ssh-keygen -y -f "$key"); fi
+if [ ! -e "$key.pub" ]; then pub=$(ssh-keygen -y -f "$key"); echo "$pub" > "$key.pub"; fi
+pub=$(cat "$key.pub")
 if [ -e "$dir/{alias}.conf" ] && ! grep -qsxF "{alias} {host_key}" "$dir/{alias}.known_hosts"; then
   old=$(sed -n "s/^  ProxyJump //p" "$dir/{alias}.conf")
   case " {targets} " in
@@ -224,7 +226,25 @@ for target in {targets}; do
   if [ "$code" = 0 ]; then jump=$target; break; fi
   if [ "$code" != 255 ]; then echo "The dungeon host refused the key."; exit 1; fi
 done
-if [ -z "$jump" ]; then echo "Could not log in to the dungeon host over SSH."; exit 1; fi
+if [ -z "$jump" ]; then
+  echo "Could not log in to the dungeon host over SSH. After several failed logins it may"
+  echo "refuse this computer for a short while; then wait a minute and run this again."
+  exit 1
+fi
+unattended() {{ ssh -n -o BatchMode=yes -o ConnectTimeout=5 "$jump" true >/dev/null 2>&1; }}
+login=yes
+if ! unattended; then
+  login=
+  echo
+  echo "Desktop apps cannot type a password, and logging in to $jump needs one."
+  echo "This computer can use its SSH key instead. The key then opens your whole account"
+  echo "there, like your password does, not only the dungeon."
+  printf "Type yes to allow it: "
+  read -r answer || answer=
+  if [ "$answer" = yes ] && ssh-copy-id -i "$key.pub" "$jump" >/dev/null && unattended; then
+    login=yes
+  fi
+fi
 echo "{alias} {host_key}" > "$dir/{alias}.known_hosts"
 cat > "$dir/{alias}.conf" <<END
 Host {alias}
@@ -244,9 +264,19 @@ END
     );
     quoted(
         name,
-        &(body + &include("~/.ssh/dungeon-*.conf") + &finish(env, folder)),
+        &(body + &include("~/.ssh/dungeon-*.conf") + &finish(env, folder) + UNATTENDED),
     )
 }
+
+/// Last, so it is not lost above the list of apps. It does not try again: SSH servers
+/// briefly refuse a computer after a few failed logins.
+const UNATTENDED: &str = r#"if [ -z "$login" ]; then
+  echo
+  echo "Desktop apps cannot connect yet: logging in to $jump still asks for something."
+  echo "If your SSH key has a passphrase, run ssh-add. Otherwise run this again and type yes."
+  exit 1
+fi
+"#;
 
 #[cfg(test)]
 mod tests {
@@ -260,7 +290,14 @@ case "$*" in
   *name.example.test*) cat >/dev/null; exit 255 ;;
   *"key --add -"*) cat > "$HOME/received"; exit "$(cat "$HOME/code" 2>/dev/null || echo 0)" ;;
   *whoami*) echo dungeon ;;
+  *BatchMode=yes*) [ ! -e "$HOME/password" ] ;;
 esac
+"#;
+
+    /// Once the key is copied, no password is needed.
+    const COPY_ID: &str = r#"#!/bin/sh
+echo "$*" > "$HOME/copied"
+rm "$HOME/password"
 "#;
 
     fn script(port: u16) -> String {
@@ -290,12 +327,18 @@ esac
     }
 
     fn run(home: &Path, script: &str) -> (bool, String) {
+        answer(home, script, "")
+    }
+
+    fn answer(home: &Path, script: &str, typed: &str) -> (bool, String) {
+        let stdin = home.join("typed");
+        std::fs::write(&stdin, typed).unwrap();
         let path = format!("{}:/usr/bin:/bin", home.join("bin").display());
         let out = Command::new("sh")
             .args(["-c", script])
             .env("HOME", home)
             .env("PATH", path)
-            .stdin(std::process::Stdio::null())
+            .stdin(std::fs::File::open(stdin).unwrap())
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout).into_owned()
@@ -303,17 +346,52 @@ esac
         (out.status.success(), text)
     }
 
+    /// A home with fake SSH commands and a public key.
+    fn laptop() -> tempfile::TempDir {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        std::fs::create_dir(home.join(".ssh")).unwrap();
+        std::fs::create_dir(home.join("bin")).unwrap();
+        for (name, text) in [("bin/ssh", SSH), ("bin/ssh-copy-id", COPY_ID)] {
+            std::fs::write(home.join(name), text).unwrap();
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(home.join(name), mode).unwrap();
+        }
+        let key = home.join(".ssh/id_ed25519.pub");
+        std::fs::write(key, "ssh-ed25519 AAAAlaptop me\n").unwrap();
+        temp
+    }
+
+    #[test]
+    fn pasted_command_offers_a_login_without_a_password() {
+        let home = laptop();
+        let home = home.path();
+        let copied = home.join("copied");
+
+        // Already possible: nothing to ask.
+        let (ok, text) = run(home, &script(42001));
+        assert!(ok && !text.contains("Type yes"), "{text}");
+
+        // Declined: terminals work, and the end says apps do not.
+        std::fs::write(home.join("password"), "").unwrap();
+        let (ok, text) = answer(home, &script(42001), "y\n");
+        assert!(!ok && text.contains("your whole account"), "{text}");
+        let (_, end) = text.split_once("Connected. Open").unwrap();
+        assert!(end.contains("Desktop apps cannot connect yet"), "{text}");
+        assert!(!copied.exists());
+
+        let (ok, text) = answer(home, &script(42001), "yes\n");
+        assert!(ok && !text.contains("cannot connect yet"), "{text}");
+        let args = std::fs::read_to_string(copied).unwrap();
+        let key = home.join(".ssh/id_ed25519.pub");
+        assert_eq!(args, format!("-i {} me@192.0.2.2\n", key.display()));
+    }
+
     #[test]
     fn pasted_command_falls_back_to_the_address_and_can_run_again() {
-        let home = tempfile::tempdir().unwrap();
+        let home = laptop();
         let home = home.path();
         let dir = home.join(".ssh");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::create_dir(home.join("bin")).unwrap();
-        std::fs::write(home.join("bin/ssh"), SSH).unwrap();
-        std::fs::set_permissions(home.join("bin/ssh"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
-        std::fs::write(dir.join("id_ed25519.pub"), "ssh-ed25519 AAAAlaptop me\n").unwrap();
         std::fs::write(dir.join("config"), "Host other\n  User x\n").unwrap();
         let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
 

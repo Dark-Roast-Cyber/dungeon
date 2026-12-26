@@ -587,3 +587,9 @@ and does not restart `unless-stopped` containers; `setup.sh` handles both.
 Not exercised: signing in to Windows after a restart, days of use, sleep, OpenCode
 Desktop, VS Code, an agent's sign-in, other WSL distributions next to it, the WSL
 install command in a desktop terminal, and the `Windows live` workflow.
+
+The `connect remote` command was run on 2026-12-26 on a terminal in an Ubuntu 26.04
+container with a real SSH server that accepts passwords, on ports 22 and 2200: declining and
+accepting the key login, running again without a password, and a key with a passphrase.
+This found that repeated checks made the server refuse the computer for a while, so the
+command now checks once. Not run in Git Bash.
