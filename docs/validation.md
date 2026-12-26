@@ -592,4 +592,11 @@ The `connect remote` command was run on 2026-12-26 on a terminal in an Ubuntu 26
 container with a real SSH server that accepts passwords, on ports 22 and 2200: declining and
 accepting the key login, running again without a password, and a key with a passphrase.
 This found that repeated checks made the server refuse the computer for a while, so the
-command now checks once. Not run in Git Bash.
+command now checks once.
+
+It was then run over the network on macOS 27.2 and in Git Bash on Windows 11, against a new
+dungeon behind a temporary SSH login on its host. Accepting worked on both, and declining
+was tried in Git Bash. Afterwards the system's own `ssh` (`ssh.exe` on Windows) reached the
+dungeon without asking for anything. No desktop app was opened.
+
+The dungeon on that Windows computer was still running after two days and 20 hours.
