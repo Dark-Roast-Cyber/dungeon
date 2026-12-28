@@ -13,6 +13,7 @@ pub(super) const STOP_SERVE: &str = r#"pid="$HOME/.dungeon/opencode-serve.pid"
 kill "$(cat "$pid")" 2>/dev/null || true
 rm -f "$pid""#;
 
+#[cfg(unix)]
 pub(super) fn client_path() -> Result<PathBuf> {
     Ok(crate::env::root()?.join("client/bin/opencode"))
 }
