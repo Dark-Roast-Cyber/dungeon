@@ -10,6 +10,7 @@ does not apply.
 
 - **Linux**: Fedora 44, rootless Podman 5.8, SELinux enforcing.
 - **Docker**: 29.1.3, rootful, in a disposable Ubuntu 26.04 system. Never as a daily engine.
+- **In CI**: Docker CE and rootless Podman on GitHub's Ubuntu runner, on every change.
 - **Windows**: Windows 11 Pro x64 with WSL 3.0.5, one computer, an administrator account.
 
 | What | Linux | Docker | Windows |
@@ -23,7 +24,8 @@ does not apply.
 | `stop`, then `ssh` starts it again | 2026-12-28 | No | No |
 | SSH with Dungeon's key, key rotation | 2026-12-27 | 2026-12-27 | 2026-12-23, no rotation |
 | Your own SSH key: add, use, revoke | 2026-12-27 | No | No |
-| `tunnel` | 2026-12-27 | No | No |
+| `tunnel`, also to a server on `::1` | 2026-12-28 | In CI | No |
+| Git guard, process limit, no capabilities (`scripts/live-check.sh`) | 2026-12-28 | In CI | No |
 | Sharing `~/.config/opencode` live | 2026-12-22 | No | 2026-12-27, read-only |
 | `import opencode`, with a broken plugin | 2026-12-27 | No | No |
 | An agent writes, runs and tests code | 2026-12-27, OpenCode | No | 2026-12-23, a shell command only |
@@ -85,7 +87,8 @@ Worth knowing before changing these parts:
 ## Automated checks
 
 CI runs formatting, Clippy with warnings denied, the Rust and Node tests, native builds for
-four targets and the npm packaging. `tests/cli.rs` and `tests/windows.rs` run the real
+four targets and the npm packaging. Its `live-guest` jobs create a real dungeon with Podman
+and with Docker CE and read its settings back from the engine and from inside. `tests/cli.rs` and `tests/windows.rs` run the real
 program against fake `podman`, `docker`, `ssh` and `wsl.exe` programs. They check the
 commands Dungeon runs and the state it keeps. They say nothing about a real engine, an app
 or how well a container isolates.

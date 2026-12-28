@@ -43,7 +43,7 @@ Messages use the left column.
 
 Treat project configuration, paths, logs, and tool output as untrusted. Never evaluate host shell snippets from them. No automatic host-home sharing, engine sockets, native auth/session database synchronization, privilege expansion, or policy widening. Mounts are explicit only.
 
-Represent new options as closed, typed fields in the existing private `config.json` or the user's `defaults.json`. Show the effective changes for review before applying them. Project content cannot authorize any change. Include changes to container creation arguments in the existing spec digest so drift requires an explicit `recreate`.
+Represent new options as closed, typed fields in the existing private `config.json` or the user's `defaults.json`. Show the effective changes for review before applying them. Project content cannot authorize any change. Include changes to container creation arguments in the existing spec digest so drift requires an explicit `reload`.
 
 Reviewed OpenCode imports copy only allowlisted static entries into an approved private snapshot mounted read-only; credentials, auth.json and native databases are never copied. Logins and sessions stay guest-owned in the home volume. Keep exclusions and guest-writable state separate; never extend imports to credentials, host write-back, or arbitrary mounts. See SECURITY.md for the bounded contract. SSH stays loopback-only and key-only.
 

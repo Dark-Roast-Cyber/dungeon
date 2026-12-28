@@ -49,7 +49,6 @@ case "$1" in
         cat "$s/stdin" "$s/copied" 2>/dev/null | grep -qxF -- "$key" ;;
       *"auth login"*|*"login --device-auth"*) [ ! -e "$s/login-failed" ] || exit 17 ;;
       *"opencode --version"*) echo "opencode v2.6.3" ;;
-      */proc/net/tcp6*) [ ! -e "$s/v6-only" ] || echo 6 ;;
       *"failed to load plugin"*) [ ! -e "$s/plugin-failed" ] || echo '     25 /home/me/.config/opencode/plugins/host.js' ;;
       *ssh_host_ed25519_key.pub*) echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQ9bVbVf3H8a0gq1n1k2P3d9jvX0bJkYw9fX7bH5S2c dungeon-guest" ;;
       *"for h in opencode"*) printf 'opencode|unknown|2.5.1\nclaude|no|2.1.0 (Claude Code)\ncodex|missing|\n' ;;

@@ -92,7 +92,11 @@ pub(crate) fn run() -> Result<i32> {
             projects,
             image,
             ssh_port,
-        } => init(&name, engine, projects, image, ssh_port),
+            pids_limit,
+            git_guard,
+        } => init(
+            &name, engine, projects, image, ssh_port, pids_limit, git_guard,
+        ),
         Cmd::List => list(),
         Cmd::Config { change } => configure(change),
         Cmd::Status { outdated: true, .. } => outdated(),
@@ -350,7 +354,8 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             ssh::ensure_name(env)?;
             print!("{}", ssh::render_config(env));
             eprintln!(
-                "Written to {}. For VS Code or plain `ssh {}`, add this line to your SSH config:\n  Include {}\n\
+                "Written to {}. For VS Code or plain `ssh {}`, add this line near the top\n\
+                 of your SSH config, before any Host or Match block:\n  Include {}\n\
                  For a client that uses your own key, run {}.",
                 ssh::config_path(env).display(),
                 ssh::name(env),
@@ -398,7 +403,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             let shared = crate::env::root()?.join("ssh_config");
             let setup = format!(
                 "VS Code needs the Remote - SSH extension and one of these (Dungeon edits neither):\n  \
-                 add `Include {shared}` to ~/.ssh/config, or\n  \
+                 add `Include {shared}` near the top of ~/.ssh/config, before any Host block, or\n  \
                  set the Remote.SSH: Config File setting to {shared}\n\
                  then connect to host {}.",
                 ssh::name(env),
@@ -421,7 +426,6 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         Cmd::Tunnel { port, local_port } => {
             require_ssh(env)?;
             let local = local_port.unwrap_or(port);
-            let target = ssh::loopback_target(&guest, port);
             eprintln!(
                 "Forwarding 127.0.0.1:{local} on this computer to port {port} in the dungeon. Press Ctrl-C to stop."
             );
@@ -432,7 +436,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
                     "-o".into(),
                     "ExitOnForwardFailure=yes".into(),
                     "-L".into(),
-                    format!("127.0.0.1:{local}:{target}:{port}"),
+                    format!("127.0.0.1:{local}:localhost:{port}"),
                 ],
             )
         }

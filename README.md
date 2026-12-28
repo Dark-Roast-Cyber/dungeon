@@ -87,7 +87,9 @@ containers. See [installation and removal](docs/distribution.md).
    its own.
 
 **Live access lets the agent edit your host files immediately.** That is the
-default. Two other modes keep the host files out of reach:
+default, and it includes `.git`, whose settings and hooks your own Git runs. For a
+repository you don't trust, see the [Git guard](docs/guide.md#repositories-you-dont-trust).
+Two other modes keep the host files out of reach:
 
 | Access | Command | Where edits go |
 | --- | --- | --- |

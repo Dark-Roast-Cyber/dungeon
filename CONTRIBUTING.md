@@ -31,7 +31,9 @@ cargo clippy --locked --target x86_64-pc-windows-gnu -- -D warnings
 The `Windows live` workflow runs it on a real Windows with WSL.
 
 Changes to `image/` or engine arguments also need a live check on a real engine,
-recorded in [validation](docs/validation.md).
+recorded in [validation](docs/validation.md). `scripts/live-check.sh podman|docker
+[dungeon binary]` creates a throwaway guest, reads its effective settings back
+and destroys it; CI runs it for both engines.
 
 ## Messages
 

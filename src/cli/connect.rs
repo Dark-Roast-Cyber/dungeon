@@ -88,7 +88,7 @@ pub(super) fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
         if !import::confirm(&format!("Type yes to create dungeon {name:?}: "))? {
             return Err(Error::new("cancelled; nothing changed"));
         }
-        create(name, None, vec![], None, None)?;
+        create(name, None, vec![], None, None, None, false)?;
     }
     let env = Env::load(name)?;
     let guest = Guest::new(&env);

@@ -21,9 +21,11 @@ for host port conflicts ([#61](https://github.com/Dark-Roast-Cyber/dungeon/issue
 ## Next
 
 1. **Docker on a real host.** The lifecycle passed with Docker 29.1 inside a disposable
-   Ubuntu system; a host with Docker as its daily engine has not been tried.
+   Ubuntu system, and CI checks a Docker CE dungeon's settings, Git guard and preview on
+   every change (`scripts/live-check.sh`). A host with Docker as its daily engine has not
+   been tried.
 2. **Real login persistence.** Complete a vendor login for each harness, then
-   `recreate` and `update system`, and confirm the guest stays authenticated.
+   `reload` and `update`, and confirm the guest stays authenticated.
    Check browser callback forwarding with real providers, cancellation and
    occupied ports. Confirm temporary forwards close. Never log callback URLs.
 3. **Native remote clients ([#30](https://github.com/Dark-Roast-Cyber/dungeon/issues/30)).**
