@@ -303,11 +303,8 @@ fn copy(source: &Path, selection: &Selection, staging: &Path) -> Result<()> {
         }
         crate::env::write_private(&target, &bytes)?;
         if executable {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&target, fs::Permissions::from_mode(0o700))?;
-            }
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o700))?;
         }
     }
     Ok(())
@@ -322,6 +319,7 @@ fn read_no_follow(root: &Path, rel: &Path) -> Result<Vec<u8>> {
 fn read_with_mode(root: &Path, rel: &Path) -> Result<(Vec<u8>, bool)> {
     use crate::copy::{fd_path, open_dir, open_file};
     use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
     let mut parent = open_dir(root)?;
     for part in rel.parent().expect("selected relative file").iter() {
         parent = open_dir(&fd_path(&parent).join(part))?;
@@ -335,11 +333,7 @@ fn read_with_mode(root: &Path, rel: &Path) -> Result<(Vec<u8>, bool)> {
     }
     let mut bytes = Vec::new();
     file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
-    #[cfg(unix)]
-    let executable = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o100 != 0;
-    #[cfg(not(unix))]
-    let executable = false;
-    Ok((bytes, executable))
+    Ok((bytes, meta.permissions().mode() & 0o100 != 0))
 }
 
 pub(crate) fn confirm(prompt: &str) -> Result<bool> {
