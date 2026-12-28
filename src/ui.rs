@@ -60,7 +60,7 @@ pub(crate) fn banner() {
     }
     eprintln!(
         "{}",
-        paint(DIM, "A persistent guest for your coding agents.")
+        paint(DIM, "A persistent container for your coding agents.")
     );
 }
 
@@ -70,11 +70,34 @@ pub(crate) fn section(title: &str) {
 }
 
 pub(crate) fn kv(key: &str, value: impl Display) {
-    eprintln!("  {}  {value}", paint(DIM, format!("{key:<6}")));
+    eprintln!("  {}  {value}", paint(DIM, format!("{key:<10}")));
+}
+
+/// `1 file`, `2 files`.
+pub(crate) fn count(n: impl TryInto<u64>, noun: &str) -> String {
+    let n = n.try_into().unwrap_or(u64::MAX);
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
 }
 
 pub(crate) fn note(text: &str) {
     eprintln!("{} {text}", paint(DIM, "note:"));
+}
+
+static LATER: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// A note that is not urgent: shown after everything else, once the agent has
+/// closed, instead of scrolling past before it opens.
+pub(crate) fn later(text: &str) {
+    if let Ok(mut notes) = LATER.lock() {
+        notes.push(text.into());
+    }
+}
+
+pub(crate) fn flush_later() {
+    let notes = LATER.lock().map(|mut n| std::mem::take(&mut *n));
+    for text in notes.unwrap_or_default() {
+        note(&text);
+    }
 }
 
 /// Continuation lines align under the first line's text.
@@ -98,7 +121,14 @@ pub(crate) fn failed(text: &str) {
 
 /// The top-level error line.
 pub(crate) fn error(message: impl Display) {
-    eprintln!("{} {message}", paint(RED, "dungeon:"));
+    let message = message.to_string();
+    // Errors with advice are sentences; end them like one.
+    let end = if message.contains(". ") && !message.ends_with(['.', ':', '?', '\n']) {
+        "."
+    } else {
+        ""
+    };
+    eprintln!("{} {message}{end}", paint(RED, "dungeon:"));
 }
 
 pub(crate) fn command(text: &str) -> String {
@@ -135,6 +165,12 @@ pub(crate) fn clean(text: &str) -> String {
         .collect()
 }
 
+/// One indented, cleaned line per item.
+pub(crate) fn clean_lines(items: &[String]) -> String {
+    let lines: Vec<String> = items.iter().map(|i| format!("  {}", clean(i))).collect();
+    lines.join("\n")
+}
+
 fn size(bytes: u64) -> String {
     match bytes {
         0..1024 => format!("{bytes} B"),
@@ -143,8 +179,9 @@ fn size(bytes: u64) -> String {
     }
 }
 
-/// Everything shown before a configuration import is approved. Every copied
-/// file is listed; nothing is collapsed.
+/// Everything shown before a configuration import is approved. Document
+/// files (`DOCUMENTS`) outside `listed` entries are counted per directory;
+/// every other file is listed, and `--verbose` lists them all.
 pub(crate) struct Review<'a> {
     pub title: &'a str,
     pub source: &'a Path,
@@ -152,30 +189,39 @@ pub(crate) struct Review<'a> {
     pub entries: &'a [String],
     pub files: &'a [(PathBuf, u64)],
     pub skipped: &'a [String],
+    /// Directory entries whose files are always listed in full.
+    pub listed: &'a [&'a str],
     /// (label, names, guidance) for entries left out unless named explicitly.
     pub omitted: (&'a str, &'a [String], &'a str),
     pub notes: &'a [&'a str],
     pub warnings: &'a [&'a str],
 }
 
+const DOCUMENTS: &[&str] = &["md", "json", "jsonc", "yaml", "yml", "txt"];
+
+fn document(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| DOCUMENTS.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
 pub(crate) fn review(r: &Review<'_>) {
-    section("Configuration review");
-    eprintln!("{}", r.title);
-    eprintln!();
-    kv("From", clean(&r.source.display().to_string()));
+    section(r.title);
+    kv("From", crate::env::tilde(r.source));
     kv("To", r.destination);
     eprintln!();
     let total: u64 = r.files.iter().map(|(_, bytes)| bytes).sum();
     eprintln!(
-        "{}  {} files, {}",
+        "{}  {}, {}",
         paint(ACCENT, "Copy"),
-        r.files.len(),
+        count(r.files.len(), "file"),
         size(total)
     );
     let line = |bytes: u64, indent: &str, path: &Path| {
         let size = paint(DIM, format!("  {:>9}", size(bytes)));
         eprintln!("{size}  {indent}{}", clean(&path.display().to_string()));
     };
+    let mut collapsed = false;
     for entry in r.entries {
         let files: Vec<_> = r
             .files
@@ -189,10 +235,35 @@ pub(crate) fn review(r: &Review<'_>) {
             continue;
         }
         let heading = paint(ACCENT, format!("{}/", clean(entry)));
-        eprintln!("  {heading} ({})", files.len());
-        for (path, bytes) in files {
+        let full = verbose() || r.listed.contains(&entry.as_str());
+        let (counted, shown): (Vec<_>, Vec<_>) = files
+            .iter()
+            .copied()
+            .partition(|(path, _)| !full && document(path));
+        if counted.is_empty() {
+            eprintln!("  {heading} ({})", files.len());
+        } else {
+            let bytes: u64 = files.iter().map(|(_, bytes)| bytes).sum();
+            eprintln!("  {heading} ({}, {})", files.len(), size(bytes));
+            collapsed = true;
+        }
+        for (path, bytes) in shown {
             line(*bytes, "  ", path.strip_prefix(entry).unwrap_or(path));
         }
+        if !counted.is_empty() {
+            let text = format!("{} not listed", count(counted.len(), "document"));
+            eprintln!("               {}", paint(DIM, text));
+        }
+    }
+    if collapsed {
+        eprintln!();
+        eprintln!(
+            "{}",
+            paint(
+                DIM,
+                "Documents are only counted. `dungeon --verbose ...` lists every file."
+            )
+        );
     }
     if !r.skipped.is_empty() {
         eprintln!();

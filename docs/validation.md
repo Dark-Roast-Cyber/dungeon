@@ -382,3 +382,204 @@ command on stdout. OpenSSH connected as `dungeon` using that configuration.
 OpenCode's upstream Desktop SSH parser accepts `-F` and passes it to OpenSSH
 (`packages/desktop/plugins/ssh/command.js`, dev branch). The installed GUI's
 add-server flow was not tested.
+
+### Setup friction pass (2026-12-20)
+
+31 unit, 21 CLI and 3 install-helper tests and 11 Node tests passed, with
+formatting and warnings-denied Clippy. The synthetic CLI tests cover the
+SSH-session sign-in text, the `[::1]` tunnel target, the import follow-up
+lines without a terminal, and the note naming another dungeon that mounts
+the current directory. A unit test covers skipped hidden and cache directories.
+
+On Fedora with rootless Podman and an existing guest, a Node HTTP server
+listened only on guest `[::1]:18555`. `tunnel 18555 --local-port 28555`
+reported the `[::1]` target and a host request returned the marker. A port
+with no listener kept the `127.0.0.1` target. A real 85-file configuration
+review listed `.github`, `.opencode` and `.ruff_cache` as skipped, and
+declining changed nothing.
+
+Not exercised live: the interactive recreate prompt after `import`, the
+SSH-session sign-in text with a real provider, and a wildcard IPv6 listener.
+
+### Drift review, directory dungeons and remote Desktop setup (2026-12-21)
+
+31 unit, 21 CLI and 3 install-helper tests and 11 Node tests passed, with
+formatting and warnings-denied Clippy. The synthetic CLI tests cover the
+`created.json` record, `import --add`, the collapsed and `--verbose` review,
+the recorded directory dungeon with `-d` and `DUNGEON_ENV` precedence, and
+the `connect opencode --remote` block on stdout.
+
+On Fedora with rootless Podman and an isolated configuration directory, a
+disposable dungeon was started and a read-only project added. Under a
+pseudo-terminal, `dungeon` showed the one added mount argument and, after
+`no`, stopped with the existing `recreate` error. With `created.json`
+removed it listed the complete new arguments. `connect opencode --remote`
+with a synthetic `SSH_CONNECTION` printed the block and the pinned key line.
+The dungeon was destroyed.
+
+Not exercised: accepting the drift prompt, an SSH connection through the
+printed `ProxyJump` block, and OpenCode Desktop accepting the alias.
+
+In an existing guest with imported plugins, OpenCode 2.6.6 logged "failed to
+load plugin" for one plugin that imports an absolute host path. The other
+imported plugins logged no load failure. Their behavior was not checked.
+
+### Copy write-back and doctor (2026-12-21)
+
+32 unit, 22 CLI and 3 install-helper tests and 11 Node tests passed, with
+formatting and warnings-denied Clippy. One CLI run failed once in the
+unrelated engine auto-selection test and passed on three reruns.
+
+A unit test covers write-back with synthetic files: modified, added and
+deleted files applied; a host-changed file reported as a conflict; `.git`,
+a credential-like name and symlinks skipped; a directory replaced by a
+symlink not treated as deletions; content swapped after review refused; and
+the baseline advancing. The CLI tests cover `diff`, approval, `apply --yes`,
+a conflict exit status, baseline removal with the copy, and the safe-mode
+flow: `--safe PATH`, reopening from the directory with a host change brought
+in, `status` counts and `discard`. The interactive offer after a session was
+not exercised.
+
+`doctor` ran against two existing rootless Podman guests. It reported one
+plugin load failure in each and configuration drift in one, and made no
+engine lifecycle call in the synthetic test. Write-back was not exercised
+against a guest that had modified a mounted copy.
+
+Safe mode then ran against a disposable rootless Podman guest: a guest
+process modified, added and deleted files and planted a symlink in a mounted
+copy; `diff` listed the three changes and skipped the symlink, `apply --yes`
+wrote them, reopening brought a host edit into the copy, and `discard`
+removed it. The typed-`yes` prompts were not exercised.
+
+### Reload, running sessions and restart policy (2026-12-22)
+
+33 unit, 24 CLI and 3 install-helper tests and 11 Node tests passed, with
+formatting and warnings-denied Clippy.
+
+On Fedora with rootless Podman 5.8.11 and OpenCode 2.6.7, under a
+pseudo-terminal with a disposable dungeon: `dungeon -y PATH` created it and
+opened OpenCode without a prompt. After that terminal closed, `reload --quick -y`
+listed the leftover client and asked; `no` changed nothing and `yes` replaced the
+container in 2.3 seconds with the service running again. With only the idle
+service running it did not ask. A full `reload` took 46 seconds, including a
+33-second image build before the old guest stopped. `update` replaced the
+service process. Accepting and declining a settings change both worked.
+Podman's `should-start-on-boot` filter listed the running guest and not the
+stopped one.
+
+Not exercised: an actual host reboot, accepting the start-at-boot offer, an agent
+working in OpenCode during `reload`, and OpenCode Desktop reconnecting.
+
+### Connecting Desktop from another computer (2026-12-22)
+
+36 unit, 24 CLI and 3 install-helper tests passed, with formatting and
+warnings-denied Clippy. A unit test runs the printed command against a fake
+`ssh`: address fallback, a refused key changing nothing, and a second run
+replacing the port without repeating the `Include`. CLI tests cover the DNS name
+order and rejection of names that resolve elsewhere or are not host names.
+
+On Fedora with rootless Podman, `dungeon` under a pseudo-terminal offered the
+connection and then opened OpenCode. The printed command was pasted into an
+interactive Bash in a separate container acting as the other computer, with a
+temporary `sshd` on the host. It authorized the key through the DNS name, logged
+in to the guest through `ProxyJump`, and kept the existing SSH config. A second
+run with an unresolvable name used the IP address. Everything was removed.
+
+Not exercised: a separate physical computer, the host's own `sshd`, macOS, Git
+Bash on Windows, a passphrase-protected or newly created key, and OpenCode
+Desktop itself accepting the server name.
+
+### Connecting every agent, and tmux sessions (2026-12-22)
+
+36 unit, 24 CLI and 3 install-helper tests passed, with formatting and
+warnings-denied Clippy.
+
+On Fedora with rootless Podman and tmux 3.5a in the guest, the `connect remote`
+command was pasted into a container acting as the other computer, through a
+temporary `sshd`. It listed the three installed agents. With an unknown terminal
+type (`xterm-ghostty`), `dungeon-session` opened Claude Code and Codex to their
+sign-in screens in the project folder. After the connection was killed, each process
+kept running, and the same command returned to it. `reload` listed both sessions and
+refused without a terminal. In tmux with the shipped configuration, a mouse
+selection and a program's own OSC 52 sequence both reached the outer terminal as OSC 52,
+including non-ASCII text, and a bracketed paste arrived.
+
+Not exercised: Claude Desktop, ChatGPT Desktop, OpenCode Desktop or VS Code using the
+name; a graphical terminal placing the text on a real clipboard; signed-in agents;
+running the `connect local` command, which would edit `~/.ssh`.
+
+### Reworded messages (2026-12-23)
+
+41 unit, 36 CLI and 3 install-helper tests passed, with formatting and warnings-denied
+Clippy. On Fedora with rootless Podman, sharing, a declined share, a read-only share
+applied with `reload`, the settings import review, sharing a settings folder, `status`,
+`doctor` and `destroy` were read on a pseudo-terminal with a disposable dungeon.
+
+Not exercised live: the reworded safe mode, sign-in and `update` messages.
+
+### Default dungeon, completion and review fixes (2026-12-23)
+
+41 unit, 36 CLI and 3 install-helper tests passed, with formatting and warnings-denied
+Clippy.
+
+On Fedora with rootless Podman and OpenCode 2.6.7, a disposable dungeon was driven through
+a pseudo-terminal: agent menu, sharing the current folder, image build, skipped sign-in and
+OpenCode opening in the shared folder at its host path. `dungeon update` then rebuilt the
+image and updated the agent on that running dungeon in under a minute, and OpenCode's
+service was running again afterwards. Zsh completed commands, dungeon names and options.
+
+The adversarial review's fixes and the split of `src/cli.rs` came after that run and are
+covered by the synthetic-engine tests only.
+
+Not exercised: Bash and fish completion in a real shell, `update` with work running,
+linked dotfiles on a live engine, Docker, and desktop apps.
+
+### Simpler commands, status and first run (2026-12-23)
+
+41 unit, 31 CLI and 3 install-helper tests and 11 Node tests passed, with
+formatting and warnings-denied Clippy.
+
+On Fedora with rootless Podman and OpenCode 2.6.7, using a temporary host home and a
+pseudo-terminal, a first run chose an agent, shared the current folder, built, installed
+and opened OpenCode. `share --read-only` restarted the dungeon, blocked writes and
+brought OpenCode's service back. With a process running, `share -y` without a terminal saved
+the change without restarting, `reload` stopped nothing after `no`, and applied it after
+`yes`. `unshare` removed the folder from the guest. `--safe` opened a private copy.
+
+Not exercised: `update` against a live guest, `config boot` enabling anything on a real host,
+Docker, and desktop apps.
+
+### Guest home at the host path, and shared settings (2026-12-22)
+
+40 unit, 28 CLI and 3 install-helper tests and 11 Node tests passed, with
+formatting and warnings-denied Clippy.
+
+On Fedora with rootless Podman and OpenCode 2.6.7, using a temporary host home, a
+dungeon with one session was created by the previous build and moved with
+`reload --quick`. OpenCode's own folder list for `~` then included the project, which it
+had left out before; the session, guest files and Git worked. A synthetic
+`~/.config/opencode` was shared: edits appeared on both sides, the private service file
+was mounted over the shared one, and OpenCode's service ran. Removing both
+projects brought back the guest's own settings and removed the empty mount point. A
+full `reload` ran with image cleanup, and images used by other containers stayed.
+
+Not exercised: a real settings directory, whether the private service file survives a host
+rewrite, `opencode service set` in the guest, Docker, custom images, homes outside
+`/home`, and desktop apps.
+
+### Host paths in the guest, and plugin imports (2026-12-22)
+
+39 unit, 25 CLI and 3 install-helper tests and 11 Node tests passed, with
+formatting and warnings-denied Clippy.
+
+On Fedora with rootless Podman and OpenCode 2.6, a disposable dungeon was created
+with the previous build, with a Git worktree that failed in the guest and one
+OpenCode session. After a full `reload` with the new build, `git status` worked in the
+worktree, `~/PROJECT` and `/workspace/PROJECT` led to the project, and the
+session was listed under its old `/workspace` folder but not under the new path. Links
+survived a second reload. A real host selection of five plugins was imported: the one
+importing a host-only file was left out, the other four logged no load failure,
+and a skill script kept its executable bit.
+
+Not exercised: Docker, homes outside `/home`, safe copies at the host path in a live
+guest, and desktop apps using the new paths.

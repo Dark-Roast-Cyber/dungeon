@@ -26,6 +26,23 @@ recorded in [validation](docs/validation.md). `scripts/live-check.sh podman|dock
 [dungeon binary]` creates a throwaway guest, reads its effective settings back
 and destroys it; CI runs it for both engines.
 
+## Messages
+
+People read these while doing something else. Write for someone who has never seen the
+source:
+
+- Say what it means for them, not what the code did: "Agents edit your real files", not
+  "mounted read/write".
+- Say whose: "your folder" and "this computer" are theirs; "the dungeon's home" is not.
+- Never say they changed something when a new version did.
+- One word per thing: dungeon, agent, shared folder, safe copy, system image, sign in,
+  restart. Not guest, harness, mount, project, snapshot, host or recreate.
+- An error says what is wrong, then what to do, with the exact command.
+- Before a yes, say what changes, what is kept and what stops. Say something is done only
+  once it is.
+
+## Pull requests
+
 Keep changes independently reviewable. Include a concrete contract or failure mode
 when proposing abstractions, new engines or broader mounts. Never commit real
 credentials or personal session stores.

@@ -1,7 +1,7 @@
 //! The single container-engine command boundary. Every Podman/Docker invocation
 //! goes through `Engine::command`, which clears the inherited environment.
 
-use crate::env::{Env, GUEST_HOME, Mode};
+use crate::env::{Env, Mode, guest_home};
 use crate::{Error, Result, ui};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -11,10 +11,15 @@ use std::time::{Duration, Instant};
 
 pub(crate) const LABEL_ENV: &str = "dev.dungeon.env";
 pub(crate) const LABEL_SPEC: &str = "dev.dungeon.spec";
+/// Image label naming the guest home it was built for.
+const LABEL_HOME: &str = "dev.dungeon.home";
+const IMAGE: &str = "localhost/dungeon-guest";
 const GUEST_SSH_PORT: u16 = 2222;
 const CONTAINERFILE: &str = include_str!("../image/Containerfile");
 const SSHD_CONFIG: &str = include_str!("../image/sshd_config");
 const ENTRYPOINT: &str = include_str!("../image/entrypoint");
+const SESSION: &str = include_str!("../image/session");
+const TMUX_CONFIG: &str = include_str!("../image/tmux.conf");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -93,11 +98,72 @@ impl Engine {
             .find(|engine| engine.usable())
             .ok_or_else(|| {
                 Error::new(match choice {
-                    EngineChoice::Auto => "no usable engine: install rootless Podman (preferred) or Docker and check `podman info` / `docker version`".to_string(),
-                    _ => format!("{} is not usable; check `{} info`", candidates[0].program(), candidates[0].program()),
+                    EngineChoice::Auto => "Dungeon needs Podman (preferred) or Docker, and neither works here. Install one, then check it with `podman info` or `docker version`".to_string(),
+                    _ => format!("{} does not work here. See what `{} info` says", candidates[0].program(), candidates[0].program()),
                 })
             })
     }
+}
+
+const BOOT_UNIT: &str = "podman-restart.service";
+
+fn host_answer(program: &str, args: &[&str]) -> Option<String> {
+    let mut command = Command::new(program);
+    command.args(args);
+    // `systemctl is-enabled` prints its answer and exits nonzero for "disabled".
+    let (_, out) = capture(command, None, 10).ok()?;
+    Some(out.trim().to_string()).filter(|out| !out.is_empty())
+}
+
+/// A host command: program and arguments.
+type Step = (&'static str, &'static [&'static str]);
+
+/// The setup still missing for running guests to come back after a host reboot.
+/// Rootless Podman needs its user restart unit and lingering. `None`: not known
+/// here, for example with Docker, whose daemon restarts them itself.
+pub(crate) fn boot_missing(engine: Engine) -> Option<Vec<Step>> {
+    if engine != Engine::Podman {
+        return None;
+    }
+    let unit = host_answer("systemctl", &["--user", "is-enabled", BOOT_UNIT])?;
+    if !["enabled", "disabled"].contains(&unit.as_str()) {
+        return None;
+    }
+    let (uid, _) = host_ids().ok()?;
+    let linger = host_answer(
+        "loginctl",
+        &[
+            "show-user",
+            &uid.to_string(),
+            "--property=Linger",
+            "--value",
+        ],
+    );
+    let mut missing: Vec<Step> = Vec::new();
+    if unit != "enabled" {
+        missing.push(("systemctl", &["--user", "enable", BOOT_UNIT]));
+    }
+    if linger.as_deref() != Some("yes") {
+        missing.push(("loginctl", &["enable-linger"]));
+    }
+    Some(missing)
+}
+
+pub(crate) fn boot_commands(steps: &[Step]) -> String {
+    let lines: Vec<String> = steps
+        .iter()
+        .map(|(program, args)| format!("{program} {}", args.join(" ")))
+        .collect();
+    lines.join(" && ")
+}
+
+pub(crate) fn enable_boot(steps: &[Step]) -> Result<()> {
+    for (program, args) in steps {
+        if !Command::new(program).args(*args).status()?.success() {
+            return Err(Error::new(format!("{program} {} failed", args.join(" "))));
+        }
+    }
+    Ok(())
 }
 
 /// Run a command with a deadline, returning its status and bounded stdout.
@@ -175,9 +241,24 @@ impl<'a> Guest<'a> {
             Some(image) => Ok(image.clone()),
             None => {
                 let (uid, gid) = host_ids()?;
+                // Named after its content, so a changed recipe is never mistaken
+                // for the image already built.
+                let mut hash = Sha256::new();
+                for part in [
+                    CONTAINERFILE,
+                    SSHD_CONFIG,
+                    ENTRYPOINT,
+                    SESSION,
+                    TMUX_CONFIG,
+                    guest_home(),
+                ] {
+                    hash.update(part.as_bytes());
+                    hash.update([0]);
+                }
                 Ok(format!(
-                    "localhost/dungeon-guest:{}-u{uid}-g{gid}",
-                    env!("CARGO_PKG_VERSION")
+                    "{IMAGE}:{}-u{uid}-g{gid}-{}",
+                    env!("CARGO_PKG_VERSION"),
+                    &data_encoding::HEXLOWER.encode(&hash.finalize())[..8]
                 ))
             }
         }
@@ -228,7 +309,7 @@ impl<'a> Guest<'a> {
         );
         if owner != self.env.name {
             return Err(Error::new(format!(
-                "container {name} exists but is not owned by Dungeon environment {:?}; it was left untouched",
+                "another container is already named {name} and does not belong to dungeon {:?}. It was left alone; choose another dungeon name with -d",
                 self.env.name
             )));
         }
@@ -264,7 +345,7 @@ impl<'a> Guest<'a> {
         }
         if owner.trim() != self.env.name {
             return Err(Error::new(format!(
-                "volume {} exists but is not owned by Dungeon environment {:?}; it was left untouched",
+                "another volume is already named {} and does not belong to dungeon {:?}. It was left alone; choose another dungeon name with -d",
                 self.volume(),
                 self.env.name
             )));
@@ -294,6 +375,8 @@ impl<'a> Guest<'a> {
         std::fs::write(context.path().join("Containerfile"), CONTAINERFILE)?;
         std::fs::write(context.path().join("sshd_config"), SSHD_CONFIG)?;
         std::fs::write(context.path().join("entrypoint"), ENTRYPOINT)?;
+        std::fs::write(context.path().join("session"), SESSION)?;
+        std::fs::write(context.path().join("tmux.conf"), TMUX_CONFIG)?;
         let dir = context
             .path()
             .to_str()
@@ -307,6 +390,8 @@ impl<'a> Guest<'a> {
             format!("DUNGEON_UID={uid}"),
             "--build-arg".into(),
             format!("DUNGEON_GID={gid}"),
+            "--build-arg".into(),
+            format!("DUNGEON_HOME={}", guest_home()),
             "--label".into(),
             format!("{LABEL_ENV}=image"),
         ];
@@ -318,9 +403,9 @@ impl<'a> Guest<'a> {
         let status = ui::run(
             self.engine.command().args(&args),
             ui::Task {
-                running: "Building guest image",
-                done: "Built guest image",
-                failed: "Guest image build failed",
+                running: "Building system image",
+                done: "Built system image",
+                failed: "System image build failed",
                 output: "Build output:",
                 build_steps: true,
             },
@@ -352,6 +437,8 @@ impl<'a> Guest<'a> {
         }
         args.extend([
             "--init".into(),
+            // Survives engine and host restarts; a guest stopped by the user stays stopped.
+            "--restart=unless-stopped".into(),
             "--cap-drop=ALL".into(),
             "--security-opt".into(),
             "no-new-privileges".into(),
@@ -360,7 +447,7 @@ impl<'a> Guest<'a> {
             "--publish".into(),
             format!("127.0.0.1:{}:{GUEST_SSH_PORT}", env.config.ssh_port),
             "--mount".into(),
-            format!("type=volume,src={},dst={GUEST_HOME}", self.volume()),
+            format!("type=volume,src={},dst={}", self.volume(), guest_home()),
         ]);
         if let Some(limit) = env.config.pids_limit {
             args.push(format!("--pids-limit={limit}"));
@@ -369,7 +456,7 @@ impl<'a> Guest<'a> {
             let source = env.mount_source(project);
             if project.mode == Mode::Copy && !source.is_dir() {
                 return Err(Error::new(format!(
-                    "the copy for project {} is missing at {}; it is never recopied. Run `dungeon project remove {} --delete-copy`",
+                    "the safe copy {} is missing from {}. Dungeon does not make it again by itself; remove the entry with `dungeon discard {}`",
                     project.name,
                     source.display(),
                     project.name
@@ -385,25 +472,57 @@ impl<'a> Guest<'a> {
                 format!(
                     "type=bind,src={},dst={}{readonly}",
                     path_text(&source)?,
-                    Env::guest_path(project)
+                    env.guest_path(project)
                 ),
             ]);
             if project.mode == Mode::Live && env.config.git_guard {
-                args.extend(git_guard(&source, &Env::guest_path(project))?);
+                args.extend(git_guard(&source, &env.guest_path(project))?);
             }
+        }
+        // OpenCode's service file holds its password and port. The guest gets its
+        // own over a shared configuration directory. Without a host file there is
+        // nothing to hide, and mounting one would create it on the host.
+        let config = crate::import::guest_dir();
+        let mut covered = std::collections::BTreeSet::new();
+        let place = format!("{config}/{SERVICE_FILE}");
+        if let Some((_, source)) = env.supplier(&place)
+            && source.symlink_metadata().is_ok_and(|meta| meta.is_file())
+        {
+            covered.insert(place);
+        }
+        // The host's file may be elsewhere: linked dotfiles or XDG_CONFIG_HOME.
+        if let Ok(real) =
+            crate::import::source_dir().and_then(|dir| Ok(dir.join(SERVICE_FILE).canonicalize()?))
+            && let (Some(dir), Some(file)) = (real.parent(), real.file_name())
+            && let Some(dir) = env.mapped(dir)
+        {
+            covered.insert(format!("{dir}/{}", file.display()));
+        }
+        for place in covered {
+            args.extend([
+                "--mount".into(),
+                format!(
+                    "type=bind,src={},dst={place}",
+                    path_text(&self.service_file())?
+                ),
+            ]);
         }
         let snapshot = crate::import::snapshot_dir(env);
         for entry in &env.config.opencode_import {
+            // A shared directory replaces the snapshot.
+            if env.supplier(&format!("{config}/{entry}")).is_some() {
+                continue;
+            }
             let source = snapshot.join(entry);
             if !source.exists() {
                 return Err(Error::new(format!(
-                    "approved OpenCode snapshot entry {entry} is missing; rerun `dungeon import opencode`"
+                    "the copy of your OpenCode settings is missing {entry}. Make it again with `dungeon import opencode`"
                 )));
             }
             args.extend([
                 "--mount".into(),
                 format!(
-                    "type=bind,src={},dst={GUEST_HOME}/.config/opencode/{entry},readonly",
+                    "type=bind,src={},dst={config}/{entry},readonly",
                     path_text(&source)?
                 ),
             ]);
@@ -423,28 +542,22 @@ impl<'a> Guest<'a> {
 
     /// Build/pull, create and start as needed. Returns once sshd is reachable through the engine.
     pub(crate) fn up(&self) -> Result<()> {
-        for project in &self.env.config.projects {
-            let path = self.env.mount_source(project);
-            if path.is_symlink() || (path.exists() && path.canonicalize()? != path) {
-                return Err(Error::new(format!(
-                    "mount path changed: {}",
-                    path.display()
-                )));
-            }
-        }
+        self.start(false)
+    }
+
+    fn start(&self, prepared: bool) -> Result<()> {
+        self.check_mounts()?;
         let (state, spec) = self.state()?;
         let wanted = self.spec()?;
         if state != State::Absent && spec != wanted {
             return Err(Error::new(format!(
-                "environment configuration changed since {} was created; run {} (the home volume, logins and harnesses are kept)",
-                self.container(),
-                crate::cli::hint(&self.env.name, "recreate")
+                "changes are waiting for dungeon {:?} to restart. Apply them with {}; logins, sessions and files are kept",
+                self.env.name,
+                crate::cli::hint(&self.env.name, "reload")
             )));
         }
         if state == State::Absent {
-            if !self.image_present()? {
-                self.build_image(false)?;
-            }
+            self.ready_image()?;
             if !self.volume_present()? {
                 self.checked(
                     &[
@@ -458,6 +571,9 @@ impl<'a> Guest<'a> {
                     "create the home volume",
                 )?;
             }
+            if !prepared {
+                self.prepare_home()?;
+            }
             let mut args = vec![
                 "create".to_string(),
                 "--label".into(),
@@ -466,17 +582,199 @@ impl<'a> Guest<'a> {
             args.extend(self.create_args()?);
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
             self.checked(&refs, 120, "create the container")?;
+            let record = serde_json::json!({ "spec": wanted, "args": self.create_args()? });
+            crate::env::write_private(&self.record_path(), &serde_json::to_vec(&record)?)?;
         }
         if !matches!(self.state()?.0, State::Running) {
             self.checked(&["start", &self.container()], 120, "start the container")?;
         }
+        self.link_projects();
         crate::ssh::install_access(self)
+    }
+
+    /// Make `~/PATH` and `/workspace/NAME` lead to projects mounted at their host
+    /// path. A convenience: failure is not an error, and nothing is replaced.
+    fn link_projects(&self) {
+        let links = self.env.guest_links();
+        let args: Vec<&str> = links.iter().map(String::as_str).collect();
+        let _ = self.script(&format!("{UNLINK}\n{LINKS}"), &args, None, 30);
+    }
+
+    /// Build or pull the image if missing and refuse one made for another home.
+    fn ready_image(&self) -> Result<()> {
+        if !self.image_present()? {
+            self.build_image(false)?;
+        }
+        if self.env.config.image.is_none() {
+            return Ok(());
+        }
+        let image = self.image()?;
+        let format = format!("{{{{index .Config.Labels \"{LABEL_HOME}\"}}}}");
+        let home = self.checked(
+            &["image", "inspect", "--format", &format, &image],
+            30,
+            "inspect the image",
+        )?;
+        if home.trim() == guest_home() {
+            return Ok(());
+        }
+        Err(Error::new(format!(
+            "image {image} was not built for the home {}; rebuild it from Dungeon's current image recipe with --build-arg DUNGEON_HOME={}",
+            guest_home(),
+            guest_home()
+        )))
+    }
+
+    fn service_file(&self) -> std::path::PathBuf {
+        self.env.dir.join("opencode-service.json")
+    }
+
+    /// Make the home volume ready for the mounts inside it, as the guest user and
+    /// before anything is replaced. The engine would create missing directories
+    /// as root, and could not mount over a link an earlier version made.
+    fn prepare_home(&self) -> Result<()> {
+        let private = self.service_file();
+        if !private.is_file() {
+            // OpenCode replaces this file to change it, which a mount prevents, so
+            // it starts out with the password it would otherwise generate.
+            let mut random = [0; 32];
+            std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+            let password = data_encoding::HEXLOWER.encode(&random);
+            let text = serde_json::json!({ "password": password }).to_string();
+            crate::env::write_private(&private, text.as_bytes())?;
+        }
+        let (uid, gid) = host_ids()?;
+        let mut args = vec![
+            "run".to_string(),
+            "--rm".into(),
+            "--user".into(),
+            format!("{uid}:{gid}"),
+        ];
+        if self.engine == Engine::Podman {
+            args.push("--userns=keep-id".into());
+        }
+        args.extend([
+            "--network=none".into(),
+            "--cap-drop=ALL".into(),
+            "--security-opt".into(),
+            "no-new-privileges".into(),
+            "--security-opt".into(),
+            "label=disable".into(),
+            "--mount".into(),
+            format!("type=volume,src={},dst={}", self.volume(), guest_home()),
+            "--entrypoint".into(),
+            "sh".into(),
+            self.image()?,
+            "-c".into(),
+            format!("{UNLINK}\n{MOUNT_POINTS}"),
+            "sh".into(),
+        ]);
+        args.extend(self.env.home_mounts());
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (status, out) = self.run(&refs, 120)?;
+        if status.success() {
+            return Ok(());
+        }
+        if status.code() == Some(9) {
+            return Err(Error::new(format!(
+                "the dungeon has its own file or link at {}; move it away there, then retry",
+                ui::clean(out.trim())
+            )));
+        }
+        Err(self.failed("home preparation", status))
+    }
+
+    fn check_mounts(&self) -> Result<()> {
+        for project in &self.env.config.projects {
+            let path = self.env.mount_source(project);
+            if path.is_symlink() || (path.exists() && path.canonicalize()? != path) {
+                return Err(Error::new(format!(
+                    "{} now goes through a link, so it may not be the folder you shared. Stop sharing it, then share it again",
+                    path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Replace the container with one matching the current configuration. What
+    /// can be checked beforehand is, so a refusal leaves the old one running.
+    pub(crate) fn replace(&self) -> Result<()> {
+        self.check_mounts()?;
+        self.create_args()?;
+        self.ready_image()?;
+        let prepared = self.volume_present()?;
+        if prepared {
+            self.prepare_home()?;
+        }
+        self.remove_container()?;
+        self.start(prepared)
+    }
+
+    /// Drop superseded copies of the locally built image: those carrying
+    /// Dungeon's label that no container uses.
+    pub(crate) fn prune_images(&self) {
+        let filter = format!("label={LABEL_ENV}=image");
+        let _ = self.run(&["image", "prune", "--force", "--filter", &filter], 120);
+        let list = [
+            "image",
+            "ls",
+            "--filter",
+            &filter,
+            "--format",
+            "{{.Repository}}:{{.Tag}}",
+        ];
+        let (Ok(current), Ok((_, images))) = (self.image(), self.run(&list, 30)) else {
+            return;
+        };
+        let Ok((uid, gid)) = host_ids() else { return };
+        let mine = format!("-u{uid}-g{gid}");
+        for image in images.lines().map(str::trim) {
+            if image.starts_with(&format!("{IMAGE}:"))
+                && (image.ends_with(&mine) || image.contains(&format!("{mine}-")))
+                && image != current
+            {
+                // The engine refuses while a container uses it.
+                let _ = self.run(&["image", "rm", image], 60);
+            }
+        }
+    }
+
+    /// Work that stopping the guest would interrupt, described for display.
+    /// An idle OpenCode background service and SSH tunnels are not listed. A
+    /// guest that cannot be checked is reported as possibly busy.
+    pub(crate) fn sessions(&self) -> Result<Vec<String>> {
+        if self.state()?.0 != State::Running {
+            return Ok(vec![]);
+        }
+        Ok(match self.script(SESSIONS, &[], None, 60) {
+            Ok((status, out)) if status.success() => parse_sessions(&out),
+            _ => vec!["unknown: Dungeon could not check what is running".into()],
+        })
+    }
+
+    fn record_path(&self) -> std::path::PathBuf {
+        self.env.dir.join("created.json")
+    }
+
+    /// The create arguments recorded for the container labelled `spec`, so
+    /// drift can be shown before recreation. Absent for older containers.
+    pub(crate) fn recorded_args(&self, spec: &str) -> Option<Vec<String>> {
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(self.record_path()).ok()?).ok()?;
+        if record["spec"].as_str()? != spec {
+            return None;
+        }
+        serde_json::from_value(record["args"].clone()).ok()
     }
 
     pub(crate) fn down(&self) -> Result<bool> {
         match self.state()?.0 {
             State::Absent => Ok(false),
             State::Running => {
+                // A clean stop removes the service registration. Left behind, its
+                // process ID can be reused and clients then try a dead port.
+                let _ = self.script(STOP_SERVICE, &[], None, 30);
                 self.checked(
                     &["stop", "--time", "10", &self.container()],
                     60,
@@ -513,7 +811,7 @@ impl<'a> Guest<'a> {
         match self.state()?.0 {
             State::Running => Ok(()),
             _ => Err(Error::new(format!(
-                "environment {:?} is not running; run {}",
+                "dungeon {:?} is not running. Start it with {}",
                 self.env.name,
                 crate::cli::hint(&self.env.name, "up")
             ))),
@@ -596,9 +894,143 @@ impl<'a> Guest<'a> {
         if status.success() {
             Ok(())
         } else {
-            Err(Error::new("could not start the guest process"))
+            Err(Error::new("could not start the process in the dungeon"))
         }
     }
+}
+
+const SERVICE_FILE: &str = "service.json";
+
+/// Remove links `LINKS` made earlier, only while they still point where it
+/// pointed them.
+const UNLINK: &str = r#"list="$HOME/.dungeon/links"
+tab=$(printf '\t')
+if [ -f "$list" ]; then
+  while IFS="$tab" read -r target link; do
+    [ "$(readlink -- "$link" 2>/dev/null)" = "$target" ] && rm -f -- "$link"
+  done < "$list"
+fi
+mkdir -p "$HOME/.dungeon"
+: > "$list""#;
+
+/// Create the directories given as arguments for mounting. Empty ones left by
+/// projects no longer mounted go away; hidden ones may be the guest's own.
+const MOUNT_POINTS: &str = r#"made="$HOME/.dungeon/mounts"
+if [ -f "$made" ]; then
+  while read -r old; do
+    for dir in "$@"; do [ "$dir" = "$old" ] && continue 2; done
+    case "$old" in "$HOME"/.*) ;; "$HOME"/*) rmdir -- "$old" 2>/dev/null ;; esac
+  done < "$made"
+fi
+: > "$made"
+for dir in "$@"; do
+  mkdir -p -- "$dir" 2>/dev/null
+  [ "$(cd "$dir" 2>/dev/null && pwd -P)" = "$dir" ] || { printf '%s\n' "$dir"; exit 9; }
+  printf '%s\n' "$dir" >> "$made"
+done"#;
+
+/// Arguments are `TARGET LINK` pairs.
+const LINKS: &str = r#"while [ "$#" -ge 2 ]; do
+  target=$1 link=$2 dir=${2%/*}
+  shift 2
+  if [ -e "$link" ] || [ -L "$link" ]; then continue; fi
+  mkdir -p -- "$dir" 2>/dev/null && [ "$(cd "$dir" && pwd -P)" = "$dir" ] || continue
+  ln -s -- "$target" "$link" 2>/dev/null && printf '%s\t%s\n' "$target" "$link" >> "$list"
+done
+true"#;
+
+const STOP_SERVICE: &str =
+    "command -v opencode >/dev/null 2>&1 || exit 0; opencode service stop >/dev/null 2>&1";
+
+/// `opencode api` authenticates itself, so no credential leaves the guest. The
+/// status check keeps it from starting a service just to ask.
+const SESSIONS: &str = r#"echo "self $$"
+if command -v opencode >/dev/null 2>&1; then
+  case "$(opencode service status 2>/dev/null)" in
+    http*) printf 'active '; opencode api GET /api/session/active 2>/dev/null | tr -d '\n'; echo ;;
+  esac
+fi
+command -v tmux >/dev/null 2>&1 && tmux list-sessions -F 'tmux #{session_name}' 2>/dev/null
+exec ps -eo pid=,ppid=,tty=,etime=,args="#;
+
+/// How many agents the background service reports mid-run; `None` if unreadable.
+fn active_agents(json: &str) -> Option<usize> {
+    let value: serde_json::Value = serde_json::from_str(json.trim()).ok()?;
+    Some(value.get("data")?.as_object()?.len())
+}
+
+fn parse_sessions(out: &str) -> Vec<String> {
+    struct Process<'a> {
+        pid: u32,
+        parent: u32,
+        elapsed: &'a str,
+        args: Vec<&'a str>,
+    }
+    let mut sessions = Vec::new();
+    let mut this = 0;
+    let mut tmux = false;
+    let mut processes = Vec::new();
+    for line in out.lines() {
+        if let Some(pid) = line.strip_prefix("self ") {
+            this = pid.trim().parse().unwrap_or(0);
+        } else if let Some(json) = line.strip_prefix("active ") {
+            match active_agents(json) {
+                Some(0) => {}
+                Some(1) => sessions.push("1 OpenCode agent working".into()),
+                Some(count) => sessions.push(format!("{count} OpenCode agents working")),
+                None => sessions.push("OpenCode background service (activity unknown)".into()),
+            }
+        } else if let Some(name) = line.strip_prefix("tmux ") {
+            tmux = true;
+            let name: String = ui::clean(name).chars().take(60).collect();
+            sessions.push(format!("{name} in tmux"));
+        } else {
+            let mut words = line.split_whitespace();
+            let (Some(pid), Some(parent), Some(_tty), Some(elapsed)) =
+                (words.next(), words.next(), words.next(), words.next())
+            else {
+                continue;
+            };
+            let (Ok(pid), Ok(parent)) = (pid.parse(), parent.parse()) else {
+                continue;
+            };
+            processes.push(Process {
+                pid,
+                parent,
+                elapsed,
+                args: words.collect(),
+            });
+        }
+    }
+    let service = |p: &Process| p.args.windows(2).any(|w| w == ["serve", "--service"]);
+    let sshd = |p: &Process| p.args.first().is_some_and(|a| a.starts_with("sshd"));
+    for process in &processes {
+        // Report the top process of each session, not what it runs, and leave
+        // out init, sshd, the background service's children and this check.
+        let parent = processes.iter().find(|p| p.pid == process.parent);
+        let top = parent.is_none_or(|p| p.pid == 1 || sshd(p));
+        if !top || process.pid == 1 || process.pid == this || sshd(process) || service(process) {
+            continue;
+        }
+        let base = |word: &str| word.rsplit('/').next().unwrap_or(word).to_string();
+        let mut name = process.args.first().map(|a| base(a)).unwrap_or_default();
+        // `cat` is what OpenCode Desktop holds its tunnel open with.
+        if name == "cat" && process.args.len() == 1 {
+            continue;
+        }
+        if name == "node"
+            && let Some(script) = process.args.get(1)
+        {
+            name = format!("node {}", base(script));
+        }
+        // tmux already named its sessions; a client attached to one adds nothing.
+        if tmux && name.starts_with("tmux") {
+            continue;
+        }
+        let name: String = ui::clean(&name).chars().take(60).collect();
+        sessions.push(format!("{name} (running {})", process.elapsed));
+    }
+    sessions
 }
 
 pub(crate) fn exit_code(status: ExitStatus) -> i32 {
@@ -635,7 +1067,7 @@ fn git_guard(project: &std::path::Path, dst: &str) -> Result<Vec<String>> {
     };
     let refuse = |what: &std::path::Path, why: &str| {
         Error::new(format!(
-            "refusing to mount {}: {why}. Live projects keep Git configuration and hooks read-only in the guest",
+            "cannot protect {}: {why}. This dungeon keeps Git settings and hooks read-only (--git-guard)",
             what.display()
         ))
     };
@@ -680,7 +1112,12 @@ fn git_guard(project: &std::path::Path, dst: &str) -> Result<Vec<String>> {
 fn path_text(path: &std::path::Path) -> Result<&str> {
     path.to_str()
         .filter(|t| crate::env::safe_path_text(t))
-        .ok_or_else(|| Error::new(format!("{} cannot be mounted safely", path.display())))
+        .ok_or_else(|| {
+            Error::new(format!(
+                "{} cannot be shared: its path has a comma, quote or unusual character",
+                path.display()
+            ))
+        })
 }
 
 #[cfg(unix)]
@@ -688,18 +1125,14 @@ pub(crate) fn host_ids() -> Result<(u32, u32)> {
     // SAFETY: getuid/getgid have no preconditions and cannot fail.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     if uid == 0 {
-        return Err(Error::new(
-            "run Dungeon as your normal user; root-owned guests are not supported",
-        ));
+        return Err(Error::new("run Dungeon as your normal user, not as root"));
     }
     Ok((uid, gid))
 }
 
 #[cfg(not(unix))]
 pub(crate) fn host_ids() -> Result<(u32, u32)> {
-    Err(Error::new(
-        "Dungeon guests are supported on Linux hosts only",
-    ))
+    Err(Error::new("dungeons run on Linux only"))
 }
 
 #[cfg(all(test, unix))]
@@ -727,6 +1160,7 @@ mod tests {
                 opencode_config: None,
                 harnesses: vec![],
                 auth_setup: vec![],
+                connect_offered: false,
             },
         }
     }
@@ -739,8 +1173,11 @@ mod tests {
         assert!(joined.contains("--publish 127.0.0.1:42022:2222"));
         assert!(joined.contains("--userns=keep-id"));
         assert!(joined.contains("--cap-drop=ALL"));
-        assert!(joined.contains("type=volume,src=dungeon-demo-home,dst=/home/dungeon"));
-        assert!(joined.contains("type=bind,src=/src/app,dst=/workspace/app"));
+        assert!(joined.contains(&format!(
+            "type=volume,src=dungeon-demo-home,dst={}",
+            guest_home()
+        )));
+        assert!(joined.contains("type=bind,src=/src/app,dst=/src/app"));
         assert_eq!(args.iter().filter(|a| a.starts_with("type=")).count(), 2);
         assert!(!joined.contains(".sock"));
         assert!(!joined.contains("--privileged"));
@@ -756,6 +1193,46 @@ mod tests {
     }
 
     #[test]
+    fn sessions_list_interruptible_work_but_not_an_idle_service() {
+        let idle = "self 90\nactive {\"data\":{}}\n\
+            1 0 ? 3-00:00:00 /run/podman-init -- /usr/local/bin/dungeon-entrypoint\n\
+            2 1 ? 3-00:00:00 sshd: /usr/sbin/sshd -D [listener]\n\
+            56 1 ? 2-00:00:00 /home/dungeon/bin/opencode.exe serve --service\n\
+            60 56 ? 10:00 node /opt/mcp-server.js\n\
+            70 2 ? 05:00 sshd-session: dungeon [priv]\n\
+            71 70 ? 05:00 sshd-session: dungeon@notty\n\
+            90 0 ? 00:00 ps -eo pid=\n";
+        assert!(
+            parse_sessions(idle).is_empty(),
+            "{:?}",
+            parse_sessions(idle)
+        );
+        let busy = "self 90\nactive {\"data\":{\"ses_a\":{\"type\":\"running\"}}}\n\
+            tmux claude\ntmux codex\n\
+            1 0 ? 01:00 /run/podman-init\n\
+            143 0 pts/0 1-02:03:04 claude\n\
+            144 143 pts/0 00:09 bash -c make\n\
+            71 1 ? 05:00 sshd-session: dungeon@pts/1\n\
+            72 71 pts/1 05:00 -bash\n\
+            80 1 ? 09:00 node /workspace/app/dev.js\n\
+            91 71 pts/2 01:00 tmux -u new-session -A -s claude -c /workspace/app claude\n\
+            92 1 ? 01:00 tmux -u new-session -A -s claude -c /workspace/app claude\n\
+            93 92 pts/3 01:00 codex\n";
+        assert_eq!(
+            parse_sessions(busy),
+            [
+                "1 OpenCode agent working",
+                "claude in tmux",
+                "codex in tmux",
+                "claude (running 1-02:03:04)",
+                "-bash (running 05:00)",
+                "node dev.js (running 09:00)",
+            ]
+        );
+        assert!(parse_sessions("self 1\nactive nonsense\n")[0].contains("unknown"));
+    }
+
+    #[test]
     fn spec_changes_with_projects() {
         let mut e = env(Engine::Podman);
         let before = Guest::new(&e).spec().unwrap();
@@ -768,11 +1245,11 @@ mod tests {
         assert_ne!(before, live);
         e.config.projects[1].mode = Mode::Readonly;
         let args = Guest::new(&e).create_args().unwrap();
-        assert!(args.contains(&"type=bind,src=/src/lib,dst=/workspace/lib,readonly".to_string()));
+        assert!(args.contains(&"type=bind,src=/src/lib,dst=/src/lib,readonly".to_string()));
         assert_ne!(live, Guest::new(&e).spec().unwrap());
         e.config.projects[1].mode = Mode::Copy;
         let missing = Guest::new(&e).create_args().unwrap_err().to_string();
-        assert!(missing.contains("never recopied"), "{missing}");
+        assert!(missing.contains("does not make it again"), "{missing}");
     }
 
     #[test]

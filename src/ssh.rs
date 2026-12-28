@@ -7,7 +7,7 @@ use crate::{Error, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const HOST_KEY: &str = "/home/dungeon/.dungeon/sshd/ssh_host_ed25519_key.pub";
+const HOST_KEY: &str = "cat \"$HOME/.dungeon/sshd/ssh_host_ed25519_key.pub\"";
 const INSTALL_KEY: &str = r#"set -eu
 umask 077
 mkdir -p "$HOME/.dungeon"
@@ -118,6 +118,12 @@ fn host_key_line(text: &str) -> Option<String> {
     valid.then(|| format!("{kind} {key}"))
 }
 
+/// The pinned guest host key as `ssh-ed25519 KEY`, for another computer's `known_hosts`.
+pub(crate) fn pinned_host_key(env: &Env) -> Option<String> {
+    let text = std::fs::read_to_string(known_hosts(env)).ok()?;
+    host_key_line(text.split_once(' ')?.1)
+}
+
 pub(crate) fn extra_keys(env: &Env) -> Result<String> {
     match std::fs::read_to_string(env.dir.join("extra_keys")) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
@@ -143,8 +149,19 @@ pub(crate) fn read_public_key(path: &Path) -> Result<PublicKey> {
     if !meta.is_file() || meta.len() > 16 * 1024 {
         return Err(Error::new("expected one Ed25519 public key"));
     }
-    let text = std::fs::read_to_string(path)?;
-    let line = host_key_line(&text)
+    parse_public_key(&std::fs::read_to_string(path)?, path)
+}
+
+/// One public key from standard input, for `key --add -` over SSH.
+pub(crate) fn read_public_key_stdin() -> Result<PublicKey> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::io::stdin().take(16 * 1024).read_to_string(&mut text)?;
+    parse_public_key(&text, Path::new("-"))
+}
+
+fn parse_public_key(text: &str, path: &Path) -> Result<PublicKey> {
+    let line = host_key_line(text)
         .filter(|_| text.lines().count() == 1)
         .ok_or_else(|| Error::new("expected one Ed25519 public key"))?;
     let mut check = keygen();
@@ -278,11 +295,11 @@ pub(crate) fn install_access(guest: &Guest<'_>) -> Result<()> {
     public.extend_from_slice(extra_keys(env)?.as_bytes());
     let (status, _) = guest.script(INSTALL_KEY, &[], Some(&public), 60)?;
     if !status.success() {
-        return Err(Error::new("could not install the SSH key in the guest"));
+        return Err(Error::new("could not install the SSH key in the dungeon"));
     }
     let mut line = None;
     for _ in 0..50 {
-        if let Ok((status, out)) = guest.script("cat \"$1\"", &[HOST_KEY], None, 30)
+        if let Ok((status, out)) = guest.script(HOST_KEY, &[], None, 30)
             && status.success()
         {
             line = host_key_line(&out);
@@ -293,7 +310,9 @@ pub(crate) fn install_access(guest: &Guest<'_>) -> Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
     let line = line.ok_or_else(|| {
-        Error::new("guest sshd did not publish a valid host key; check the container logs")
+        Error::new(
+            "the dungeon's SSH server did not publish a valid host key; check the container logs",
+        )
     })?;
     let entry = format!("[127.0.0.1]:{} {line}\n", env.config.ssh_port);
     write_private(&known_hosts(env), entry.as_bytes())?;
@@ -439,7 +458,7 @@ pub(crate) fn browser_login(guest: &Guest<'_>, login: &[&str]) -> Result<i32> {
     let dir = format!("/tmp/dungeon-login-{}", std::process::id());
     let mut argv = vec!["sh".into(), "-c".into(), LOGIN.into(), dir.clone()];
     argv.extend(login.iter().map(|s| s.to_string()));
-    let mut child = guest.spawn_exec(&argv, crate::env::GUEST_HOME, &[])?;
+    let mut child = guest.spawn_exec(&argv, crate::env::guest_home(), &[])?;
     let standalone = login.contains(&"--standalone");
     let mut api = None;
     let mut last = None;
@@ -605,6 +624,7 @@ mod tests {
                 opencode_config: None,
                 harnesses: vec![],
                 auth_setup: vec![],
+                connect_offered: false,
             },
         }
     }

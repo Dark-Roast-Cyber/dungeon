@@ -104,7 +104,7 @@ fn update_uses_the_installed_source_not_the_current_project() {
     fs::write(f.checkout.join("Cargo.lock"), "").unwrap();
     let update = || {
         Command::new(&exe)
-            .arg("update")
+            .args(["update", "self"])
             .env_clear()
             .env("HOME", &f.home)
             .env(

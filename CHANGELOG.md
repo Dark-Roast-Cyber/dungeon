@@ -2,21 +2,90 @@
 
 ## Unreleased
 
-- `dungeon init --git-guard` (off by default) keeps live projects'
-  `.git/config`, `.git/config.worktree` and `.git/hooks` read-only in the guest,
-  and makes `.git` its own mount point, so guest code cannot plant commands that
-  host Git runs (such as `core.fsmonitor`). Guest Git can still commit, branch,
-  merge, rebase, fetch, pull and push; changes to repository configuration
-  (`git remote add`, upstream tracking) run on the host.
-- `dungeon init --pids-limit N` optionally caps a guest's processes. No limit
-  is set by default.
-- `dungeon tunnel` connects to guest `localhost`, so services on `::1` work.
-- Both options are stored in `config.json` and are part of the spec digest;
-  existing guests are unchanged unless you turn one on and `recreate`.
-- Docs: where to put the SSH `Include` line, what the guest can reach on the
-  network, and what `label=disable` means in practice.
-- CI: a `live-guest` job creates a real guest with rootless Podman and Docker CE
-  and checks its effective settings (`scripts/live-check.sh`).
+- `dungeon init --git-guard` (off by default) keeps `.git/config`, `.git/config.worktree`
+  and `.git/hooks` of shared repositories read-only in the dungeon, so agents cannot plant
+  commands that host Git runs. Commit, branch, merge, rebase, fetch, pull and push still work.
+- `dungeon init --pids-limit N` optionally caps a dungeon's processes. Both options are in
+  `config.json`; existing dungeons change only when you turn one on and `reload`.
+- CI creates a real dungeon with rootless Podman and Docker CE and checks its effective
+  settings (`scripts/live-check.sh`).
+- Changed: projects appear at their host path in the guest, and the guest's own home
+  has the host home's path, so `~/PATH`, Git worktrees and copied paths work on both
+  sides. `/workspace/NAME` and `/home/dungeon` remain as links. Existing dungeons
+  switch on their next `reload`. Custom images need a rebuild with
+  `--build-arg DUNGEON_HOME=$HOME`.
+- Settings directories such as `~/.config/opencode` can be shared live by naming them.
+- `import opencode` leaves out plugins and tools that import host files the guest
+  doesn't have, which OpenCode would retry without end, and keeps scripts
+  executable. `doctor` reports how often a plugin failed.
+- Changed: `dungeon update` now updates the selected dungeon.
+  `dungeon update self` rebuilds the CLI.
+- Changed: `dungeon` opens OpenCode with the guest's client on the background
+  service OpenCode Desktop uses, so sessions survive closing the terminal. The
+  host client remains available as `dungeon attach`.
+- `dungeon share PATH` and `dungeon unshare PATH` share a folder, optionally
+  `--read-only`, and apply it at once. `project add` and `project remove` still work.
+- `dungeon reload` applies changed settings. `dungeon update` also updates the agents
+  and rebuilds the system image; `dungeon update agent` updates only the agents.
+- `dungeon status` is a few plain lines, what a reload would change, the next step and
+  your other dungeons; `-v` shows the details. Installing names dungeons to reload.
+- A command typed without what it needs shows its options and examples, and a mistyped
+  one suggests the right name. `dungeon COMMAND --help` explains any command.
+- Output that is cut short, as by `head`, no longer ends in a crash message.
+- Messages say what something means for you, whose files or home they are about, and what
+  to run next. Restart prompts name the folders agents can edit.
+- Changed settings are described in words, `--verbose` shows the container options, and
+  notes that can wait appear after the agent closes.
+- `dungeon completion install` sets up tab completion for commands, dungeons and
+  shared folders.
+- `dungeon help` shows the everyday commands and `dungeon help --all` the rest.
+- `--agent` replaces `--harness` and `update agent` replaces `update harness`. The old
+  names still work.
+- Stopping running sessions always needs a typed `yes`, even with `--yes`.
+  `-y` is short for `--yes`, which now also approves changed settings.
+- Updating OpenCode restarts its background service unless an agent is working.
+- Containers restart unless stopped, and `dungeon config boot` starts them after a
+  reboot. Existing dungeons need one `reload` for this.
+- `dungeon --version` includes the commit it was built from.
+- `dungeon config` shows your defaults; `dungeon config agent NAME` changes the agent.
+- With one dungeon, commands use it without `-d`. `dungeon config default NAME` chooses
+  one when you have several.
+- The first run offers to share the current folder, and picks an agent by number.
+
+- Sign-in from an SSH session explains how to finish with a browser on another
+  computer instead of telling you to open the URL on the host.
+- `tunnel` connects to `localhost` in the dungeon, so it also reaches a service that listens
+  only on `::1`, such as OpenCode's OAuth callback.
+- `import opencode` skips hidden directories and `__pycache__` inside selected
+  directories, and offers to recreate an existing guest on a terminal.
+- Bare `dungeon` names other dungeons that already mount the current directory.
+  It still opens the selected one.
+- `attach` says why it installs a private OpenCode client on the host.
+- On a terminal, `dungeon` shows which container settings changed and recreates
+  after a typed `yes` instead of stopping with an error.
+- `defaults.json` accepts `dungeon`, globally or per directory, to choose the
+  dungeon used without `-d`. `dungeon -d NAME PATH` records it for PATH.
+- `import opencode --add ENTRY...` extends the current selection.
+- The import review counts Markdown, JSON, YAML and text files per directory and
+  lists everything else. `--verbose` lists every file.
+- `dungeon` offers once per dungeon to connect desktop apps and other computers.
+  `connect remote` and `connect local` print one command to paste: it sets up SSH as
+  `dungeon-NAME`, tests it, and shows how to open each agent in OpenCode Desktop,
+  Claude Desktop, ChatGPT Desktop, VS Code or a terminal. Another computer is
+  reached by DNS name or IP address. `key --add -` reads a key from standard input.
+- The `connect` menu is shorter. Its other destinations are still commands.
+- The guest image includes tmux and `dungeon-session`, which keeps Claude Code and
+  Codex running when an SSH connection drops and copies to your own clipboard.
+  Existing dungeons need one `reload`.
+- Safe mode: `dungeon --safe PATH` opens the agent in a private copy.
+  `dungeon diff` lists what it changed, `dungeon apply` writes that to PATH
+  after a typed `yes`, and `dungeon discard` deletes the copy. `.git`,
+  credential-like names and files that also changed on the host are never
+  written. Reopening a copy brings in host changes the guest did not touch.
+- `start`, `stop` and `ls` are aliases for `up`, `down` and `list`;
+  `project add --safe` is an alias for `--copy`.
+- `dungeon doctor` checks the host and the selected dungeon without changing
+  anything, including plugins OpenCode failed to load in the guest.
 
 ## 0.4.0
 

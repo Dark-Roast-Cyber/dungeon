@@ -11,12 +11,12 @@ that binary and must not reimplement configuration, lifecycle or SSH behavior.
   Unix tar holds `dungeon`, `README.md` and `LICENSE`. Only Linux hosts are
   supported. Follow the [install instructions](../README.md#install) to verify
   the checksum and avoid reusing a source install's `dungeon.source` receipt.
-  Without that receipt, `dungeon update` without `-d` refuses to rebuild the CLI.
+  Without that receipt, `dungeon update self` refuses to rebuild the CLI.
   Upgrade by installing a newer archive.
 - **Source:** `scripts/install-local.sh` builds with `cargo build --release --locked`
   and installs `dungeon` into `~/.local/bin`. It refuses to replace a different
   binary without `--replace`. It records the trusted checkout path next to the
-  binary in `dungeon.source`. `dungeon update` rebuilds from that checkout using
+  binary in `dungeon.source`. `dungeon update self` rebuilds from that checkout using
   the locked dependencies and replaces the installed CLI after a successful build.
   Fetch and review source changes there first. Keep that checkout outside any
   writable guest mounts. The current project is never used to locate an updater.

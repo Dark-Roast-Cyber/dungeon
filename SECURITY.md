@@ -21,7 +21,7 @@ Docker daemon access is effectively host-root authority. Rootless Podman is pref
 
 Dungeon includes its container settings in a spec digest. If the requested
 settings change, check `dungeon status` and review the project list before
-running `dungeon recreate`.
+running `dungeon reload`.
 
 - **User mapping.** Dungeon refuses host root and sets the guest UID and GID to
   match the host user. Rootless Podman also uses `--userns=keep-id` and runs
@@ -45,7 +45,7 @@ running `dungeon recreate`.
   lands with the host user's full rights. Dungeon leaves host enforcement
   unchanged and does not request relabeling of bind sources. Use a disposable
   copy for untrusted changes, and keep secrets out of everything the guest can read.
-- **Mounts.** Dungeon mounts one home volume at `/home/dungeon`, explicitly
+- **Mounts.** Dungeon mounts one home volume at the path of the host home, explicitly
   selected projects and optional read-only snapshots. It shares no host home,
   engine socket, SSH agent or credential store.
 - **Networking.** The engine publishes only `127.0.0.1:PORT -> 2222`.
@@ -59,7 +59,8 @@ running `dungeon recreate`.
 ### SELinux troubleshooting
 
 1. Check `dungeon -d NAME status` for configuration drift and project mode.
-   A read-only mount rejects writes. A copy never refreshes from the source.
+   A read-only mount rejects writes. A copy takes in host changes only when
+   `dungeon` or `--safe` reopens it, and only for files unchanged in the copy.
 2. Check numeric owners, permissions and ACLs on the path and its parents
    (`ls -ln`, `getfacl`). Host supplementary groups may differ from the guest's.
 3. Check `getenforce` and `ls -Z`. On Podman, confirm the requested options with
@@ -80,10 +81,12 @@ back on unsupported engines.
 ## Projects and configuration
 
 Projects are canonicalized and must not be `/`, the host home or any of its ancestors,
-Dungeon's configuration directory, or anything under `~/.ssh`, `~/.gnupg`, `~/.aws`,
-`~/.config`, `~/.local` or `~/.cache`. Paths with commas, quotes or control characters
+Dungeon's configuration directory, or a directory of logins, keys or program data:
+`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.docker`, `~/.kube`, `~/.cache`, the `gh`, `gcloud` and
+`containers` directories in `~/.config`, OpenCode's data, keyrings, and any directory
+containing one of these. `~/.claude` and `~/.codex` are refused as a whole. Paths with commas, quotes or control characters
 are refused rather than escaped. Guest writes to live projects reach the host
-immediately. `--readonly` mounts the live directory read-only.
+immediately. `--read-only` mounts the live directory read-only.
 
 ### Git in live projects
 
@@ -96,14 +99,14 @@ run agents on repositories you trust and want them to manage Git fully.
 
 For repositories you don't trust, create the dungeon with `dungeon init
 --git-guard` (stored as `"git_guard": true` in its `config.json`; after editing
-that file, run `dungeon recreate`). Dungeon then mounts each live repository's
+that file, run `dungeon reload`). Dungeon then mounts each live repository's
 `.git/config`, `.git/config.worktree` (when present) and `.git/hooks` read-only
 and makes `.git` a separate mount point, so the guest cannot change them or swap
 `.git` for its own. A missing `.git/hooks` is created empty, as `git init` does.
 A `.git` file (worktree or submodule checkout) is mounted read-only. Symlinks in
 these places are refused, because a bind mount would follow them to their host
 targets. A repository created after the guest (`git init` on either side)
-changes the spec digest, so the next `up` asks for `recreate`.
+changes the spec digest, so the next `up` asks for `reload`.
 
 With the guard, everything that does not change repository configuration works
 in the guest: commit, branch, switch, merge, rebase, cherry-pick, stash, tag, fetch, pull,
@@ -136,16 +139,39 @@ children through the open descriptor, so a path swapped for a symlink during the
 copy is skipped, not followed. Symlinks, special files, names with control
 characters and credential-like names are skipped. Other content, including `.git`
 and any secrets under ordinary names, is copied; it is not a secret scanner. The
-copy is never refreshed or written back, and the source is never mounted. The
+source is never mounted. Reopening a copy brings in host changes to files the
+guest has not touched, under the same copy rules. Nothing reaches the source
+unless the host user runs `dungeon apply` or accepts the offer shown when a
+`--safe` session ends. It compares the copy with
+hashes recorded at copy time, lists added, modified and deleted files, and
+writes after a typed `yes` or `--yes`. It applies the copy rules again and also
+skips `.git`, so hooks and repository configuration never come back. A path
+the guest replaced with a symlink is not treated as a deletion. Each file is
+written through a temporary file whose hash must match the reviewed one, and
+host directories are opened without following symlinks. A file that changed
+on the host since the copy is reported as a conflict and left alone. The
+listing shows names, not contents; applied files can contain anything the
+agent wrote, including build scripts that later run on the host. The
 copy directory is guest-writable inside Dungeon's private directory; Dungeon only
-mounts it and deletes it (`project remove --delete-copy`, `destroy`) without
+mounts it and deletes it (`discard`, `project remove --delete-copy`, `destroy`) without
 following guest-created symlinks.
 
 Configuration lives under `${XDG_CONFIG_HOME:-~/.config}/dungeon/envs/NAME` with
 mode 0700. Nothing is read from project checkouts. Dungeon only acts on
 containers and volumes that carry its `dev.dungeon.env=NAME` label, and it refuses a
 same-named resource it does not own. Configuration changes are detected via a
-digest label and require an explicit `recreate`.
+digest label and require an explicit `reload`, `share` or `unshare`. `dungeon` can also recreate
+after describing what changed and receiving a typed `yes` or `--yes`. The description always
+names the folders agents can edit, and the SSH port when it changes, and shows any other changed
+container option as it is; `--verbose` shows the raw create arguments. If work is running in the guest, stopping it always needs a typed
+`yes` on a terminal. The list of running work comes from guest processes and
+OpenCode's own API, so a guest can misreport it. Dungeon records those arguments in the private environment
+directory at creation. For a container created before that record existed
+it says that the exact changes are unknown; `--verbose` then lists all new arguments.
+
+`defaults.json` may name the dungeon that commands without `-d` use in a
+directory. Dungeon writes that entry only when the host user names a dungeon
+and a path together. This includes `destroy`, which still needs `--yes`.
 
 ## Engine boundary
 
@@ -189,6 +215,36 @@ host shell commands. Configuration and engine output are never evaluated.
 - Dungeon's SSH commands use `ssh -F` with a private configuration
   (`IdentitiesOnly`, `IdentityAgent none`, `ForwardAgent no`). Dungeon never
   edits `~/.ssh`. Adding `Include ~/.config/dungeon/ssh_config` is the user's choice.
+- `connect remote` and `connect local`, also offered once by `dungeon`, only print a
+  command. `local` adds one `Include` line to this user's `~/.ssh/config` when the
+  user runs it. The user runs `remote` on the other computer, where it edits that user's
+  `~/.ssh` and sends the public key through the host's own SSH server to
+  `key --add -`. It publishes no port and copies no private key. The guest host key
+  is pinned; that computer's SSH checks the host's own key as usual.
+  A DNS name is used only if it is a plain host name that resolves back to the
+  host's address, and a wrong answer still meets that SSH host key check.
+- Over SSH, guest programs can write to the clipboard of the connecting computer
+  if its terminal allows OSC 52. The guest's tmux configuration passes this on so
+  copying works. Check pasted commands that an agent copied.
+
+## Project paths
+
+Projects are mounted at their host path, which shows the guest the host user name and
+directory layout above them. Only the named directories are mounted. Paths that would
+cover guest system files use `/workspace/NAME` instead.
+
+The guest home is a separate volume mounted at the host home's path. Matching paths do
+not mean shared content: only named directories are shared, and `status` says so. Before
+the container is replaced, a short-lived container without network access creates the
+mount points in the volume as the guest user.
+
+**Shared settings directories** such as `~/.config/opencode` are an explicit choice that
+weakens isolation. Host programs load plugins, commands and MCP servers from them, so a
+guest that can write there can run code on the host. It can also read stored keys.
+Dungeon warns about both when one is added. OpenCode's `service.json` is covered by a
+private file with its own password, so the guest does not learn the host service's
+password. There are two gaps: a host without that file has nothing to cover until the
+next `reload`, and when the host rewrites it, the guest may see the host's file until then.
 
 ## Credentials and configuration imports
 
@@ -207,11 +263,17 @@ not parse the login terminal stream or log redirect URLs.
 - Anything running in the guest, including the agent, can read the guest's
   credentials and everything in mounted projects.
 - `dungeon import opencode` copies only allowlisted static entries after explicit
-  approval. It skips symlinks, `node_modules`, `.git`, `auth.json`, environment
-  files, key/certificate files and database files. JSON config files that may embed
+  approval. It skips symlinks, `node_modules`, hidden directories such as `.git`,
+  `__pycache__`, `auth.json`, environment files, key/certificate files and
+  database files. Hidden files under other names are still copied. JSON config files that may embed
   provider keys are copied only when named explicitly. The snapshot is not a secret
-  scanner. Review the listing. Plugins and custom tool directories require
+  scanner. Review the listing. It names every plugin, tool and other
+  non-document file. Markdown, JSON, YAML and text files in other entries are
+  counted per directory unless `--verbose` is given, and they can still carry
+  instructions or secrets. Plugins and custom tool directories require
   explicit selection by name, even with `--yes`. They execute inside the guest.
+  Those with a literal import of an unshared file under the host home are left out;
+  this finds broken plugins, not malicious ones. Owner-executable files stay executable.
   Instructions, skills and mounted projects may still reference executable code.
   Interactive OpenCode launch can propose updating the snapshot when the static
   files change. There is no live mount of host configuration, authentication or
@@ -222,7 +284,16 @@ not parse the login terminal stream or log redirect URLs.
 - Claude Code and Codex configuration imports are not supported. Their native write
   paths have not been audited.
 
+Containers use the `unless-stopped` restart policy. Starting them after a host
+reboot also needs the user's `podman-restart.service` and lingering. `dungeon config boot`
+enables whichever is missing, only after a typed `yes`. They apply to all of the
+user's containers with a restart policy, not only Dungeon's.
+
 ## OpenCode attachment
+
+`dungeon` runs the guest's own OpenCode client on the guest's background service.
+The service listens on guest loopback and its password stays in the guest.
+The rest of this section covers the explicit `attach` command.
 
 Host npm installs `@opencode/cli@latest` into Dungeon's private client directory.
 This runs the package's installation scripts on the host. The package and tag
@@ -247,7 +318,7 @@ tunnel is open can drive an agent that can execute commands and write projects.
   the current published SSH path needs networking, and guest package installs
   and online logins need outbound access. A `restricted` mode is not offered without
   an enforceable engine contract; Dungeon adds no proxy or policy language.
-- `update harness` installs the latest packages from the npm registry, and `update system`
-  pulls the latest `debian:trixie-slim` and packages. Nothing is pinned or attested.
+- `update` and `update agent` install the latest packages from the npm registry, and
+  `update` and `update system` pull the latest `debian:trixie-slim` and packages. Nothing is pinned or attested.
 - Docker rootless, Docker userns-remap, remote engines, macOS and Windows hosts are not supported.
 - Live validation is limited to the combination recorded in [validation](docs/validation.md).

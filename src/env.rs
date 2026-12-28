@@ -9,7 +9,8 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 pub(crate) const SCHEMA: u32 = 3;
-pub(crate) const GUEST_HOME: &str = "/home/dungeon";
+/// Guest home in older dungeons, and wherever the host path cannot be used.
+const PLAIN_HOME: &str = "/home/dungeon";
 pub(crate) const GUEST_WORKSPACE: &str = "/workspace";
 
 /// How a project reaches the guest.
@@ -28,9 +29,18 @@ pub(crate) enum Mode {
 impl Mode {
     pub(crate) fn describe(self) -> &'static str {
         match self {
-            Mode::Live => "live, read/write",
-            Mode::Readonly => "live, read-only",
-            Mode::Copy => "isolated copy, read/write",
+            Mode::Live => "read/write",
+            Mode::Readonly => "read-only",
+            Mode::Copy => "safe copy",
+        }
+    }
+
+    /// What the dungeon may do with the files, in plain words.
+    pub(crate) fn access(self) -> &'static str {
+        match self {
+            Mode::Live => "read/write",
+            Mode::Readonly => "read-only",
+            Mode::Copy => "private copy",
         }
     }
 
@@ -143,6 +153,13 @@ pub(crate) struct Config {
     /// Completed setup prompts, not a claim about current login status.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) auth_setup: Vec<Harness>,
+    /// `dungeon` offered to connect this or another computer's apps.
+    #[serde(
+        default,
+        alias = "desktop_offered",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub(crate) connect_offered: bool,
 }
 
 impl Config {
@@ -168,28 +185,25 @@ impl Config {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Client {
-    Opencode,
-    Attach,
-    Vscode,
+    Remote,
+    Local,
     Ssh,
+    Attach,
+    Opencode,
+    Vscode,
     Info,
     Key,
 }
 
 impl Client {
-    /// Menu order: sessions, then client setup. A preferred client moves first.
-    pub(crate) const ALL: [Client; 6] = [
-        Client::Ssh,
-        Client::Attach,
-        Client::Opencode,
-        Client::Vscode,
-        Client::Info,
-        Client::Key,
-    ];
+    /// What the `connect` menu offers; the others are named directly.
+    pub(crate) const MENU: [Client; 3] = [Client::Remote, Client::Local, Client::Ssh];
 
     /// Menu answers besides the number; the first is the CLI name.
     pub(crate) fn names(self) -> &'static [&'static str] {
         match self {
+            Client::Remote => &["remote", "another"],
+            Client::Local => &["local", "this"],
             Client::Ssh => &["ssh"],
             Client::Attach => &["attach", "tui"],
             Client::Opencode => &["opencode"],
@@ -199,23 +213,16 @@ impl Client {
         }
     }
 
-    /// True for clients that open a live session in this terminal.
-    pub(crate) fn is_session(self) -> bool {
-        matches!(self, Client::Ssh | Client::Attach)
-    }
-
-    pub(crate) fn name(self) -> &'static str {
-        self.names()[0]
-    }
-
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Client::Ssh => "SSH shell in this terminal",
-            Client::Attach => "OpenCode TUI in this terminal (or type tui)",
-            Client::Opencode => "OpenCode Desktop: print a line to paste as the server",
-            Client::Vscode => "VS Code Remote SSH: open it, or show setup",
-            Client::Info => "Other SSH clients: show details and optional alias",
-            Client::Key => "Optional: authorize your own SSH key",
+            Client::Remote => "Another computer",
+            Client::Local => "This computer",
+            Client::Ssh => "A shell in this terminal",
+            Client::Attach => "OpenCode on this computer, attached to the dungeon",
+            Client::Opencode => "OpenCode Desktop on this computer",
+            Client::Vscode => "VS Code on this computer",
+            Client::Info => "SSH details",
+            Client::Key => "Authorize your own SSH key",
         }
     }
 }
@@ -237,11 +244,29 @@ pub(crate) struct Defaults {
     /// Client listed first (marked preferred) by `dungeon connect`; never launched automatically.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) connect: Option<Client>,
+    /// Dungeon selected without `-d` or `DUNGEON_ENV`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) dungeon: Option<String>,
+    /// Written by builds that asked about this once; read so their file still loads.
+    #[serde(default, skip_serializing)]
+    pub(crate) start_at_boot: Option<bool>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) projects: std::collections::BTreeMap<PathBuf, Defaults>,
 }
 
 impl Defaults {
+    /// Drop every selection of a destroyed dungeon, so plain `dungeon` does not
+    /// create it again. True when something changed.
+    pub(crate) fn forget(&mut self, name: &str) -> bool {
+        let mut changed = self.dungeon.take_if(|d| d == name).is_some();
+        self.projects.retain(|_, project| {
+            let forgot = project.forget(name);
+            changed |= forgot;
+            !forgot || serde_json::to_value(&*project).is_ok_and(|v| v != serde_json::json!({}))
+        });
+        changed
+    }
+
     pub(crate) fn path() -> Result<PathBuf> {
         Ok(root()?.join("defaults.json"))
     }
@@ -254,7 +279,10 @@ impl Defaults {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(e.into()),
         };
-        let image = |d: &Defaults| d.image.as_deref().map_or(Ok(()), validate_image);
+        let image = |d: &Defaults| {
+            d.dungeon.as_deref().map_or(Ok(()), validate_name)?;
+            d.image.as_deref().map_or(Ok(()), validate_image)
+        };
         image(&defaults)?;
         for (dir, project) in &defaults.projects {
             if !dir.is_absolute() || !project.projects.is_empty() {
@@ -282,6 +310,8 @@ impl Defaults {
             harness: self.harness,
             harnesses: self.harnesses.clone(),
             connect: self.connect,
+            dungeon: self.dungeon.clone(),
+            start_at_boot: self.start_at_boot,
             projects: Default::default(),
         };
         let found = dir.and_then(|dir| {
@@ -294,6 +324,7 @@ impl Defaults {
             resolved.image = project.image.clone().or(resolved.image);
             resolved.harness = project.harness.or(resolved.harness);
             resolved.connect = project.connect.or(resolved.connect);
+            resolved.dungeon = project.dungeon.clone().or(resolved.dungeon);
             resolved.harnesses.extend(&project.harnesses);
         }
         resolved.harnesses.sort();
@@ -337,7 +368,7 @@ pub(crate) fn validate_name(name: &str) -> Result<()> {
         Ok(())
     } else {
         Err(Error::new(format!(
-            "invalid environment name {name:?}: use 1-32 lowercase letters, digits or '-'"
+            "invalid dungeon name {name:?}: use 1-32 lowercase letters, digits or '-'"
         )))
     }
 }
@@ -377,7 +408,7 @@ impl Env {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Err(Error::new(format!(
-                    "dungeon {name:?} does not exist; create it with `dungeon -d {name}` or `dungeon -d {name} init`"
+                    "dungeon {name:?} does not exist. Create it with `dungeon -d {name}`, or see `dungeon list`"
                 )));
             }
             Err(e) => return Err(e.into()),
@@ -403,9 +434,7 @@ impl Env {
     pub(crate) fn create(name: &str, config: Config) -> Result<Self> {
         let dir = Self::dir_for(name)?;
         if dir.join("config.json").exists() {
-            return Err(Error::new(format!(
-                "environment {name:?} already exists; use `dungeon project add` or `dungeon destroy` first"
-            )));
+            return Err(Error::new(format!("dungeon {name:?} already exists")));
         }
         let env = Self {
             name: name.into(),
@@ -437,7 +466,7 @@ impl Env {
             check_project_path(&project.path)?;
             if !names.insert(&project.name) {
                 return Err(Error::new(format!(
-                    "duplicate guest project name {:?}",
+                    "duplicate folder name {:?}",
                     project.name
                 )));
             }
@@ -448,8 +477,97 @@ impl Env {
         Ok(())
     }
 
-    pub(crate) fn guest_path(project: &Project) -> String {
-        format!("{GUEST_WORKSPACE}/{}", project.name)
+    /// Where a project appears in the guest: at its host path, so paths and Git
+    /// worktrees work on both sides, otherwise at `/workspace/NAME`.
+    pub(crate) fn guest_path(&self, project: &Project) -> String {
+        self.mirrored(project)
+            .map_or_else(|| workspace_path(project), str::to_string)
+    }
+
+    fn mirrored<'a>(&self, project: &'a Project) -> Option<&'a str> {
+        let path = &project.path;
+        // A copy must not cover, or appear inside, another project's files.
+        let overlaps = |other: &Project| {
+            !std::ptr::eq(other, project)
+                && (other.path.starts_with(path) || path.starts_with(&other.path))
+        };
+        if project.mode == Mode::Copy
+            && self
+                .config
+                .projects
+                .iter()
+                .any(|other| other.name != project.name && overlaps(other))
+        {
+            return None;
+        }
+        path.to_str().filter(|_| free_in_guest(path, &host_home()))
+    }
+
+    /// `~/PATH` names for a guest home at another path than the host's, as (path
+    /// below home, target), so `~` paths match the host too. Hidden directories hold the guest's own
+    /// settings, and a project inside another one is already reachable.
+    fn home_links(&self) -> Vec<(String, String)> {
+        let home = host_home();
+        if Path::new(guest_home()) == home {
+            return vec![];
+        }
+        self.config
+            .projects
+            .iter()
+            .filter_map(|project| {
+                let target = self.mirrored(project)?;
+                let below = project.path.strip_prefix(&home).ok()?.to_str()?;
+                let inside = self
+                    .config
+                    .projects
+                    .iter()
+                    .any(|p| p.path != project.path && project.path.starts_with(&p.path));
+                (!below.starts_with('.') && !inside).then(|| (below.into(), target.into()))
+            })
+            .collect()
+    }
+
+    /// Arguments for the guest's link script: `TARGET LINK` pairs.
+    pub(crate) fn guest_links(&self) -> Vec<String> {
+        let workspace = self.config.projects.iter().filter_map(|project| {
+            let target = self.mirrored(project)?;
+            Some((workspace_path(project), target.to_string()))
+        });
+        let home = self
+            .home_links()
+            .into_iter()
+            .map(|(below, target)| (format!("{}/{below}", guest_home()), target));
+        workspace
+            .chain(home)
+            .flat_map(|(link, target)| [target, link])
+            .collect()
+    }
+
+    /// Projects mounted inside the guest home, which need a directory there.
+    pub(crate) fn home_mounts(&self) -> Vec<String> {
+        let paths: Vec<String> = self
+            .config
+            .projects
+            .iter()
+            .map(|p| self.guest_path(p))
+            .collect();
+        let within = |path: &str, dir: &str| path != dir && Path::new(path).starts_with(dir);
+        paths
+            .iter()
+            .filter(|path| within(path, guest_home()))
+            .filter(|path| !paths.iter().any(|other| within(path, other)))
+            .cloned()
+            .collect()
+    }
+
+    /// The project that supplies a guest path, with the host path behind it.
+    pub(crate) fn supplier(&self, guest: &str) -> Option<(&Project, PathBuf)> {
+        self.config.projects.iter().find_map(|project| {
+            let rest = Path::new(guest)
+                .strip_prefix(self.guest_path(project))
+                .ok()?;
+            Some((project, self.mount_source(project).join(rest)))
+        })
     }
 
     /// Where a copied project's private, guest-writable bytes live.
@@ -468,13 +586,33 @@ impl Env {
     /// The guest path of a host directory inside the most specific live or
     /// read-only project. A copy's source is not the copy, so it never maps.
     pub(crate) fn mapped(&self, dir: &Path) -> Option<String> {
+        Some(self.within(dir, false)?.1)
+    }
+
+    /// The most specific shared folder that contains `dir`.
+    pub(crate) fn sharing(&self, dir: &Path) -> Option<&Project> {
+        Some(self.within(dir, false)?.0)
+    }
+
+    pub(crate) fn shared_mode(&self, dir: &Path) -> Option<Mode> {
+        Some(self.sharing(dir)?.mode)
+    }
+
+    /// The safe copy made from `dir` or a directory above it, with the guest
+    /// path of `dir` inside that copy.
+    pub(crate) fn copied(&self, dir: &Path) -> Option<(Project, String)> {
+        let (project, path) = self.within(dir, true)?;
+        Some((project.clone(), path))
+    }
+
+    fn within(&self, dir: &Path, copies: bool) -> Option<(&Project, String)> {
         let project = self
             .config
             .projects
             .iter()
-            .filter(|p| p.mode != Mode::Copy && dir.starts_with(&p.path))
+            .filter(|p| (p.mode == Mode::Copy) == copies && dir.starts_with(&p.path))
             .max_by_key(|p| p.path.components().count())?;
-        let mut path = Self::guest_path(project);
+        let mut path = self.guest_path(project);
         for component in dir.strip_prefix(&project.path).ok()?.components() {
             let Component::Normal(part) = component else {
                 return None;
@@ -482,7 +620,7 @@ impl Env {
             path.push('/');
             path.push_str(part.to_str().filter(|s| safe_path_text(s))?);
         }
-        Some(path)
+        Some((project, path))
     }
 
     /// Map the host working directory into the guest; never adds a mount.
@@ -491,8 +629,8 @@ impl Env {
             return path;
         }
         match self.config.projects.as_slice() {
-            [only] => Self::guest_path(only),
-            _ => GUEST_HOME.into(),
+            [only] => self.guest_path(only),
+            _ => guest_home().into(),
         }
     }
 
@@ -505,7 +643,7 @@ impl Env {
         let path =
             fs::canonicalize(path).map_err(|e| Error::new(format!("{}: {e}", path.display())))?;
         if !path.is_dir() {
-            return Err(Error::new(format!("{} is not a directory", path.display())));
+            return Err(Error::new(format!("{} is not a folder", path.display())));
         }
         check_project_path(&path)?;
         // One live mount per host directory; copies of it may coexist under other names.
@@ -516,10 +654,7 @@ impl Env {
                 .iter()
                 .any(|p| p.path == path && p.mode != Mode::Copy)
         {
-            return Err(Error::new(format!(
-                "{} is already a live project",
-                path.display()
-            )));
+            return Err(Error::new(format!("{} is already shared", path.display())));
         }
         let name = match name {
             Some(name) => name.to_string(),
@@ -542,7 +677,7 @@ impl Env {
         validate_project_name(&name)?;
         if self.config.projects.iter().any(|p| p.name == name) {
             return Err(Error::new(format!(
-                "guest name {name:?} is already used; choose another with `dungeon project add PATH --name NAME`"
+                "another shared folder is already named {name:?}. Give this one its own name with `dungeon share PATH --name NAME`"
             )));
         }
         self.config.projects.push(Project { path, name, mode });
@@ -561,13 +696,106 @@ impl Env {
         match matches.as_slice() {
             [index] => Ok(*index),
             [] => Err(Error::new(format!(
-                "{target:?} is not a project of this environment"
+                "{target:?} is not shared with this dungeon"
             ))),
             _ => Err(Error::new(format!(
-                "{target:?} matches several projects; use the guest name"
+                "{target:?} matches several shared folders or copies. Use its name from `dungeon project list`"
             ))),
         }
     }
+}
+
+pub(crate) fn workspace_path(project: &Project) -> String {
+    format!("{GUEST_WORKSPACE}/{}", project.name)
+}
+
+/// A host path for display, with `~` for the home.
+pub(crate) fn tilde(path: &Path) -> String {
+    let text = match path.strip_prefix(host_home()) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    };
+    crate::ui::clean(&text)
+}
+
+/// The host home as project paths spell it (they are canonical).
+fn host_home() -> PathBuf {
+    let home = home().unwrap_or_default();
+    fs::canonicalize(&home).unwrap_or(home)
+}
+
+/// The guest's home directory: the same path as the host's, so `~` means the
+/// same on both sides. Only the path is shared; the content is the guest's own.
+pub(crate) fn guest_home() -> &'static str {
+    static HOME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| home_in_guest(&host_home()))
+}
+
+fn home_in_guest(host_home: &Path) -> String {
+    let usable = |text: &&str| {
+        // It becomes part of the image recipe and of PATH.
+        text.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-@+".contains(c))
+            && host_home.components().count() > 2
+            && ![
+                "/root",
+                "/workspace",
+                "/etc",
+                "/usr",
+                "/proc",
+                "/sys",
+                "/dev",
+                "/run",
+            ]
+            .iter()
+            .any(|system| host_home.starts_with(system))
+    };
+    host_home
+        .to_str()
+        .filter(usable)
+        .unwrap_or(PLAIN_HOME)
+        .to_string()
+}
+
+/// True when mounting at `path` hides nothing the guest system needs. In the
+/// guest home a named directory replaces the guest's own, except Dungeon's.
+fn free_in_guest(path: &Path, host_home: &Path) -> bool {
+    const SYSTEM: &[&str] = &[
+        "bin",
+        "boot",
+        "dev",
+        "etc",
+        "lib",
+        "lib32",
+        "lib64",
+        "libx32",
+        "proc",
+        "root",
+        "run",
+        "sbin",
+        "sys",
+        "tmp",
+        "usr",
+        "var",
+        "workspace",
+    ];
+    let guest_home = home_in_guest(host_home);
+    let guest_home = Path::new(&guest_home);
+    if guest_home.starts_with(path) {
+        return false;
+    }
+    if path.starts_with(guest_home) {
+        return guest_home == host_home && !path.starts_with(guest_home.join(".dungeon"));
+    }
+    if path.starts_with(PLAIN_HOME) {
+        return false;
+    }
+    let top = path.components().nth(1).map(|c| c.as_os_str());
+    let system = top.is_none_or(|top| SYSTEM.iter().any(|name| top == *name));
+    let in_home = host_home.components().count() > 1 && path.starts_with(host_home);
+    // Some hosts keep homes in /var/home; /root is the guest's own.
+    !system || (in_home && !path.starts_with("/root"))
 }
 
 fn validate_project_name(name: &str) -> Result<()> {
@@ -579,7 +807,7 @@ fn validate_project_name(name: &str) -> Result<()> {
             .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
     {
         return Err(Error::new(format!(
-            "invalid guest project name {name:?}: use letters, digits, '.', '_' or '-'"
+            "invalid folder name {name:?}: use letters, digits, '.', '_' or '-'"
         )));
     }
     Ok(())
@@ -608,36 +836,76 @@ pub(crate) fn safe_path_text(text: &str) -> bool {
 pub(crate) fn check_project_path(path: &Path) -> Result<()> {
     let text = path.to_str().filter(|t| safe_path_text(t)).ok_or_else(|| {
         Error::new(format!(
-            "{} must be UTF-8 without commas, quotes or control characters",
+            "{} cannot be shared: its path has a comma, quote or unusual character",
             path.display()
         ))
     })?;
+    let shown = tilde(path);
     if !path.is_absolute() || text == "/" {
-        return Err(Error::new(format!("refusing project path {text}")));
+        return Err(Error::new(format!(
+            "{shown} cannot be shared; name a folder inside it"
+        )));
     }
     let home = home()?;
     if home.starts_with(path) {
         return Err(Error::new(format!(
-            "refusing {text}: it is the host home or one of its ancestors; add a project directory instead"
+            "{shown} cannot be shared: that would give agents your whole home. Share a folder inside it"
         )));
     }
-    let root = root()?;
-    if path.starts_with(&root) || root.starts_with(path) {
+    // Project paths are canonical, so a login directory that is a link, as with
+    // dotfiles kept elsewhere, is compared at its real place too.
+    let places = |dir: PathBuf| fs::canonicalize(&dir).into_iter().chain([dir]);
+    if places(root()?).any(|root| path.starts_with(&root) || root.starts_with(path)) {
         return Err(Error::new(format!(
-            "refusing {text}: it contains Dungeon's private configuration"
+            "{shown} cannot be shared: it holds Dungeon's own settings and keys"
         )));
     }
-    for sensitive in [
-        ".ssh", ".gnupg", ".aws", ".config", ".local", ".cache", ".codex", ".claude", ".docker",
+    // Refused with everything below and above them: logins, keys and databases.
+    const PRIVATE: &[&str] = &[
+        ".ssh",
+        ".gnupg",
+        ".aws",
+        ".docker",
         ".kube",
-    ] {
-        if path.starts_with(home.join(sensitive)) {
-            return Err(Error::new(format!(
-                "refusing {text}: host configuration and credential directories are not projects"
-            )));
-        }
+        ".cache",
+        ".config/gh",
+        ".config/gcloud",
+        ".config/containers",
+        ".local/bin",
+        ".local/lib",
+        ".local/share/opencode",
+        ".local/share/containers",
+        ".local/share/keyrings",
+        ".local/state/opencode",
+    ];
+    // These hold logins themselves; directories below them can be shared.
+    const LOGINS: &[&str] = &[".claude", ".codex"];
+    let homes = [home.clone(), host_home()];
+    let refused = homes.iter().any(|home| {
+        PRIVATE
+            .iter()
+            .flat_map(|dir| places(home.join(dir)))
+            .any(|dir| path.starts_with(&dir) || dir.starts_with(path))
+            || LOGINS
+                .iter()
+                .flat_map(|dir| places(home.join(dir)))
+                .any(|dir| dir.starts_with(path))
+    });
+    if refused {
+        return Err(Error::new(format!(
+            "{shown} cannot be shared: it holds logins, keys or program data. Share only the settings folder you need, such as ~/.config/opencode"
+        )));
     }
     Ok(())
+}
+
+/// True for a directory of settings, such as `~/.config/opencode`, that programs
+/// on the host load.
+pub(crate) fn is_settings(path: &Path) -> bool {
+    path.strip_prefix(host_home())
+        .ok()
+        .and_then(|rest| rest.to_str())
+        .is_some_and(|rest| rest.starts_with('.'))
 }
 
 pub(crate) fn list() -> Result<Vec<String>> {
@@ -697,6 +965,7 @@ mod tests {
                 opencode_config: None,
                 harnesses: vec![],
                 auth_setup: vec![],
+                connect_offered: false,
             },
         }
     }
@@ -723,6 +992,7 @@ mod tests {
 
     #[test]
     fn preferred_connect_client_follows_project_precedence() {
+        use clap::ValueEnum;
         let d: Defaults = serde_json::from_str(
             r#"{"connect":"ssh","projects":{"/src":{"connect":"vscode"},"/src/app":{}}}"#,
         )
@@ -737,13 +1007,12 @@ mod tests {
             Some(Client::Ssh)
         );
         assert!(serde_json::from_str::<Defaults>(r#"{"connect":"browser"}"#).is_err());
-        for client in Client::ALL {
-            use clap::ValueEnum;
+        for client in Client::value_variants() {
             let name = client.to_possible_value().unwrap();
-            assert_eq!(name.get_name(), client.name());
+            assert_eq!(name.get_name(), client.names()[0]);
             assert_eq!(
                 serde_json::to_string(&client).unwrap(),
-                format!("\"{}\"", client.name())
+                format!("\"{}\"", client.names()[0])
             );
         }
     }
@@ -787,22 +1056,74 @@ mod tests {
         ]);
         assert_eq!(
             e.guest_cwd(Path::new("/src/app/sub/dir")),
-            "/workspace/app/sub/dir"
+            "/src/app/sub/dir"
         );
-        assert_eq!(e.guest_cwd(Path::new("/src/lib")), "/workspace/lib");
-        assert_eq!(e.guest_cwd(Path::new("/src/scratch")), GUEST_HOME);
-        assert_eq!(e.guest_cwd(Path::new("/elsewhere")), GUEST_HOME);
+        assert_eq!(e.guest_cwd(Path::new("/src/lib")), "/src/lib");
+        assert_eq!(e.guest_cwd(Path::new("/src/scratch")), guest_home());
+        assert_eq!(e.guest_cwd(Path::new("/elsewhere")), guest_home());
         let nested = env(vec![
             project("/src", "src", Mode::Live),
             project("/src/app", "app", Mode::Readonly),
         ]);
         assert_eq!(
             nested.mapped(Path::new("/src/app/x")).as_deref(),
-            Some("/workspace/app/x")
+            Some("/src/app/x")
         );
         assert_eq!(nested.mapped(Path::new("/other")), None);
         let one = env(vec![project("/src/app", "app", Mode::Live)]);
-        assert_eq!(one.guest_cwd(Path::new("/elsewhere")), "/workspace/app");
+        assert_eq!(one.guest_cwd(Path::new("/elsewhere")), "/src/app");
+    }
+
+    #[test]
+    fn projects_keep_their_host_path_unless_it_hides_guest_files() {
+        let free = |path: &str, home: &str| free_in_guest(Path::new(path), Path::new(home));
+        assert!(free("/home/me/src/app", "/home/me"));
+        assert!(free("/srv/app", "/home/me"));
+        assert!(free("/var/home/me/app", "/var/home/me"));
+        for path in ["/usr/src/app", "/etc/app", "/tmp/app", "/var/lib/app"] {
+            assert!(!free(path, "/home/me"), "{path}");
+        }
+        assert!(!free("/root/app", "/root"));
+        assert!(!free("/home/dungeon/app", "/home/me"));
+        // In the guest home a named directory wins, except over Dungeon's own.
+        assert!(free("/home/me/.config/opencode", "/home/me"));
+        assert!(!free("/home/me/.dungeon", "/home/me"));
+        assert!(!free("/home/me", "/home/me"));
+
+        // A copy keeps the host path only while it cannot be taken for live files.
+        let alone = env(vec![project("/src/app", "scratch", Mode::Copy)]);
+        assert_eq!(alone.guest_path(&alone.config.projects[0]), "/src/app");
+        for live in ["/src/app", "/src", "/src/app/sub"] {
+            let e = env(vec![
+                project("/src/app", "scratch", Mode::Copy),
+                project(live, "live", Mode::Live),
+            ]);
+            assert_eq!(
+                e.guest_path(&e.config.projects[0]),
+                "/workspace/scratch",
+                "{live}"
+            );
+            assert_eq!(e.guest_path(&e.config.projects[1]), live);
+        }
+    }
+
+    #[test]
+    fn guest_home_has_the_host_path_when_an_image_can_use_it() {
+        let at = |home: &str| home_in_guest(Path::new(home));
+        for home in ["/home/me", "/var/home/me", "/Users/me.x"] {
+            assert_eq!(at(home), home);
+        }
+        for home in [
+            "/",
+            "/data",
+            "/root",
+            "/root/x",
+            "/usr/me",
+            "/home/a b",
+            "/home/$x",
+        ] {
+            assert_eq!(at(home), PLAIN_HOME, "{home}");
+        }
     }
 
     #[test]
