@@ -236,6 +236,13 @@ pub(super) enum Cmd {
         /// Local port for SSH
         #[arg(long)]
         ssh_port: Option<u16>,
+        /// Most processes and threads it may run (default: the engine's own limit)
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(64..))]
+        pids_limit: Option<u32>,
+        /// Keep agents from changing Git settings and hooks in shared folders, for
+        /// repositories you don't trust
+        #[arg(long)]
+        git_guard: bool,
     },
     /// List shared folders and copies, or add and remove them without restarting
     #[command(subcommand)]
@@ -354,10 +361,9 @@ pub(super) enum Cmd {
                       \x20 dungeon -d work tunnel 3000 --local-port 13000\n\
                       Then connect to 127.0.0.1:13000 on this computer.\n\n\
                       The local port defaults to the same number. If it is in use, SSH exits;\n\
-                      choose a free --local-port. A server already listening only on\n\
-                      IPv6 is reached at [::1]; otherwise the forward targets 127.0.0.1. The\n\
-                      tunnel does not check that the service is ready. Press Ctrl-C to stop. Other local users can reach the\n\
-                      local port, so keep the server's own authentication."
+                      choose a free --local-port. The server may listen on 127.0.0.1 or ::1.\n\
+                      The tunnel does not check that it is ready. Press Ctrl-C to stop.\n\
+                      Other local users can reach the local port, so keep the server's own authentication."
     )]
     Tunnel {
         /// Port in the dungeon

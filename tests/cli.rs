@@ -48,7 +48,6 @@ case "$1" in
         cat "$s/stdin" "$s/copied" 2>/dev/null | grep -qxF -- "$key" ;;
       *"auth login"*|*"login --device-auth"*) [ ! -e "$s/login-failed" ] || exit 17 ;;
       *"opencode --version"*) echo "opencode v2.6.3" ;;
-      */proc/net/tcp6*) [ ! -e "$s/v6-only" ] || echo 6 ;;
       *"failed to load plugin"*) [ ! -e "$s/plugin-failed" ] || echo '     25 /home/me/.config/opencode/plugins/host.js' ;;
       *ssh_host_ed25519_key.pub*) echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQ9bVbVf3H8a0gq1n1k2P3d9jvX0bJkYw9fX7bH5S2c dungeon-guest" ;;
       *"for h in opencode"*) printf 'opencode|unknown|2.5.1\nclaude|no|2.1.0 (Claude Code)\ncodex|missing|\n' ;;
@@ -705,6 +704,7 @@ fn up_creates_a_loopback_guest_with_persistent_home_and_pinned_host_key() {
     f.init();
     f.ok(&["up"]);
     let args = f.read("create-args");
+    assert!(!args.contains("--pids-limit"), "no process cap by default");
     let record: serde_json::Value =
         serde_json::from_slice(&fs::read(f.env_dir().join("created.json")).unwrap()).unwrap();
     assert!(
@@ -755,6 +755,65 @@ fn up_creates_a_loopback_guest_with_persistent_home_and_pinned_host_key() {
     );
     let mode = fs::metadata(f.env_dir()).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o700);
+}
+
+#[test]
+fn process_limit_is_opt_in_at_init() {
+    let f = Fixture::new();
+    assert!(f.err(&["init", "--pids-limit", "10"]).contains("10"));
+    f.ok(&["init", "--ssh-port", "42999", "--pids-limit", "8192"]);
+    assert_eq!(config(&f.env_dir())["pids_limit"], 8192);
+    f.ok(&["up"]);
+    assert!(
+        f.read("create-args")
+            .lines()
+            .any(|l| l == "--pids-limit=8192")
+    );
+}
+
+#[test]
+fn git_guard_is_opt_in_at_init() {
+    let plain = Fixture::new();
+    fs::create_dir_all(Path::new(&plain.work("app")).join(".git")).unwrap();
+    fs::write(Path::new(&plain.work("app")).join(".git/config"), "").unwrap();
+    plain.init();
+    plain.ok(&["up"]);
+    assert!(
+        !plain.read("create-args").contains("/.git"),
+        "no guard by default"
+    );
+
+    let f = Fixture::new();
+    let app = f.work("app");
+    fs::create_dir_all(Path::new(&app).join(".git")).unwrap();
+    fs::write(Path::new(&app).join(".git/config"), "").unwrap();
+    f.ok(&[
+        "init",
+        "--project",
+        &app,
+        "--ssh-port",
+        "42999",
+        "--git-guard",
+    ]);
+    assert_eq!(config(&f.env_dir())["git_guard"], true);
+    f.ok(&["up"]);
+    let args = f.read("create-args");
+    let lines: Vec<&str> = args.lines().collect();
+    let config = format!("type=bind,src={app}/.git/config,dst=/workspace/app/.git/config,readonly");
+    assert!(lines.contains(&config.as_str()), "{args}");
+    // Changes are told per repository, not per mount.
+    let file = f.env_dir().join("config.json");
+    let mut off = self::config(&f.env_dir());
+    off["git_guard"] = false.into();
+    fs::write(&file, off.to_string()).unwrap();
+    let change = f.ok(&["status"]);
+    assert_eq!(change.matches("no longer read-only").count(), 1, "{change}");
+    f.ok(&["project", "remove", "app"]);
+    let change = f.ok(&["status"]);
+    assert!(
+        change.contains("app is no longer shared") && !change.contains("Git settings"),
+        "{change}"
+    );
 }
 
 #[test]
@@ -1377,12 +1436,8 @@ fn ssh_commands_use_only_the_private_config() {
     let config = f.env_dir().join("ssh_config").display().to_string();
     assert!(calls.contains(&format!("-F {config} dungeon-default uname -a")));
     assert!(calls.contains(&format!("-F {config} dungeon-default -vvv true")));
-    assert!(calls.contains("-L 127.0.0.1:3000:127.0.0.1:3000"));
-    fs::write(f.fake.join("v6-only"), "").unwrap();
-    f.ok(&["tunnel", "1455"]);
-    assert!(f.read("ssh-calls").contains("127.0.0.1:1455:[::1]:1455"));
-    assert!(f.read("ssh-calls").contains("-L 127.0.0.1:1455:[::1]:1455"));
-    let forward = "-N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:8080";
+    assert!(calls.contains("-L 127.0.0.1:3000:localhost:3000"));
+    let forward = "-N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:localhost:8080";
     assert!(calls.contains(&format!("-F {config} dungeon-default {forward}")));
     let printed = f.ok(&["ssh-config"]);
     assert!(printed.contains("Host dungeon-default") && printed.contains("Include"));

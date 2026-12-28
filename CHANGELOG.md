@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `dungeon init --git-guard` (off by default) keeps `.git/config`, `.git/config.worktree`
+  and `.git/hooks` of shared repositories read-only in the dungeon, so agents cannot plant
+  commands that host Git runs. Commit, branch, merge, rebase, fetch, pull and push still work.
+- `dungeon init --pids-limit N` optionally caps a dungeon's processes. Both options are in
+  `config.json`; existing dungeons change only when you turn one on and `reload`.
+- CI creates a real dungeon with rootless Podman and Docker CE and checks its effective
+  settings (`scripts/live-check.sh`).
 - Changed: projects appear at their host path in the guest, and the guest's own home
   has the host home's path, so `~/PATH`, Git worktrees and copied paths work on both
   sides. `/workspace/NAME` and `/home/dungeon` remain as links. Existing dungeons
@@ -47,8 +54,8 @@
 
 - Sign-in from an SSH session explains how to finish with a browser on another
   computer instead of telling you to open the URL on the host.
-- `tunnel` reaches a guest service that listens only on IPv6 loopback, such as
-  OpenCode's OAuth callback.
+- `tunnel` connects to `localhost` in the dungeon, so it also reaches a service that listens
+  only on `::1`, such as OpenCode's OAuth callback.
 - `import opencode` skips hidden directories and `__pycache__` inside selected
   directories, and offers to recreate an existing guest on a terminal.
 - Bare `dungeon` names other dungeons that already mount the current directory.

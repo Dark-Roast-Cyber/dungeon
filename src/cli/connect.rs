@@ -101,7 +101,7 @@ pub(super) fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
         if !import::confirm(&format!("Type yes to create dungeon {name:?}: "))? {
             return Err(Error::new("cancelled; nothing changed"));
         }
-        create(name, None, vec![], None, None)?;
+        create(name, None, vec![], None, None, None, false)?;
     }
     let env = Env::load(name)?;
     let env = &env;
@@ -119,7 +119,8 @@ pub(super) fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
             client_details(env, "SSH details", &ssh::key_path(env), false);
             eprintln!(
                 "\nOptional alias `{alias}` (Dungeon never edits ~/.ssh):\n  \
-                 add `Include {}` to ~/.ssh/config, then run `ssh {alias}`,\n  \
+                 add `Include {}` near the top of ~/.ssh/config (before any Host block),\n  \
+                 then run `ssh {alias}`,\n  \
                  or without it: ssh -F {} {alias}",
                 crate::env::root()?.join("ssh_config").display(),
                 shell_word(&ssh::config_path(env).display().to_string()),

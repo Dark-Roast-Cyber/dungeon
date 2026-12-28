@@ -25,6 +25,37 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
+  live-guest:
+    # A real guest on the runner: effective security settings, the live-project
+    # Git guard and a preview forward. Mock tests cannot show these.
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [podman, docker]
+    name: live-guest (${{ matrix.engine }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - run: cargo build --release --locked
+      - name: Prepare rootless Podman
+        if: matrix.engine == 'podman'
+        run: |
+          set -eu
+          command -v podman >/dev/null || { sudo apt-get update && sudo apt-get install -y podman; }
+          # Ubuntu restricts unprivileged user namespaces through AppArmor by default.
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          podman info --format '{{.Host.Security.Rootless}} {{.Host.CgroupsVersion}} {{.Version.Version}}'
+      - name: Show Docker
+        if: matrix.engine == 'docker'
+        run: docker version --format '{{.Server.Version}}'
+      - run: sh scripts/live-check.sh ${{ matrix.engine }} target/release/dungeon
+
   npm:
     runs-on: ubuntu-26.04
     steps:

@@ -97,6 +97,8 @@ pub(super) fn new_env(
                 Some(port) => port,
                 None => crate::env::free_ssh_port()?,
             },
+            pids_limit: None,
+            git_guard: false,
             projects: vec![],
             opencode_import: vec![],
             opencode_config: Some(ConfigMode::Follow),
@@ -124,6 +126,12 @@ pub(super) fn created(env: &Env) {
     }
     ui::kv("Engine", env.config.engine.program());
     ui::kv("SSH", format!("127.0.0.1:{}", env.config.ssh_port));
+    if let Some(limit) = env.config.pids_limit {
+        ui::kv("Processes", format!("at most {limit}"));
+    }
+    if env.config.git_guard {
+        ui::kv("Git guard", "Git settings and hooks are read-only");
+    }
     ui::kv("Config", crate::env::tilde(&env.dir));
     ui::kv("Image", env.config.image.as_deref().unwrap_or("built in"));
 }
@@ -134,8 +142,12 @@ pub(super) fn init(
     projects: Vec<PathBuf>,
     image: Option<String>,
     ssh_port: Option<u16>,
+    pids_limit: Option<u32>,
+    git_guard: bool,
 ) -> Result<i32> {
-    create(name, engine, projects, image, ssh_port)?;
+    create(
+        name, engine, projects, image, ssh_port, pids_limit, git_guard,
+    )?;
     eprintln!(
         "Open an agent with {}. To only start it, use {}, then sign in with {}.",
         ui::command(&hint(name, "")),
@@ -152,6 +164,8 @@ pub(super) fn create(
     projects: Vec<PathBuf>,
     image: Option<String>,
     ssh_port: Option<u16>,
+    pids_limit: Option<u32>,
+    git_guard: bool,
 ) -> Result<()> {
     if exists(name)? {
         return Err(Error::new(format!("dungeon {name:?} already exists")));
@@ -162,6 +176,8 @@ pub(super) fn create(
         None => Defaults::load()?.image,
     };
     let mut env = new_env(name, engine, image, ssh_port)?;
+    env.config.pids_limit = pids_limit;
+    env.config.git_guard = git_guard;
     for path in &projects {
         env.add_project(path, None, Mode::Live)?;
     }

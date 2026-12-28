@@ -20,8 +20,10 @@ for host port conflicts ([#61](https://github.com/Dark-Roast-Cyber/dungeon/issue
 
 ## Next
 
-1. **Docker CE live validation.** Run the same lifecycle on standard Docker CE
-   (rootful, host UID mapping); only Podman has been exercised live.
+1. **Docker CE live validation.** CI now creates a Docker CE guest and checks its
+   settings, the Git guard and a preview ([live check](docs/validation.md#live-project-git-guard-and-process-limit-unreleased)).
+   Still to run: `recreate`, `down`/`up` persistence and read-only and copied
+   projects on Docker CE; extending `scripts/live-check.sh` covers both engines.
 2. **Real login persistence.** Complete a vendor login for each harness, then
    `recreate` and `update system`, and confirm the guest stays authenticated.
    Check browser callback forwarding with real providers, cancellation and

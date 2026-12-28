@@ -322,6 +322,16 @@ pub(super) fn bind(arg: &str) -> Option<(&str, &str, bool)> {
     })
 }
 
+/// The shared repository a `--git-guard` mount belongs to; each has several.
+fn guarded<'a>(source: &'a str, old: &[String], new: &[String]) -> Option<&'a Path> {
+    let git = Path::new(source).ancestors().find(|d| d.ends_with(".git"));
+    let repository = git?.parent()?;
+    let mut mounts = old.iter().chain(new).filter_map(|arg| bind(arg));
+    mounts
+        .any(|(shared, ..)| Path::new(shared) == repository)
+        .then_some(repository)
+}
+
 /// Differences between two sets of create arguments. Anything without its own
 /// wording is shown as it is, so no change goes unmentioned.
 pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec<String> {
@@ -354,6 +364,13 @@ pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec
                 None => "OpenCode's separate service password is no longer needed".into(),
             };
         }
+        if let Some(repository) = guarded(source, old, new) {
+            let folder = crate::env::tilde(repository);
+            return match added {
+                Some(_) => format!("Git settings and hooks in {folder} become read-only"),
+                None => format!("Git settings and hooks in {folder} are no longer read-only"),
+            };
+        }
         let folder = crate::env::tilde(path);
         match added {
             Some(access) => format!("{folder} is shared ({access})"),
@@ -372,7 +389,8 @@ pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec
     let mut lines = Vec::new();
     for arg in old.iter().filter(|arg| !new.contains(arg)) {
         if let Some((source, ..)) = bind(arg) {
-            if find(new, source).is_none() {
+            let gone = |folder: &Path| find(new, &folder.to_string_lossy()).is_none();
+            if gone(Path::new(source)) && !guarded(source, old, new).is_some_and(gone) {
                 lines.push(phrase(source, None));
             }
         } else if !["type=volume,", "127.0.0.1:"]
@@ -413,6 +431,7 @@ pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec
             format!("Container option added: {arg}")
         });
     }
+    lines.dedup();
     lines
 }
 

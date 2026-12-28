@@ -33,6 +33,19 @@ another project. Existing dungeons switch on their next
 `dungeon reload`, which builds the new image; logins and sessions are kept.
 OpenCode lists sessions by folder, so open `/workspace/NAME` to see earlier ones.
 
+### Repositories you don't trust
+
+Agents can change a shared repository's `.git`, and your own Git runs commands named in its
+settings and hooks. To keep those read-only, create the dungeon with the guard:
+
+```sh
+dungeon -d untrusted init --git-guard
+```
+
+Agents can still commit, branch, fetch and push. `git remote add` and local `git config` run
+on the host. See [what it covers](../SECURITY.md#git-in-live-projects). `init --pids-limit N`
+also caps how many processes the dungeon may run.
+
 ## Safe mode
 
 ```sh
@@ -148,12 +161,16 @@ npm, Dungeon installs its own stable client and refreshes it on a version
 mismatch. It leaves your global installation alone. Attaching from a second
 terminal replaces the first one's server.
 
-For VS Code Remote SSH or plain `ssh dungeon-work`, add this line to
-`~/.ssh/config` once, adjusting it if you use a custom `XDG_CONFIG_HOME`:
+For VS Code Remote SSH or plain `ssh dungeon-work`, add this line
+once near the top of `~/.ssh/config`, before any `Host` or `Match` block. Adjust it if you
+use a custom `XDG_CONFIG_HOME`:
 
 ```text
 Include ~/.config/dungeon/ssh_config
 ```
+
+SSH keeps the first value it reads for each setting, so after a `Host *` block that block's
+settings, such as `ForwardAgent`, override Dungeon's.
 
 ```sh
 dungeon -d work ssh-config               # Print the private SSH configuration
@@ -212,9 +229,8 @@ dungeon -d work tunnel 3000 --local-port 13000
 Open <http://127.0.0.1:13000> on the host. Keep that terminal open and
 press Ctrl-C to stop forwarding. Omit `--local-port` to use the same port
 on the host. If it's busy, pick a free host port. Each simultaneous
-preview needs its own host port. A service already listening only on `::1`
-when the tunnel starts is forwarded to `[::1]`. Otherwise the forward
-targets `127.0.0.1` in the dungeon, so start the service first.
+preview needs its own host port. The server may
+listen on `127.0.0.1` or `::1` in the dungeon.
 
 Other local users can connect to the forwarded port. Keep application
 authentication enabled. See [how forwarding works](architecture.md#guest-services).

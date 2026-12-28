@@ -27,6 +27,35 @@ Docker CE, vendor login persistence and desktop clients remain unverified.
 The archive bundles the tagged README. Its source install command names a
 retired branch; use the [current instructions](https://github.com/Dark-Roast-Cyber/dungeon#install).
 
+### Live-project Git guard and process limit (unreleased)
+
+On 2026-12-21 UTC, in a Linux sandbox (cgroups v1, no `/dev/net/tun`), the
+Git guard mounts were checked by hand with the same arguments Dungeon generates,
+against rootless Podman 4.9.3 (`--userns=keep-id`, `--network none`) and
+rootful Docker 29.10.1, using a public image that contains Git. In both:
+
+- writing `.git/config`, `git config`, adding a hook, renaming `.git`, removing
+  `.git/config` and renaming `.git/hooks` all failed (read-only or "Resource busy");
+- a guest commit and branch succeeded and appeared in the host repository;
+  `git push -u` pushed but could not record the upstream;
+- host `git config --get core.fsmonitor` stayed unset.
+
+Docker reported `PidsLimit` 4096 when asked for it. The full guest image could not be built
+there, so `scripts/live-check.sh` did not run end to end in that sandbox.
+
+The `live-guest` CI job then ran it on GitHub's Ubuntu runner, against rootless
+Podman 5.7.0 (cgroups v2) and rootful Docker CE 29.4.2
+([run](https://github.com/Dark-Roast-Cyber/dungeon/actions/runs/50917487844)).
+For each engine it built the guest image, created a guest with one synthetic
+live repository, `--pids-limit 4096` and `--git-guard`, and passed: the engine reported that limit,
+`no-new-privileges`, `label=disable` and only SSH on host loopback; the guest
+had no effective capabilities and `NoNewPrivs` set; the guest committed to the
+repository but could not change `.git/config` or `.git/hooks` or rename `.git`,
+and the host saw the commit without a new `core.fsmonitor`; `dungeon tunnel`
+reached a guest service listening only on `::1`. `destroy` then removed it.
+This covers create, exec, tunnel and destroy, not `recreate`, `down`/`up`
+persistence, read-only or copied projects, or logins.
+
 ### OpenCode terminal client after recreation
 
 On 2026-12-20 UTC, the 0.4.0 Linux archive ran against rootless Podman 6.2.1.
