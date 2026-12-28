@@ -1,4 +1,4 @@
-//! The one command that gives a computer the SSH name `dungeon-NAME` and shows how
+//! The one command that gives a computer the dungeon's SSH name and shows how
 //! to open each agent with it. Dungeon only prints it; the user runs it.
 
 use crate::engine::capture;
@@ -25,7 +25,9 @@ fn address() -> Option<(IpAddr, u16)> {
         let ip: IpAddr = fields.next()?.parse().ok()?;
         Some((ip, fields.next()?.parse().ok()?))
     });
+    let windows = std::env::var(crate::windows::ADDRESS).ok();
     session
+        .or_else(|| Some((windows?.parse().ok()?, 22)))
         .or_else(|| {
             // Connecting a UDP socket picks a route and sends nothing.
             let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
@@ -44,8 +46,14 @@ fn dns_name(ip: IpAddr) -> Option<String> {
         let (status, out) = capture(command, None, 5).ok()?;
         status.success().then_some(out)
     };
-    let found = ask("hosts", &ip.to_string())?;
-    let name = found.split_whitespace().nth(1)?.trim_end_matches('.');
+    let found = match std::env::var(crate::windows::DNS_NAME) {
+        Ok(name) => name,
+        _ => ask("hosts", &ip.to_string())?
+            .split_whitespace()
+            .nth(1)?
+            .into(),
+    };
+    let name = found.trim_end_matches('.');
     let valid = name.contains('.')
         && !name.starts_with('-')
         && name.len() <= 253
@@ -72,7 +80,11 @@ fn destination(user: &str, host: &str, port: u16) -> String {
 }
 
 /// How to open each selected agent, and VS Code, once `ssh ALIAS` works.
-fn openings(harnesses: &[Harness], alias: &str, folder: &str) -> Vec<(&'static str, String)> {
+pub(crate) fn openings(
+    harnesses: &[Harness],
+    alias: &str,
+    folder: &str,
+) -> Vec<(&'static str, String)> {
     let mut rows = Vec::new();
     let terminal = |agent: Harness| {
         let command = agent.command();
@@ -101,7 +113,7 @@ fn openings(harnesses: &[Harness], alias: &str, folder: &str) -> Vec<(&'static s
 
 /// Shell lines that test the connection and print the openings.
 fn finish(env: &Env, folder: &str) -> String {
-    let alias = ssh::alias(env);
+    let alias = ssh::name(env);
     // Host paths may have spaces or quotes; the short link never does.
     let short = env
         .config
@@ -142,7 +154,7 @@ fi
 
 /// The body is one single-quoted word, so any shell passes it on whole and
 /// nothing in it reads the rest of the paste. It must not contain a single
-/// quote or a backslash (fish treats both specially there).
+/// quote, nor a backslash before anything but a letter (fish treats both specially there).
 fn quoted(name: &str, body: &str) -> String {
     format!(
         "sh -c '\n# Connect this computer to dungeon {name}. Safe to run again.\nset -eu\numask 077\n\
@@ -165,10 +177,17 @@ pub(crate) fn remote_command(env: &Env, folder: &str) -> Result<String> {
     let host_key = ssh::pinned_host_key(env).ok_or_else(|| {
         Error::new("the dungeon's host key is not known yet; start the dungeon first")
     })?;
-    let user = std::env::var("USER")
-        .ok()
-        .filter(|user| plain(user) && !user.contains(['/', '@']))
-        .ok_or_else(|| Error::new("USER is not set to a plain user name"))?;
+    let windows = crate::windows::home().is_some();
+    let user = std::env::var(if windows {
+        crate::windows::USER
+    } else {
+        "USER"
+    })
+    .ok()
+    .filter(|user| plain(user) && !user.contains(['/', '@']))
+    .ok_or_else(|| {
+        Error::new("your user name on this computer has characters that cannot be pasted")
+    })?;
     let (ip, port) = address().ok_or_else(|| {
         Error::new("could not find this computer's network address; run this over SSH from the other computer")
     })?;
@@ -177,6 +196,18 @@ pub(crate) fn remote_command(env: &Env, folder: &str) -> Result<String> {
         .chain([ip.to_string()])
         .map(|host| destination(&user, &host, port))
         .collect();
+    if windows {
+        // A path with other characters cannot be pasted safely; PATH may still find it.
+        let exe = std::env::var(crate::windows::EXE)
+            .ok()
+            .filter(|exe| plain(&exe.replace([':', '\\'], "/")) && !exe.contains("\\\\"))
+            .unwrap_or_else(|| "dungeon".into());
+        let allow = format!(
+            "echo \"$pub\" | ssh \"$jump\" \"{exe} {}\"",
+            crate::windows::ALLOW_LOGIN
+        );
+        return Ok(render(env, &host_key, &targets, &exe, &allow, folder));
+    }
     let exe = std::env::current_exe()?;
     let exe = exe
         .to_str()
@@ -188,19 +219,41 @@ pub(crate) fn remote_command(env: &Env, folder: &str) -> Result<String> {
         Ok(dir) if plain(&dir) => format!("env XDG_CONFIG_HOME={dir} {exe}"),
         _ => exe,
     };
-    Ok(render(env, &host_key, &targets, &exe, folder))
+    let allow = r#"ssh-copy-id -i "$key.pub" "$jump" >/dev/null"#;
+    Ok(render(env, &host_key, &targets, &exe, allow, folder))
 }
 
-fn render(env: &Env, host_key: &str, targets: &[String], exe: &str, folder: &str) -> String {
-    let (name, alias, port) = (&env.name, ssh::alias(env), env.config.ssh_port);
+/// `exe` runs Dungeon on this host, and `allow` lets the other computer's key log in here.
+fn render(
+    env: &Env,
+    host_key: &str,
+    targets: &[String],
+    exe: &str,
+    allow: &str,
+    folder: &str,
+) -> String {
+    let (name, alias, port) = (&env.name, ssh::name(env), env.config.ssh_port);
     let targets = targets.join(" ");
     let body = format!(
         r#"key="$dir/id_ed25519"
 if [ ! -e "$key" ] && [ ! -e "$key.pub" ]; then
   echo "This computer has no Ed25519 SSH key yet. Creating one."
+  echo "Press Enter for no passphrase. With one, desktop apps need an SSH agent."
   ssh-keygen -t ed25519 -f "$key"
 fi
-if [ -e "$key.pub" ]; then pub=$(cat "$key.pub"); else pub=$(ssh-keygen -y -f "$key"); fi
+if [ ! -e "$key.pub" ]; then pub=$(ssh-keygen -y -f "$key"); echo "$pub" > "$key.pub"; fi
+pub=$(cat "$key.pub")
+if [ -e "$dir/{alias}.conf" ] && ! grep -qsxF "{alias} {host_key}" "$dir/{alias}.known_hosts"; then
+  old=$(sed -n "s/^  ProxyJump //p" "$dir/{alias}.conf")
+  case " {targets} " in
+    *" $old "*) ;;
+    *)
+      echo "This computer already uses the name {alias} for a dungeon it reaches"
+      echo "through $old. If that is another computer, rename one of the two."
+      echo "If it is this one at a new address, delete $dir/{alias}.conf and run this again."
+      exit 1 ;;
+  esac
+fi
 jump=
 for target in {targets}; do
   echo "Authorizing this computer through $target"
@@ -209,7 +262,25 @@ for target in {targets}; do
   if [ "$code" = 0 ]; then jump=$target; break; fi
   if [ "$code" != 255 ]; then echo "The dungeon host refused the key."; exit 1; fi
 done
-if [ -z "$jump" ]; then echo "Could not log in to the dungeon host over SSH."; exit 1; fi
+if [ -z "$jump" ]; then
+  echo "Could not log in to the dungeon host over SSH. After several failed logins it may"
+  echo "refuse this computer for a short while; then wait a minute and run this again."
+  exit 1
+fi
+unattended() {{ ssh -n -o BatchMode=yes -o ConnectTimeout=5 "$jump" exit >/dev/null 2>&1; }}
+login=yes
+if ! unattended; then
+  login=
+  echo
+  echo "Desktop apps cannot type a password, and logging in to $jump needs one."
+  echo "This computer can use its SSH key instead. The key then opens your whole account"
+  echo "there, like your password does, not only the dungeon."
+  printf "Type yes to allow it: "
+  read -r answer || answer=
+  if [ "$answer" = yes ] && {allow} && unattended; then
+    login=yes
+  fi
+fi
 echo "{alias} {host_key}" > "$dir/{alias}.known_hosts"
 cat > "$dir/{alias}.conf" <<END
 Host {alias}
@@ -229,14 +300,23 @@ END
     );
     quoted(
         name,
-        &(body + &include("~/.ssh/dungeon-*.conf") + &finish(env, folder)),
+        &(body + &include("~/.ssh/dungeon-*.conf") + &finish(env, folder) + UNATTENDED),
     )
 }
+
+/// Last, so it is not lost above the list of apps. It does not try again: SSH servers
+/// briefly refuse a computer after a few failed logins.
+const UNATTENDED: &str = r#"if [ -z "$login" ]; then
+  echo
+  echo "Desktop apps cannot connect yet: logging in to $jump still asks for something."
+  echo "If your SSH key has a passphrase, run ssh-add. Otherwise run this again and type yes."
+  exit 1
+fi
+"#;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     /// Fails for the DNS name, then stores the key and answers the test login.
     const SSH: &str = r#"#!/bin/sh
@@ -245,7 +325,14 @@ case "$*" in
   *name.example.test*) cat >/dev/null; exit 255 ;;
   *"key --add -"*) cat > "$HOME/received"; exit "$(cat "$HOME/code" 2>/dev/null || echo 0)" ;;
   *whoami*) echo dungeon ;;
+  *BatchMode=yes*) [ ! -e "$HOME/password" ] ;;
 esac
+"#;
+
+    /// Once the key is copied, no password is needed.
+    const COPY_ID: &str = r#"#!/bin/sh
+echo "$*" > "$HOME/copied"
+rm "$HOME/password"
 "#;
 
     fn script(port: u16) -> String {
@@ -262,17 +349,32 @@ esac
             "ssh-ed25519 AAAAhost",
             &["me@name.example.test".into(), "me@192.0.2.2".into()],
             "/opt/dungeon",
+            r#"ssh-copy-id -i "$key.pub" "$jump" >/dev/null"#,
             "/workspace/app",
         )
     }
 
+    /// The dungeon's SSH name includes the computer the test runs on.
+    fn named(text: &str) -> String {
+        match ssh::computer() {
+            Some(computer) => text.replace("dungeon-work", &format!("dungeon-work.{computer}")),
+            None => text.to_string(),
+        }
+    }
+
     fn run(home: &Path, script: &str) -> (bool, String) {
+        answer(home, script, "")
+    }
+
+    fn answer(home: &Path, script: &str, typed: &str) -> (bool, String) {
+        let stdin = home.join("typed");
+        std::fs::write(&stdin, typed).unwrap();
         let path = format!("{}:/usr/bin:/bin", home.join("bin").display());
         let out = Command::new("sh")
             .args(["-c", script])
             .env("HOME", home)
             .env("PATH", path)
-            .stdin(std::process::Stdio::null())
+            .stdin(std::fs::File::open(stdin).unwrap())
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout).into_owned()
@@ -280,17 +382,50 @@ esac
         (out.status.success(), text)
     }
 
+    /// A home with fake SSH commands and a public key.
+    fn laptop() -> tempfile::TempDir {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        std::fs::create_dir(home.join(".ssh")).unwrap();
+        std::fs::create_dir(home.join("bin")).unwrap();
+        for (name, text) in [("bin/ssh", SSH), ("bin/ssh-copy-id", COPY_ID)] {
+            crate::script::write_script(&home.join(name), text);
+        }
+        let key = home.join(".ssh/id_ed25519.pub");
+        std::fs::write(key, "ssh-ed25519 AAAAlaptop me\n").unwrap();
+        temp
+    }
+
+    #[test]
+    fn pasted_command_offers_a_login_without_a_password() {
+        let home = laptop();
+        let home = home.path();
+        let copied = home.join("copied");
+
+        // Already possible: nothing to ask.
+        let (ok, text) = run(home, &script(42001));
+        assert!(ok && !text.contains("Type yes"), "{text}");
+
+        // Declined: terminals work, and the end says apps do not.
+        std::fs::write(home.join("password"), "").unwrap();
+        let (ok, text) = answer(home, &script(42001), "y\n");
+        assert!(!ok && text.contains("your whole account"), "{text}");
+        let (_, end) = text.split_once("Connected. Open").unwrap();
+        assert!(end.contains("Desktop apps cannot connect yet"), "{text}");
+        assert!(!copied.exists());
+
+        let (ok, text) = answer(home, &script(42001), "yes\n");
+        assert!(ok && !text.contains("cannot connect yet"), "{text}");
+        let args = std::fs::read_to_string(copied).unwrap();
+        let key = home.join(".ssh/id_ed25519.pub");
+        assert_eq!(args, format!("-i {} me@192.0.2.2\n", key.display()));
+    }
+
     #[test]
     fn pasted_command_falls_back_to_the_address_and_can_run_again() {
-        let home = tempfile::tempdir().unwrap();
+        let home = laptop();
         let home = home.path();
         let dir = home.join(".ssh");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::create_dir(home.join("bin")).unwrap();
-        std::fs::write(home.join("bin/ssh"), SSH).unwrap();
-        std::fs::set_permissions(home.join("bin/ssh"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
-        std::fs::write(dir.join("id_ed25519.pub"), "ssh-ed25519 AAAAlaptop me\n").unwrap();
         std::fs::write(dir.join("config"), "Host other\n  User x\n").unwrap();
         let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
 
@@ -299,16 +434,20 @@ esac
         let (ok, text) = run(home, &script(42001));
         assert!(!ok && text.contains("refused the key"), "{text}");
         assert_eq!(read("config"), "Host other\n  User x\n");
-        assert!(!dir.join("dungeon-work.conf").exists());
+        assert!(!dir.join(named("dungeon-work.conf")).exists());
         std::fs::remove_file(home.join("code")).unwrap();
 
         let (ok, text) = run(home, &script(42001));
         assert!(ok, "{text}");
         // Only this dungeon's agents are listed.
         for row in [
-            "  Claude Desktop    Code tab, environment menu, Add SSH connection: dungeon-work\n",
-            "  Codex             ssh -t dungeon-work dungeon-session codex /workspace/app\n",
-            "  VS Code           Remote-SSH, Connect to Host: dungeon-work\n",
+            &named(
+                "  Claude Desktop    Code tab, environment menu, Add SSH connection: dungeon-work\n",
+            ),
+            &named(
+                "  Codex             ssh -t dungeon-work dungeon-session codex /workspace/app\n",
+            ),
+            &named("  VS Code           Remote-SSH, Connect to Host: dungeon-work\n"),
         ] {
             assert!(text.contains(row), "{text}");
         }
@@ -319,18 +458,29 @@ esac
         );
         let config = "Include ~/.ssh/dungeon-*.conf\n\nHost other\n  User x\n";
         assert_eq!(read("config"), config);
-        assert!(read("dungeon-work.conf").contains("ProxyJump me@192.0.2.2\n"));
+        assert!(read(&named("dungeon-work.conf")).contains("ProxyJump me@192.0.2.2\n"));
         assert_eq!(
-            read("dungeon-work.known_hosts"),
-            "dungeon-work ssh-ed25519 AAAAhost\n"
+            read(&named("dungeon-work.known_hosts")),
+            named("dungeon-work ssh-ed25519 AAAAhost\n")
         );
 
         // A new port replaces the old one, and the Include is not repeated.
         let (ok, text) = run(home, &script(42002));
         assert!(ok, "{text}");
         assert_eq!(read("config"), config);
-        let conf = read("dungeon-work.conf");
+        let conf = read(&named("dungeon-work.conf"));
         assert!(conf.contains("Port 42002") && !conf.contains("42001"));
+
+        // Another computer of the same name must not take over.
+        let known = dir.join(named("dungeon-work.known_hosts"));
+        std::fs::write(&known, "x ssh-ed25519 AAAAother\n").unwrap();
+        let conf = conf.replace("me@192.0.2.2", "me@192.0.2.7");
+        std::fs::write(dir.join(named("dungeon-work.conf")), &conf).unwrap();
+        let _ = std::fs::remove_file(home.join("received"));
+        let (ok, text) = run(home, &script(42002));
+        assert!(!ok && text.contains("through me@192.0.2.7"), "{text}");
+        assert_eq!(read(&named("dungeon-work.conf")), conf);
+        assert!(!home.join("received").exists(), "nothing was authorized");
     }
 
     #[test]

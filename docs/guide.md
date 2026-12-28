@@ -67,16 +67,16 @@ applying. `diff`, `apply` and `discard` take a copy name when a dungeon has
 more than one. Copies made before this release have no recorded starting point and
 cannot be applied.
 
-`dungeon project add PATH --safe --name scratch` adds a copy without opening it or
-restarting. Run `dungeon reload` to apply it.
-
 ## Connect apps and other computers
 
-Every app connects the same way: over SSH, using the name `dungeon-NAME`. Set
-that up once per computer:
+Every app connects the same way: over SSH. The name says which dungeon and
+which computer it is on, `dungeon-NAME.COMPUTER`: `dungeon-work.xps15` is the dungeon `work`
+on the computer `xps15`. So you can use dungeons on several computers side by side. The
+prompt inside shows both too, as `dungeon-work-xps15`. Set the name up once per computer
+you connect from:
 
 ```sh
-dungeon -d work connect          # choose: another computer, this one, or a shell
+dungeon -d work connect          # choose: another computer or this one
 dungeon -d work connect remote   # print one command to paste on another computer
 dungeon -d work connect local    # the same for this computer
 ```
@@ -90,7 +90,7 @@ this dungeon. `dungeon` offers it once when you first open a dungeon.
 | Claude Desktop | Code tab, environment menu, **Add SSH connection** | Nothing: it installs Claude Code and signs in itself |
 | ChatGPT Desktop | **Settings > Connections** | Codex, signed in |
 | VS Code | Remote - SSH | Nothing |
-| OpenCode, Claude Code or Codex in a terminal | `ssh -t dungeon-work dungeon-session claude ~/src/app` | That agent, signed in |
+| OpenCode, Claude Code or Codex in a terminal | `ssh -t dungeon-work.xps15 dungeon-session claude ~/src/app` | That agent, signed in |
 
 Dungeon has not been tested with Claude Desktop or ChatGPT Desktop yet. Claude
 Desktop from the Microsoft Store may not support the jump host this uses.
@@ -111,59 +111,44 @@ On another computer (macOS, Linux, or Git Bash on Windows), the command:
 
 1. sends that computer's Ed25519 public key to the dungeon through this host's
    SSH server, creating a key there first if it has none,
-2. writes `dungeon-NAME.conf` and `dungeon-NAME.known_hosts` in its `~/.ssh` and
+2. checks that the computer can log in to this host without a password, which desktop
+   apps need. If not, it offers to add the key to your account here with `ssh-copy-id`.
+   That key then opens your whole account on this host, not only the dungeon,
+3. writes `dungeon-NAME.COMPUTER.conf` and `.known_hosts` in its `~/.ssh` and
    adds one `Include` line to `~/.ssh/config`.
+
+If that computer already uses the name for a dungeon elsewhere, it stops and says so.
+On the dungeon's own computer the short `dungeon-NAME` works as well.
 
 It tries this host's DNS name first, if it has one that resolves back to it, and
 then its IP address. The dungeon's own SSH port stays on host loopback. Running it again is safe,
 and refreshes the port and host key. To undo it, delete the two files there and run
-`dungeon -d NAME key --clear-extra` here, which revokes every added key.
+`dungeon -d NAME key --clear-extra` here, which revokes every added key. If you let it
+add the key to your account, also remove that line from `~/.ssh/authorized_keys` here.
 
-Other destinations, usable in scripts:
+Connecting starts the dungeon if needed. It never shares folders or signs in to a
+provider. If the dungeon does not exist, `dungeon connect` on a terminal offers to create
+an empty one.
+
+### SSH details
 
 ```sh
-dungeon -d work connect ssh             # SSH shell (same as `ssh`)
-dungeon -d work connect attach          # OpenCode TUI attached over SSH (same as `attach`)
-dungeon -d work connect opencode        # `ssh -F` line for OpenCode Desktop on this computer
-dungeon -d work connect vscode          # Open VS Code Remote SSH (same as `code`)
-dungeon -d work connect info            # SSH details
-dungeon -d work connect key [FILE.pub]  # Authorize your own Ed25519 key (same as `key --add`)
+dungeon -d work ssh                      # a shell, or: dungeon -d work ssh -- uname -a
+dungeon -d work code                     # open VS Code in the shared folder you are in
+dungeon -d work status -v                # address, key file, host key and an `ssh -F` line
 ```
 
-Connecting starts the configured dungeon if needed. `connect key` can save a key
-while the dungeon is stopped; the next `up` installs it. Connecting never adds projects
-or signs in to a provider. On a terminal, the menu can create a missing dungeon
-after you type `yes`. The new dungeon has no shared projects and its own generated
-key. Named destinations refuse a missing dungeon.
+To use OpenCode Desktop on this computer without changing `~/.ssh`, paste the `ssh -F` line
+from `status -v` into its "Host or SSH command" field. That line uses Dungeon's key and
+pinned host key and leaves your SSH agent out, which avoids the "Too many authentication
+failures" of a plain `ssh -p PORT dungeon@127.0.0.1`.
 
-`connect opencode` prints only `ssh -F …/envs/work/ssh_config dungeon-work` on
-stdout, so you can pipe it to a clipboard tool, for example
-`dungeon -d work connect opencode | wl-copy`. Paste it into OpenCode Desktop's
-"Host or SSH command" field; `dungeon-work` is a suggested server name. The line
-uses Dungeon's key and pinned host key and disables your SSH agent. This avoids
-"Too many authentication failures" from a plain `ssh -p PORT dungeon@127.0.0.1`.
-Dungeon doesn't register the server. If a client won't accept `-F`, run
-`connect info`. It prints the host, port, user, key file and pinned host-key
-fingerprint, plus an optional `Include` alias.
+`dungeon code` needs VS Code's `code` command and the Remote - SSH extension. Then add the
+line below, or set the extension's **Remote.SSH: Config File** setting to
+`~/.config/dungeon/ssh_config`.
 
-`connect key` shows the same fields for your own key, with the private key path
-inferred from the `.pub` name and a self-contained `ssh` test command. On a
-running dungeon it installs the key with `ssh-copy-id` when available, otherwise
-through the engine.
-
-Without VS Code's `code` command, `connect vscode` explains the setup instead.
-Install Remote - SSH, then add the `Include` line below or set the extension's
-**Remote.SSH: Config File** setting to `~/.config/dungeon/ssh_config`.
-
-`attach` connects the host OpenCode UI to a separate, temporary server in the dungeon over
-SSH. Plain `dungeon` doesn't need it. With host
-npm, Dungeon installs its own stable client and refreshes it on a version
-mismatch. It leaves your global installation alone. Attaching from a second
-terminal replaces the first one's server.
-
-For VS Code Remote SSH or plain `ssh dungeon-work`, add this line
-once near the top of `~/.ssh/config`, before any `Host` or `Match` block. Adjust it if you
-use a custom `XDG_CONFIG_HOME`:
+For VS Code Remote SSH or plain `ssh`, add this line once near the top of `~/.ssh/config`,
+before any `Host` or `Match` block. Adjust it if you use a custom `XDG_CONFIG_HOME`:
 
 ```text
 Include ~/.config/dungeon/ssh_config
@@ -173,9 +158,13 @@ SSH keeps the first value it reads for each setting, so after a `Host *` block t
 settings, such as `ForwardAgent`, override Dungeon's.
 
 ```sh
-dungeon -d work ssh-config               # Print the private SSH configuration
-dungeon -d work key --clear-extra        # Revoke additional keys
+dungeon -d work ssh-config               # print the SSH configuration
+dungeon -d work key --add [FILE.pub]     # allow your own Ed25519 key
+dungeon -d work key --clear-extra        # revoke additional keys
 ```
+
+`key --add` without a file lets you choose from `~/.ssh`, then prints the settings for an SSH
+app that uses that key. A stopped dungeon accepts the key the next time it starts.
 
 SSH is key-only and listens on host loopback. Additional keys grant access
 to the same account in the dungeon, including its credentials and writable projects.
@@ -281,7 +270,6 @@ review the defaults, then reload.
 {
   "harness": "opencode",
   "harnesses": ["codex"],
-  "connect": "opencode",
   "projects": {
     "/home/me/src/api": {
       "dungeon": "work",
@@ -293,9 +281,6 @@ review the defaults, then reload.
 ```
 
 `harness` selects what opens. `harnesses` lists additional agents to install.
-`connect` lists that client first in the `dungeon connect` menu. It never opens
-anything by itself. Valid values: `remote`, `local`, `ssh`,
-`opencode`, `vscode`, `attach`, `info`, `key`.
 `dungeon` names the dungeon that commands without `-d` use in that directory
 and below; at the top level it replaces `default` everywhere. `-d` and
 `DUNGEON_ENV` take precedence. `dungeon -d work ~/src/api` records this entry
@@ -307,3 +292,52 @@ built with `--build-arg DUNGEON_HOME=$HOME`.
 
 Dungeon tries Podman before Docker. To choose explicitly, run
 `dungeon -d work init --engine docker` before the first launch.
+
+## Windows
+
+Status: new, and tried on one Windows 11 computer. See
+[validation](validation.md#results).
+
+You need Windows 11 on x64 with WSL. If WSL is missing, Dungeon shows the command that
+installs it. Unpack the Windows archive into a folder of its own, keep `dungeon.exe` and
+`dungeon-linux` together, and add that folder to your `PATH`.
+
+Then use `dungeon` in any terminal, as on Linux. The first run asks, then adds a WSL
+distribution named `dungeon` with Podman, and an entry that starts it when you sign in.
+Your other WSL distributions stay as they are; without any, plain `wsl` opens this one.
+If Windows must restart first, Dungeon says so. Commands take Windows paths:
+
+```powershell
+dungeon share C:\src\app
+dungeon                      # in C:\src\app
+dungeon connect              # SSH names for OpenCode Desktop, VS Code and terminals
+```
+
+What differs from Linux:
+
+- **Paths.** `C:\src\app` is `/mnt/c/src/app` in the dungeon. Folders in your home are
+  also at `~`: `C:\Users\you\src` is `~/src`.
+- **Speed.** Folders on Windows drives are slower (about 9 times when writing many small
+  files), and agents can miss changes you make
+  there. For big repositories, keep the code in `\\wsl.localhost\dungeon\home\dungeon`,
+  which Explorer and editors can open.
+- **Staying online.** Dungeons run while you are signed in to Windows and it is awake.
+  After a restart they come back when you sign in, including ones you had stopped.
+- **`connect`** writes the SSH settings itself, in `.ssh\dungeon`, and adds one `Include`
+  line to `.ssh\config`. There is nothing to paste.
+- **From another computer.** `dungeon connect remote` works as on Linux and goes through
+  Windows' own SSH server, which you turn on under **Settings > System > Optional
+  features > OpenSSH Server**. Keep Dungeon in a folder without spaces in its path. If you
+  allow it, the other computer's key is added to your Windows account; for administrators
+  Windows keeps those keys in `C:\ProgramData\ssh\administrators_authorized_keys`.
+- **Tab completion.** `dungeon completion install` prints two lines to run in PowerShell.
+
+To remove everything, including all dungeons and any code kept in that distribution:
+
+```powershell
+wsl --unregister dungeon
+reg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v Dungeon /f
+Remove-Item -Recurse $env:LOCALAPPDATA\dungeon, $HOME\.ssh\dungeon
+```
+
+Then delete the `Include dungeon/config` line from `.ssh\config`.

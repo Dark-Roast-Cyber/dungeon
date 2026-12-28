@@ -51,7 +51,7 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
         Ok(_) => ui::ok("your defaults can be read"),
         Err(e) => check(&mut problems, false, &e.to_string(), ""),
     }
-    if remote_session() {
+    if remote_session() && crate::windows::home().is_none() {
         ui::note(&format!(
             "you are connected over SSH. To use apps on the computer you are at, run {}.\n  \
              Signing in with a browser there takes an extra step, which `dungeon login` explains.",
@@ -175,8 +175,8 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
                 &mut problems,
                 false,
                 &format!("OpenCode in the dungeon could not load the plugin {file}{looping}"),
-                "It probably needs a file or package that is only on this computer. Importing your\n    \
-                 settings again leaves such plugins out. OpenCode's log in the dungeon has details.",
+                "OpenCode's log in the dungeon says why. If it needs a file that is only on this\n    \
+                 computer, importing your settings again leaves it out.",
             );
         }
         if failed.is_empty() {
@@ -207,7 +207,7 @@ pub(super) fn list() -> Result<i32> {
                     env.config.engine.program(),
                     env.config.ssh_port,
                     if projects.is_empty() {
-                        "no projects".into()
+                        "nothing shared".into()
                     } else {
                         projects.join(" ")
                     }
@@ -282,12 +282,13 @@ pub(super) fn status(guest: &Guest<'_>) -> Result<i32> {
                 agents.join(", ")
             },
         );
+        ssh::ensure_name(env)?;
         reachable = ssh::config_path(env).exists() && ssh::reachable(env);
         row(
             "SSH",
             &format!(
                 "{}, port {} on this computer only{}",
-                ssh::alias(env),
+                ssh::name(env),
                 env.config.ssh_port,
                 if reachable { "" } else { " (not reachable)" }
             ),
@@ -429,6 +430,22 @@ pub(super) fn probe(guest: &Guest<'_>) -> Vec<(Harness, String, String)> {
         .collect()
 }
 
+/// What an app on this computer needs to connect without the set-up of `connect local`.
+fn ssh_details(env: &Env) {
+    println!(
+        "             user dungeon, key file {}",
+        ssh::key_path(env).display()
+    );
+    if let Some(pin) = ssh::host_fingerprint(env) {
+        println!("             host key {pin}");
+    }
+    if let Some(config) =
+        shell_path(&ssh::config_path(env)).filter(|_| ssh::config_path(env).exists())
+    {
+        println!("             ssh -F {config} {}", ssh::name(env));
+    }
+}
+
 pub(super) fn status_details(guest: &Guest<'_>) -> Result<i32> {
     let env = guest.env;
     let (state, spec) = guest.state()?;
@@ -513,6 +530,9 @@ pub(super) fn status_details(guest: &Guest<'_>) -> Result<i32> {
         env.config.ssh_port,
         ui::count(extra, "key")
     );
+    if crate::windows::home().is_none() {
+        ssh_details(env);
+    }
     if state != State::Running {
         return Ok(0);
     }

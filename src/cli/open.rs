@@ -211,14 +211,7 @@ pub(super) fn open(
                 if e.kind() != std::io::ErrorKind::NotFound {
                     return Error::new(format!("{}: {e}", path.display()));
                 }
-                Error::new(format!(
-                    "there is no command or folder {:?}. {}",
-                    path.display().to_string(),
-                    match path.to_str().and_then(similar_command) {
-                        Some(command) => format!("Did you mean `dungeon {command}`?"),
-                        None => "See `dungeon help` for the commands".into(),
-                    }
-                ))
+                unknown_command(path)
             })?;
             if !target.is_dir() {
                 return Err(Error::new(format!("{} is not a folder", target.display())));
@@ -307,6 +300,11 @@ pub(super) fn open(
             ui::count(report.files, "file"),
             report.skipped.len()
         );
+        if ui::verbose() {
+            for skipped in &report.skipped {
+                eprintln!("  left out {skipped}");
+            }
+        }
         recreate = true;
         let dir = env.guest_path(&project);
         safe_project = Some(project);
@@ -486,6 +484,18 @@ impl Drop for Unsaved {
 
 /// Point at dungeons that already share this folder, or at sharing it. Selection
 /// stays explicit.
+/// PATH names nothing here, so it was probably meant as a command.
+pub(super) fn unknown_command(path: &Path) -> Error {
+    Error::new(format!(
+        "there is no command or folder {:?}. {}",
+        path.display().to_string(),
+        match path.to_str().and_then(similar_command) {
+            Some(command) => format!("Did you mean `dungeon {command}`?"),
+            None => "See `dungeon help` for the commands".into(),
+        }
+    ))
+}
+
 pub(super) fn suggest_dungeon(current: &str, cwd: &Path) {
     let others: Vec<String> = crate::env::list()
         .unwrap_or_default()
@@ -569,7 +579,7 @@ pub(super) fn approve_mount(
         env.name
     );
     ui::warn(EDITS_REAL_FILES);
-    settings_warning(env, project);
+    folder_warnings(env, project);
     if *state != State::Absent {
         eprintln!("{RESTARTS}");
     }
@@ -583,7 +593,12 @@ pub(super) fn approve_mount(
 pub(super) const EDITS_REAL_FILES: &str = "Agents edit your real files there, not a copy.";
 
 /// What sharing a settings directory means beyond sharing source code.
-pub(super) fn settings_warning(env: &Env, project: &crate::env::Project) {
+pub(super) fn folder_warnings(env: &Env, project: &crate::env::Project) {
+    if project.mode != Mode::Copy
+        && let Some(advice) = crate::windows::inside::slow_folder(&project.path)
+    {
+        ui::later(&advice);
+    }
     if !crate::env::is_settings(&project.path) || project.mode == Mode::Copy {
         return;
     }
@@ -619,7 +634,7 @@ pub(super) fn offer_folder(env: &mut Env, cwd: Option<&Path>) -> Result<()> {
     ui::warn(EDITS_REAL_FILES);
     if import::confirm("Type yes to share it, or press Enter to skip: ")? {
         let project = env.add_project(dir, None, Mode::Live)?.clone();
-        settings_warning(env, &project);
+        folder_warnings(env, &project);
     }
     Ok(())
 }

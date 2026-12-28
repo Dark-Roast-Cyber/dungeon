@@ -181,51 +181,6 @@ impl Config {
     }
 }
 
-/// A `dungeon connect` destination; also the `connect` value in `defaults.json`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Client {
-    Remote,
-    Local,
-    Ssh,
-    Attach,
-    Opencode,
-    Vscode,
-    Info,
-    Key,
-}
-
-impl Client {
-    /// What the `connect` menu offers; the others are named directly.
-    pub(crate) const MENU: [Client; 3] = [Client::Remote, Client::Local, Client::Ssh];
-
-    /// Menu answers besides the number; the first is the CLI name.
-    pub(crate) fn names(self) -> &'static [&'static str] {
-        match self {
-            Client::Remote => &["remote", "another"],
-            Client::Local => &["local", "this"],
-            Client::Ssh => &["ssh"],
-            Client::Attach => &["attach", "tui"],
-            Client::Opencode => &["opencode"],
-            Client::Vscode => &["vscode"],
-            Client::Info => &["info"],
-            Client::Key => &["key"],
-        }
-    }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Client::Remote => "Another computer",
-            Client::Local => "This computer",
-            Client::Ssh => "A shell in this terminal",
-            Client::Attach => "OpenCode on this computer, attached to the dungeon",
-            Client::Opencode => "OpenCode Desktop on this computer",
-            Client::Vscode => "VS Code on this computer",
-            Client::Info => "SSH details",
-            Client::Key => "Authorize your own SSH key",
-        }
-    }
-}
 /// User defaults in Dungeon's private `defaults.json`. `projects` holds
 /// overrides keyed by canonical host directory; the most specific one applies
 /// to that directory and everything below it. Values are data only.
@@ -241,13 +196,12 @@ pub(crate) struct Defaults {
     /// Additional harnesses installed with it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) harnesses: Vec<Harness>,
-    /// Client listed first (marked preferred) by `dungeon connect`; never launched automatically.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) connect: Option<Client>,
     /// Dungeon selected without `-d` or `DUNGEON_ENV`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) dungeon: Option<String>,
-    /// Written by builds that asked about this once; read so their file still loads.
+    /// These two are no longer used; read so files that have them still load.
+    #[serde(default, skip_serializing)]
+    pub(crate) connect: Option<String>,
     #[serde(default, skip_serializing)]
     pub(crate) start_at_boot: Option<bool>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -309,7 +263,7 @@ impl Defaults {
             image: self.image.clone(),
             harness: self.harness,
             harnesses: self.harnesses.clone(),
-            connect: self.connect,
+            connect: None,
             dungeon: self.dungeon.clone(),
             start_at_boot: self.start_at_boot,
             projects: Default::default(),
@@ -323,7 +277,6 @@ impl Defaults {
         if let Some((_, project)) = found {
             resolved.image = project.image.clone().or(resolved.image);
             resolved.harness = project.harness.or(resolved.harness);
-            resolved.connect = project.connect.or(resolved.connect);
             resolved.dungeon = project.dungeon.clone().or(resolved.dungeon);
             resolved.harnesses.extend(&project.harnesses);
         }
@@ -376,7 +329,6 @@ pub(crate) fn validate_name(name: &str) -> Result<()> {
 pub(crate) fn private_dir(path: &Path) -> Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
-    #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(path)?;
     Ok(())
@@ -481,11 +433,21 @@ impl Env {
     /// worktrees work on both sides, otherwise at `/workspace/NAME`.
     pub(crate) fn guest_path(&self, project: &Project) -> String {
         self.mirrored(project)
-            .map_or_else(|| workspace_path(project), str::to_string)
+            .unwrap_or_else(|| workspace_path(project))
     }
 
-    fn mirrored<'a>(&self, project: &'a Project) -> Option<&'a str> {
+    fn mirrored(&self, project: &Project) -> Option<String> {
         let path = &project.path;
+        // The guest home is at another path than the Windows one, so the settings
+        // OpenCode reads need their place there by name.
+        if crate::windows::home().is_some()
+            && project.mode != Mode::Copy
+            && crate::import::source_dir()
+                .and_then(|dir| Ok(dir.canonicalize()?))
+                .is_ok_and(|dir| dir == *path)
+        {
+            return Some(crate::import::guest_dir());
+        }
         // A copy must not cover, or appear inside, another project's files.
         let overlaps = |other: &Project| {
             !std::ptr::eq(other, project)
@@ -500,14 +462,16 @@ impl Env {
         {
             return None;
         }
-        path.to_str().filter(|_| free_in_guest(path, &host_home()))
+        path.to_str()
+            .filter(|_| free_in_guest(path, &host_home()))
+            .map(str::to_string)
     }
 
     /// `~/PATH` names for a guest home at another path than the host's, as (path
     /// below home, target), so `~` paths match the host too. Hidden directories hold the guest's own
     /// settings, and a project inside another one is already reachable.
     fn home_links(&self) -> Vec<(String, String)> {
-        let home = host_home();
+        let home = user_home();
         if Path::new(guest_home()) == home {
             return vec![];
         }
@@ -522,7 +486,7 @@ impl Env {
                     .projects
                     .iter()
                     .any(|p| p.path != project.path && project.path.starts_with(&p.path));
-                (!below.starts_with('.') && !inside).then(|| (below.into(), target.into()))
+                (!below.starts_with('.') && !inside).then(|| (below.into(), target))
             })
             .collect()
     }
@@ -531,7 +495,7 @@ impl Env {
     pub(crate) fn guest_links(&self) -> Vec<String> {
         let workspace = self.config.projects.iter().filter_map(|project| {
             let target = self.mirrored(project)?;
-            Some((workspace_path(project), target.to_string()))
+            Some((workspace_path(project), target))
         });
         let home = self
             .home_links()
@@ -640,11 +604,7 @@ impl Env {
         name: Option<&str>,
         mode: Mode,
     ) -> Result<&Project> {
-        let path =
-            fs::canonicalize(path).map_err(|e| Error::new(format!("{}: {e}", path.display())))?;
-        if !path.is_dir() {
-            return Err(Error::new(format!("{} is not a folder", path.display())));
-        }
+        let path = real_folder(path)?;
         check_project_path(&path)?;
         // One live mount per host directory; copies of it may coexist under other names.
         if mode != Mode::Copy
@@ -699,7 +659,7 @@ impl Env {
                 "{target:?} is not shared with this dungeon"
             ))),
             _ => Err(Error::new(format!(
-                "{target:?} matches several shared folders or copies. Use its name from `dungeon project list`"
+                "{target:?} matches several shared folders or copies. Use its name from `dungeon list`"
             ))),
         }
     }
@@ -709,14 +669,37 @@ pub(crate) fn workspace_path(project: &Project) -> String {
     format!("{GUEST_WORKSPACE}/{}", project.name)
 }
 
+/// An existing folder without links in its path.
+pub(crate) fn real_folder(path: &Path) -> Result<PathBuf> {
+    let real = fs::canonicalize(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => Error::new(format!("there is no folder {}", tilde(path))),
+        _ => Error::new(format!("{}: {e}", tilde(path))),
+    })?;
+    if real.is_dir() {
+        Ok(real)
+    } else {
+        Err(Error::new(format!("{} is not a folder", tilde(&real))))
+    }
+}
+
 /// A host path for display, with `~` for the home.
 pub(crate) fn tilde(path: &Path) -> String {
-    let text = match path.strip_prefix(host_home()) {
+    let text = match path.strip_prefix(user_home()) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
         Ok(rest) => format!("~/{}", rest.display()),
-        Err(_) => path.display().to_string(),
+        Err(_) => {
+            crate::windows::paths::from_linux(path).unwrap_or_else(|| path.display().to_string())
+        }
     };
     crate::ui::clean(&text)
+}
+
+/// The home the user knows as `~`: the Windows one behind `dungeon.exe`, where
+/// Dungeon itself lives in another home in Linux.
+pub(crate) fn user_home() -> PathBuf {
+    crate::windows::home()
+        .map(|home| fs::canonicalize(&home).unwrap_or(home))
+        .unwrap_or_else(host_home)
 }
 
 /// The host home as project paths spell it (they are canonical).
@@ -847,7 +830,7 @@ pub(crate) fn check_project_path(path: &Path) -> Result<()> {
         )));
     }
     let home = home()?;
-    if home.starts_with(path) {
+    if home.starts_with(path) || user_home().starts_with(path) {
         return Err(Error::new(format!(
             "{shown} cannot be shared: that would give agents your whole home. Share a folder inside it"
         )));
@@ -865,6 +848,7 @@ pub(crate) fn check_project_path(path: &Path) -> Result<()> {
         ".ssh",
         ".gnupg",
         ".aws",
+        ".azure",
         ".docker",
         ".kube",
         ".cache",
@@ -877,10 +861,12 @@ pub(crate) fn check_project_path(path: &Path) -> Result<()> {
         ".local/share/containers",
         ".local/share/keyrings",
         ".local/state/opencode",
+        // Program data and logins on Windows.
+        "AppData",
     ];
     // These hold logins themselves; directories below them can be shared.
     const LOGINS: &[&str] = &[".claude", ".codex"];
-    let homes = [home.clone(), host_home()];
+    let homes = [home.clone(), host_home(), user_home()];
     let refused = homes.iter().any(|home| {
         PRIVATE
             .iter()
@@ -902,7 +888,7 @@ pub(crate) fn check_project_path(path: &Path) -> Result<()> {
 /// True for a directory of settings, such as `~/.config/opencode`, that programs
 /// on the host load.
 pub(crate) fn is_settings(path: &Path) -> bool {
-    path.strip_prefix(host_home())
+    path.strip_prefix(user_home())
         .ok()
         .and_then(|rest| rest.to_str())
         .is_some_and(|rest| rest.starts_with('.'))
@@ -991,30 +977,10 @@ mod tests {
     }
 
     #[test]
-    fn preferred_connect_client_follows_project_precedence() {
-        use clap::ValueEnum;
-        let d: Defaults = serde_json::from_str(
-            r#"{"connect":"ssh","projects":{"/src":{"connect":"vscode"},"/src/app":{}}}"#,
-        )
-        .unwrap();
-        assert_eq!(d.resolve(None).connect, Some(Client::Ssh));
-        assert_eq!(
-            d.resolve(Some(Path::new("/src/lib"))).connect,
-            Some(Client::Vscode)
-        );
-        assert_eq!(
-            d.resolve(Some(Path::new("/src/app"))).connect,
-            Some(Client::Ssh)
-        );
-        assert!(serde_json::from_str::<Defaults>(r#"{"connect":"browser"}"#).is_err());
-        for client in Client::value_variants() {
-            let name = client.to_possible_value().unwrap();
-            assert_eq!(name.get_name(), client.names()[0]);
-            assert_eq!(
-                serde_json::to_string(&client).unwrap(),
-                format!("\"{}\"", client.names()[0])
-            );
-        }
+    fn a_preferred_client_from_an_older_version_still_loads() {
+        let old = r#"{"connect":"attach","projects":{"/src":{"connect":"vscode"}}}"#;
+        let d: Defaults = serde_json::from_str(old).unwrap();
+        assert!(!serde_json::to_string(&d).unwrap().contains("connect"));
     }
 
     #[test]

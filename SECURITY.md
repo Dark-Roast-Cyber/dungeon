@@ -20,7 +20,7 @@ Docker daemon access is effectively host-root authority. Rootless Podman is pref
 ## Container settings
 
 Dungeon includes its container settings in a spec digest. If the requested
-settings change, check `dungeon status` and review the project list before
+settings change, check `dungeon status` and review the shared folders before
 running `dungeon reload`.
 
 - **User mapping.** Dungeon refuses host root and sets the guest UID and GID to
@@ -39,7 +39,7 @@ running `dungeon reload`.
 - **SELinux.** `label=disable` disables the engine's normal SELinux confinement
   for this guest, including container type and per-container label separation.
   This trades isolation for usability. On the Fedora host in
-  [validation](docs/validation.md#guest-preview-and-selinux-observations) the
+  [validation](docs/validation.md#what-the-checks-found) the
   guest's PID 1 ran as `container_runtime_t`, the engine's own domain, so
   SELinux adds little beyond ordinary file permissions. A kernel or engine escape
   lands with the host user's full rights. Dungeon leaves host enforcement
@@ -132,7 +132,9 @@ content. Even with it, treat a live project as untrusted on the host:
 - editor tasks and workspace settings, `direnv`, package-manager scripts, Makefiles
   and test runners execute project files when you run them on the host.
 
-`project add --copy` applies the same path checks, then copies the source once
+### Safe copies
+
+`--safe` applies the same path checks, then copies the source once
 into `envs/NAME/copies/PROJECT` and mounts that copy read/write instead of the
 source. The walk opens each directory without following symlinks and resolves
 children through the open descriptor, so a path swapped for a symlink during the
@@ -153,7 +155,7 @@ on the host since the copy is reported as a conflict and left alone. The
 listing shows names, not contents; applied files can contain anything the
 agent wrote, including build scripts that later run on the host. The
 copy directory is guest-writable inside Dungeon's private directory; Dungeon only
-mounts it and deletes it (`discard`, `project remove --delete-copy`, `destroy`) without
+mounts it and deletes it (`discard`, `destroy`) without
 following guest-created symlinks.
 
 Configuration lives under `${XDG_CONFIG_HOME:-~/.config}/dungeon/envs/NAME` with
@@ -221,6 +223,12 @@ host shell commands. Configuration and engine output are never evaluated.
   `~/.ssh` and sends the public key through the host's own SSH server to
   `key --add -`. It publishes no port and copies no private key. The guest host key
   is pinned; that computer's SSH checks the host's own key as usual.
+  If this host still wants a password from that computer, the command offers, after a
+  typed yes, to add its key to the user's account here with `ssh-copy-id`. That is a full
+  login to the account, as the prompt says, and `key --clear-extra` does not revoke it.
+  On Windows, where `ssh-copy-id` does not work, `dungeon.exe --allow-login` adds that key
+  for the account it runs as: in `.ssh\authorized_keys`, or for administrators in the
+  file Windows' SSH server reads for them, which only they and the system can change.
   A DNS name is used only if it is a plain host name that resolves back to the
   host's address, and a wrong answer still meets that SSH host key check.
 - Over SSH, guest programs can write to the clipboard of the connecting computer
@@ -289,23 +297,28 @@ reboot also needs the user's `podman-restart.service` and lingering. `dungeon co
 enables whichever is missing, only after a typed `yes`. They apply to all of the
 user's containers with a restart policy, not only Dungeon's.
 
-## OpenCode attachment
+## Windows
+
+`dungeon.exe` runs the Linux program in a WSL distribution used only for Dungeon, so the
+container settings above apply there unchanged. Additionally:
+
+- The distribution cannot start Windows programs (`interop` is off). It does see the
+  Windows drives with your rights, as any WSL distribution does. Containers see only the
+  folders you share.
+- WSL distributions run in one virtual machine. Another distribution's root user can
+  reach this one, so they are not a boundary against each other.
+- Your Windows home, `AppData` and login folders such as `.ssh` cannot be shared, in any
+  letter case.
+- `connect` copies Dungeon's own private key for each dungeon to `.ssh\dungeon` in your
+  Windows home, because Windows' SSH refuses keys inside WSL. It opens only that dungeon.
+- Setup adds a `Run` entry for your user, which starts `dungeon.exe --at-sign-in`. It
+  downloads Ubuntu through `wsl.exe` and packages from Ubuntu. No administrator rights
+  are used, except by you to install WSL itself.
+
+## OpenCode's service
 
 `dungeon` runs the guest's own OpenCode client on the guest's background service.
 The service listens on guest loopback and its password stays in the guest.
-The rest of this section covers the explicit `attach` command.
-
-Host npm installs `@opencode/cli@latest` into Dungeon's private client directory.
-This runs the package's installation scripts on the host. The package and tag
-are fixed, and npm runs outside the project. The guest's reported version can
-trigger a refresh but cannot choose the package or version to install.
-
-`attach` starts `opencode serve` on guest loopback with a fresh random password,
-passed through the engine process environment rather than the command line. It reaches
-the server only through the SSH tunnel on a random host loopback port. The server
-is stopped when the UI exits. If Dungeon is killed, the server may keep running on
-guest loopback until `dungeon down`. Any local process that learns the password while the
-tunnel is open can drive an agent that can execute commands and write projects.
 
 ## Remaining risks
 
@@ -320,5 +333,5 @@ tunnel is open can drive an agent that can execute commands and write projects.
   an enforceable engine contract; Dungeon adds no proxy or policy language.
 - `update` and `update agent` install the latest packages from the npm registry, and
   `update` and `update system` pull the latest `debian:trixie-slim` and packages. Nothing is pinned or attested.
-- Docker rootless, Docker userns-remap, remote engines, macOS and Windows hosts are not supported.
+- Docker rootless, Docker userns-remap, remote engines and macOS hosts are not supported. Windows support is new and was validated on one computer.
 - Live validation is limited to the combination recorded in [validation](docs/validation.md).

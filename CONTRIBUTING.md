@@ -21,6 +21,15 @@ node --test npm/launcher/test/platform.test.mjs npm/test/stage-packages.test.mjs
 node scripts/check-release.mjs
 ```
 
+For changes in `src/windows/` or `src/main.rs`, also check the Windows program, which needs
+`rustup target add x86_64-pc-windows-gnu` once:
+
+```sh
+cargo clippy --locked --target x86_64-pc-windows-gnu -- -D warnings
+```
+
+The `Windows live` workflow runs it on a real Windows with WSL.
+
 Changes to `image/` or engine arguments also need a live check on a real engine,
 recorded in [validation](docs/validation.md). `scripts/live-check.sh podman|docker
 [dungeon binary]` creates a throwaway guest, reads its effective settings back

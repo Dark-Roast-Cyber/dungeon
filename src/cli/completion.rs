@@ -2,8 +2,7 @@
 
 use super::*;
 
-/// Set by the shell script; a general name could turn a command into a silent no-op.
-pub(super) const COMPLETE: &str = "_DUNGEON_COMPLETE";
+pub(super) use crate::windows::COMPLETE;
 
 pub(super) fn completion(shell: &str) -> Result<i32> {
     let shells = clap_complete::env::Shells::builtins();
@@ -35,6 +34,11 @@ fi
 ";
 
 fn setup() -> Result<Setup> {
+    if crate::windows::home().is_some() {
+        return Err(Error::new(
+            "on Windows, `dungeon completion install` shows how to set up tab completion",
+        ));
+    }
     let shell = std::env::var("SHELL").unwrap_or_default();
     let dir = |name: &str, default: &str| match std::env::var_os(name).map(PathBuf::from) {
         Some(path) if path.is_absolute() => Ok(path),
@@ -99,6 +103,18 @@ pub(super) fn completion_missing() -> bool {
 
 pub(super) fn install_completion(yes: bool) -> Result<i32> {
     use std::io::Write;
+    if crate::windows::home().is_some() {
+        // Only PowerShell knows where its startup file is.
+        eprintln!("Run these in PowerShell. They add tab completion to its startup file:\n");
+        println!("if (!(Test-Path $PROFILE)) {{ New-Item -Force $PROFILE | Out-Null }}");
+        println!(
+            "Add-Content $PROFILE \"`ndungeon completion powershell | Out-String | Invoke-Expression\""
+        );
+        eprintln!(
+            "\nThen open a new terminal. If PowerShell says that running scripts is disabled, allow\nyour own with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`."
+        );
+        return Ok(0);
+    }
     let setup = setup()?;
     let (shell, file) = (setup.shell, crate::env::tilde(&setup.file));
     let current = setup.current()?;
@@ -177,7 +193,10 @@ pub(super) fn projects_here(copies: bool) -> Vec<crate::env::Project> {
 pub(super) fn shared_folders() -> Vec<CompletionCandidate> {
     projects_here(false)
         .into_iter()
-        .map(|p| CompletionCandidate::new(p.path))
+        .map(|p| match crate::windows::paths::from_linux(&p.path) {
+            Some(windows) => CompletionCandidate::new(windows),
+            None => CompletionCandidate::new(p.path),
+        })
         .collect()
 }
 

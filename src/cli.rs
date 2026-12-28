@@ -1,5 +1,6 @@
+//! Runs the typed command: picks the dungeon it means and dispatches to `cli/*.rs`.
+
 mod args;
-mod attach;
 mod completion;
 mod connect;
 mod folders;
@@ -9,10 +10,9 @@ mod open;
 mod status;
 
 use crate::engine::{Engine, EngineChoice, Guest, State};
-use crate::env::{Client, Config, ConfigMode, Defaults, Env, Harness, Mode, SCHEMA, guest_home};
+use crate::env::{Config, ConfigMode, Defaults, Env, Harness, Mode, SCHEMA, guest_home};
 use crate::{Error, Result, copy, import, ssh, ui};
 use args::*;
-use attach::*;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use clap_complete::engine::{ArgValueCandidates, CompletionCandidate};
 use completion::*;
@@ -33,7 +33,7 @@ pub(crate) fn run() -> Result<i32> {
     clap_complete::CompleteEnv::with_factory(Cli::command)
         .var(COMPLETE)
         .complete();
-    let cli = Cli::from_arg_matches(&Cli::command().override_help(HELP).get_matches())
+    let cli = Cli::from_arg_matches(&Cli::command().override_help(crate::HELP).get_matches())
         .unwrap_or_else(|e| e.exit());
     if let Some(Cmd::Help { all, command }) = &cli.command {
         return help(*all, command);
@@ -61,6 +61,9 @@ pub(crate) fn run() -> Result<i32> {
             cli.safe,
         );
     };
+    if let Some(path) = cli.path.as_deref().filter(|p| !p.exists()) {
+        return Err(unknown_command(path));
+    }
     if cli.path.is_some()
         || cli.harness.is_some()
         || cli.config.is_some()
@@ -115,9 +118,10 @@ pub(crate) fn run() -> Result<i32> {
             write_back(&env, &pick_copy(&env, project)?, Review::Apply { yes })
         }
         Cmd::Discard { project, yes } => {
-            let env = Env::load(&name)?;
+            let mut env = Env::load(&name)?;
             let project = pick_copy(&env, project)?;
-            let pending = pending(&env, &env.config.projects[env.find_project(&project)?]);
+            let index = find_copy(&env, &project)?;
+            let pending = pending(&env, &env.config.projects[index]);
             if let Some(count) = pending.filter(|count| *count > 0) {
                 ui::warn(&format!(
                     "This loses {} you have not applied. See what changed with {}.",
@@ -128,16 +132,10 @@ pub(crate) fn run() -> Result<i32> {
             if !yes && !import::confirm(&format!("Type yes to delete the safe copy {project}: "))? {
                 return Err(Error::new("cancelled; nothing changed"));
             }
-            self::project(
-                &name,
-                ProjectCmd::Remove {
-                    project,
-                    delete_copy: true,
-                },
-            )
+            discard(&mut env, index)?;
+            Ok(0)
         }
         Cmd::Connect { to } => connect(&name, to),
-        Cmd::Project(cmd) => project(&name, cmd),
         Cmd::Import {
             harness: ImportHarness::Opencode,
             entries,
@@ -197,7 +195,7 @@ fn help(all: bool, names: &[String]) -> Result<i32> {
             .ok_or_else(|| Error::new(format!("no command {name:?}; see `dungeon help --all`")))?;
     }
     if names.is_empty() && !all {
-        print!("{HELP}");
+        print!("{}", crate::HELP);
         return Ok(0);
     }
     let text = command.render_help();
@@ -270,6 +268,8 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
     if matches!(
         command,
         Cmd::Shell
+            | Cmd::Ssh { .. }
+            | Cmd::Code { .. }
             | Cmd::Exec { .. }
             | Cmd::Run { .. }
             | Cmd::Update {
@@ -314,13 +314,17 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         Cmd::Shell => guest.exec(&["sh".into(), "-c".into(), SHELL.into()], &cwd, &[]),
         Cmd::Exec { command } => guest.exec(&command, &cwd, &[]),
         Cmd::Run { harness, args } => {
-            let mut argv = vec![harness.command().to_string()];
+            // The engine's own message for a missing program is hard to read.
+            let start = r#"command -v "$1" >/dev/null || exit 127; exec "$@""#;
+            let mut argv = ["sh", "-c", start, "sh", harness.command()]
+                .map(String::from)
+                .to_vec();
             argv.extend(args);
             let code = guest.exec(&argv, &cwd, &[])?;
             if code == 127 {
                 eprintln!(
-                    "{} may not be installed: run {}",
-                    harness.command(),
+                    "{} is not installed in this dungeon. Install it with {}.",
+                    harness.name(),
                     hint(&env.name, &format!("update agent {}", harness.command()))
                 );
             }
@@ -344,19 +348,17 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             target: Some(UpdateCmd::Cli),
             ..
         } => unreachable!(),
-        Cmd::Ssh { args } => {
-            require_ssh(env)?;
-            ssh::ssh(env, &args)
-        }
+        Cmd::Ssh { args } => ssh::ssh(env, &args),
         Cmd::SshConfig => {
             require_ssh(env)?;
+            ssh::ensure_name(env)?;
             print!("{}", ssh::render_config(env));
             eprintln!(
                 "Written to {}. For VS Code or plain `ssh {}`, add this line near the top\n\
                  of your SSH config, before any Host or Match block:\n  Include {}\n\
                  For a client that uses your own key, run {}.",
                 ssh::config_path(env).display(),
-                ssh::alias(env),
+                ssh::name(env),
                 crate::env::root()?.join("ssh_config").display(),
                 hint(&env.name, "key --add")
             );
@@ -395,15 +397,16 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             print_own_key(env);
             Ok(0)
         }
+        Cmd::Code { .. } if crate::windows::home().is_some() => connect_windows(env, &cwd),
         Cmd::Code { path } => {
-            require_ssh(env)?;
+            ssh::ensure_name(env)?;
             let shared = crate::env::root()?.join("ssh_config");
             let setup = format!(
                 "VS Code needs the Remote - SSH extension and one of these (Dungeon edits neither):\n  \
                  add `Include {shared}` near the top of ~/.ssh/config, before any Host block, or\n  \
                  set the Remote.SSH: Config File setting to {shared}\n\
                  then connect to host {}.",
-                ssh::alias(env),
+                ssh::name(env),
                 shared = shared.display(),
             );
             if !on_path("code") {
@@ -414,7 +417,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             }
             let status = std::process::Command::new("code")
                 .arg("--remote")
-                .arg(format!("ssh-remote+{}", ssh::alias(env)))
+                .arg(format!("ssh-remote+{}", ssh::name(env)))
                 .arg(path.unwrap_or(cwd))
                 .status()?;
             eprintln!("{setup}");
@@ -437,7 +440,6 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
                 ],
             )
         }
-        Cmd::Attach { port } => attach(&guest, port, &cwd),
         Cmd::Init { .. }
         | Cmd::List
         | Cmd::Config { .. }
@@ -450,7 +452,6 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         | Cmd::Unshare { .. }
         | Cmd::Help { .. }
         | Cmd::Completion { .. }
-        | Cmd::Project(_)
         | Cmd::Import { .. } => unreachable!(),
     }
 }
@@ -516,13 +517,8 @@ fn on_path(program: &str) -> bool {
             let Ok(meta) = dir.join(program).metadata() else {
                 return false;
             };
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                meta.is_file() && meta.permissions().mode() & 0o111 != 0
-            }
-            #[cfg(not(unix))]
-            meta.is_file()
+            use std::os::unix::fs::PermissionsExt;
+            meta.is_file() && meta.permissions().mode() & 0o111 != 0
         })
     })
 }
@@ -586,7 +582,7 @@ fn shell_word(text: &str) -> String {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     #[test]
     fn agent_menu_accepts_numbers_names_and_enter() {
@@ -599,22 +595,17 @@ mod tests {
 
     #[test]
     fn menu_choice_needs_an_explicit_number_and_enter_cancels() {
-        use super::{Client, menu_choice, menu_order};
+        use super::menu_choice;
         assert_eq!(menu_choice("", 2, &[]), Some(None));
         assert_eq!(menu_choice("1", 2, &[]), Some(Some(0)));
         assert_eq!(menu_choice("2", 2, &[]), Some(Some(1)));
         for retry in ["0", "3", "y", "yes", "-1", "1 2"] {
             assert_eq!(menu_choice(retry, 2, &[]), None, "{retry}");
         }
-        let names: [&[&str]; 2] = [&["ssh"], &["attach", "tui"]];
+        let names: [&[&str]; 2] = [&["ssh"], &["code", "vscode"]];
         assert_eq!(menu_choice("SSH", 2, &names), Some(Some(0)));
-        assert_eq!(menu_choice("TUI", 2, &names), Some(Some(1)));
-        assert_eq!(menu_choice("code", 2, &names), None);
-        assert_eq!(menu_order(None), Client::MENU);
-        let preferred = menu_order(Some(Client::Vscode));
-        assert_eq!(preferred[0], Client::Vscode);
-        assert_eq!(preferred.len(), Client::MENU.len() + 1);
-        assert_eq!(menu_order(Some(Client::Ssh)).len(), Client::MENU.len());
+        assert_eq!(menu_choice("VSCode", 2, &names), Some(Some(1)));
+        assert_eq!(menu_choice("tui", 2, &names), None);
         assert_eq!(
             super::shell_word("/home/me/.ssh/id_ed25519"),
             "/home/me/.ssh/id_ed25519"
@@ -638,7 +629,6 @@ mod tests {
             "'/home/me/my cfg/envs/w/ssh_config'"
         );
         assert!(super::shell_path(std::path::Path::new("/a/\x1b[31m")).is_none());
-        #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt;
             let lossy = std::ffi::OsStr::from_bytes(b"/k/\xff");
@@ -660,12 +650,5 @@ mod tests {
             assert!(auth_answer(answer, true) == codex, "codex {answer:?}");
             assert!(auth_answer(answer, false) == other, "other {answer:?}");
         }
-    }
-
-    #[test]
-    fn opencode_versions_normalize() {
-        assert_eq!(super::version_number("opencode v2.6.3\n"), "2.6.3");
-        assert_eq!(super::version_number("2.6.3"), "2.6.3");
-        assert_ne!(super::version_number("opencode v2.5.1"), "2.6.3");
     }
 }

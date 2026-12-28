@@ -14,8 +14,54 @@ mkdir -p "$HOME/.dungeon"
 cat > "$HOME/.dungeon/authorized_keys.new"
 mv -f "$HOME/.dungeon/authorized_keys.new" "$HOME/.dungeon/authorized_keys""#;
 
+/// The dungeon's SSH name on its own computer, which Dungeon's own commands use. Other
+/// computers may have a dungeon of the same name; people and apps get `name`.
 pub(crate) fn alias(env: &Env) -> String {
     format!("dungeon-{}", env.name)
+}
+
+/// The SSH name that says which computer too: `dungeon-NAME.COMPUTER`. A dungeon's name
+/// has no dots, so the two parts cannot be confused.
+pub(crate) fn name(env: &Env) -> String {
+    match computer() {
+        Some(computer) => format!("{}.{computer}", alias(env)),
+        None => alias(env),
+    }
+}
+
+/// This computer's own name in lower case; on Windows WSL has the same one.
+pub(crate) fn computer() -> Option<&'static str> {
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        let mut buffer = [0u8; 256];
+        // SAFETY: the length leaves the last byte zero, so the text always ends.
+        let code = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len() - 1) };
+        let text = std::ffi::CStr::from_bytes_until_nul(&buffer).ok()?;
+        (code == 0).then(|| computer_label(&text.to_string_lossy()))?
+    })
+    .as_deref()
+}
+
+fn computer_label(hostname: &str) -> Option<String> {
+    let label: String = hostname
+        .split('.')
+        .next()?
+        .chars()
+        .map(|c| match c.to_ascii_lowercase() {
+            c if c.is_ascii_alphanumeric() => c,
+            _ => '-',
+        })
+        .collect();
+    let label = label.trim_matches('-');
+    (!label.is_empty() && label != "localhost").then(|| label.to_string())
+}
+
+/// Files written by an older Dungeon, or before the computer was renamed, lack `name`.
+pub(crate) fn ensure_name(env: &Env) -> Result<()> {
+    match std::fs::read_to_string(config_path(env)) {
+        Ok(text) if text != render_config(env) => write_config(env),
+        _ => Ok(()),
+    }
 }
 
 pub(crate) fn key_path(env: &Env) -> PathBuf {
@@ -84,13 +130,19 @@ pub(crate) fn fingerprint(env: &Env) -> Option<String> {
 }
 
 pub(crate) fn render_config(env: &Env) -> String {
-    let quote = |p: PathBuf| format!("\"{}\"", p.display());
+    let text = |path: PathBuf| path.display().to_string();
+    render_host(env, &text(key_path(env)), &text(known_hosts(env)))
+}
+
+/// The `Host` block for a dungeon, with these paths of its key and pinned host key.
+pub(crate) fn render_host(env: &Env, key: &str, known: &str) -> String {
+    let mut names = alias(env);
+    if computer().is_some() {
+        names = format!("{} {names}", name(env));
+    }
     format!(
-        "Host {alias}\n  HostName 127.0.0.1\n  Port {port}\n  User dungeon\n  IdentityFile {key}\n  IdentitiesOnly yes\n  IdentityAgent none\n  UserKnownHostsFile {known}\n  StrictHostKeyChecking yes\n  CheckHostIP no\n  PreferredAuthentications publickey\n  PasswordAuthentication no\n  KbdInteractiveAuthentication no\n  ForwardAgent no\n  ForwardX11 no\n",
-        alias = alias(env),
+        "Host {names}\n  HostName 127.0.0.1\n  Port {port}\n  User dungeon\n  IdentityFile \"{key}\"\n  IdentitiesOnly yes\n  IdentityAgent none\n  UserKnownHostsFile \"{known}\"\n  StrictHostKeyChecking yes\n  CheckHostIP no\n  PreferredAuthentications publickey\n  PasswordAuthentication no\n  KbdInteractiveAuthentication no\n  ForwardAgent no\n  ForwardX11 no\n",
         port = env.config.ssh_port,
-        key = quote(key_path(env)),
-        known = quote(known_hosts(env)),
     )
 }
 
@@ -103,7 +155,9 @@ pub(crate) fn write_config(env: &Env) -> Result<()> {
         root.join("ssh_config").display(),
         root.display()
     );
-    write_private(&root.join("ssh_config"), include.as_bytes())
+    write_private(&root.join("ssh_config"), include.as_bytes())?;
+    crate::windows::ssh::refresh();
+    Ok(())
 }
 
 /// Validate a guest host key line read through the engine.
@@ -161,6 +215,14 @@ pub(crate) fn read_public_key_stdin() -> Result<PublicKey> {
 }
 
 fn parse_public_key(text: &str, path: &Path) -> Result<PublicKey> {
+    let kind = text.split_whitespace().next().unwrap_or_default();
+    if (kind.starts_with("ssh-") || kind.starts_with("ecdsa-")) && kind != "ssh-ed25519" {
+        return Err(Error::new(format!(
+            "{} is an {} key, and dungeons accept only Ed25519 keys. Make one with `ssh-keygen -t ed25519`",
+            crate::env::tilde(path),
+            kind.trim_start_matches("ssh-").to_uppercase()
+        )));
+    }
     let line = host_key_line(text)
         .filter(|_| text.lines().count() == 1)
         .ok_or_else(|| Error::new("expected one Ed25519 public key"))?;
@@ -516,6 +578,17 @@ pub(crate) fn reachable(env: &Env) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn computer_names_become_one_plain_label() {
+        let label = |text: &str| computer_label(text);
+        assert_eq!(label("XPS15").unwrap(), "xps15");
+        assert_eq!(label("host.example.test").unwrap(), "host");
+        assert_eq!(label("Chris's Mac").unwrap(), "chris-s-mac");
+        for none in ["", "localhost", "localhost.localdomain", "---"] {
+            assert_eq!(label(none), None, "{none}");
+        }
+    }
     use crate::engine::Engine;
     use crate::env::{Config, SCHEMA};
 
@@ -580,7 +653,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn key_choices_skip_symlinks_and_files_without_exactly_one_ed25519_key() {
         let dir = tempfile::tempdir().unwrap();
@@ -634,7 +706,7 @@ mod tests {
         let env = demo_env();
         let text = render_config(&env);
         for line in [
-            "Host dungeon-demo",
+            &format!("Host {} dungeon-demo", name(&env)),
             "  HostName 127.0.0.1",
             "  Port 42030",
             "  IdentitiesOnly yes",

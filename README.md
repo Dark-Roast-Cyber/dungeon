@@ -19,12 +19,11 @@ Dungeon 0.4.0 is a [Linux engineering preview](https://github.com/Dark-Roast-Cyb
 (a GitHub prerelease). Dungeons need a Linux host with:
 
 - your normal, non-root user;
-- **rootless Podman** (preferred) or **Docker CE**;
-- an OpenSSH client (`ssh`, `ssh-keygen`);
-- optionally npm, if you want Dungeon to manage the host OpenCode client for `attach`.
+- **rootless Podman** (preferred) or **Docker CE**; and
+- an OpenSSH client (`ssh`, `ssh-keygen`).
 
-Only Linux hosts are supported. CI builds the macOS and Windows binaries
-and checks their versions. The Linux x64 archive requires glibc 2.39 or
+Windows support is new and not yet released; see [Windows](docs/guide.md#windows).
+macOS is not supported; CI only builds that binary and checks its version. The Linux x64 archive requires glibc 2.39 or
 newer. On older systems, use the source build below.
 
 **Linux x64 release archive.** Paste this whole block. It stops at the first
@@ -152,7 +151,9 @@ shows whether this is on.
 | Share or stop sharing a folder | `dungeon share PATH` · `dungeon unshare PATH` |
 | Choose another agent, once or always | `dungeon --agent codex` · `dungeon config agent codex` |
 | Open a shell or run a command | `dungeon shell` · `dungeon exec -- git status` |
-| Connect a client | `dungeon connect` · `dungeon ssh` · `dungeon code` · `dungeon attach` |
+| Set up apps on this or another computer | `dungeon connect` |
+| Open an SSH shell or VS Code | `dungeon ssh` · `dungeon code` |
+| Sign an agent in | `dungeon login claude` |
 | [Preview a web app](docs/guide.md#preview-a-web-app) | `dungeon tunnel 3000` in another terminal |
 | Stop or resume | `dungeon stop` · `dungeon start` (also `down` · `up`) |
 | Apply changed settings | `dungeon reload` |
