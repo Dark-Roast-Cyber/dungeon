@@ -133,116 +133,40 @@ pub(super) fn unshare(name: &str, target: &str) -> Result<i32> {
     Ok(0)
 }
 
-pub(super) fn project(name: &str, cmd: ProjectCmd) -> Result<i32> {
-    let mut env = Env::load(name)?;
-    match cmd {
-        ProjectCmd::Add {
-            path,
-            name,
-            copy,
-            readonly,
-        } => {
-            let mode = match (copy, readonly) {
-                (true, _) => Mode::Copy,
-                (_, true) => Mode::Readonly,
-                _ => Mode::Live,
-            };
-            let project = env.add_project(&path, name.as_deref(), mode)?.clone();
-            if mode == Mode::Copy {
-                let target = env.copy_dir(&project);
-                let report = copy::copy_project(&project.path, &target)?;
-                let saved =
-                    save_baseline(&env, &project, &report.baseline).and_then(|()| env.save());
-                if let Err(e) = saved {
-                    let _ = std::fs::remove_dir_all(&target);
-                    return Err(e);
-                }
-                eprintln!(
-                    "Copied {}, {} bytes, from {} to {}.",
-                    ui::count(report.files, "file"),
-                    report.bytes,
-                    crate::env::tilde(&project.path),
-                    target.display()
-                );
-                for skipped in report.skipped.iter().take(20) {
-                    eprintln!("  skipped {skipped}");
-                }
-                if report.skipped.len() > 20 {
-                    eprintln!("  ... and {} more skipped", report.skipped.len() - 20);
-                }
-                eprintln!(
-                    "Agents work on this copy, not on your files. See changes with {}; bring them back with {}.",
-                    hint(&env.name, &format!("diff {}", project.name)),
-                    hint(&env.name, &format!("apply {}", project.name))
-                );
-            } else {
-                env.save()?;
-                folder_warnings(&env, &project);
-            }
-            eprintln!(
-                "Added {} ({}). The dungeon sees it after {}.",
-                crate::env::tilde(&project.path),
-                mode.describe(),
-                hint(&env.name, "reload")
-            );
-        }
-        ProjectCmd::Remove {
-            project,
-            delete_copy,
-        } => {
-            let index = env.find_project(&project)?;
-            let found = &env.config.projects[index];
-            match (found.mode, delete_copy) {
-                (Mode::Copy, false) => {
-                    return Err(Error::new(format!(
-                        "{} is a safe copy, and changes in {} exist nowhere else. Bring them back with {}, then delete it with {}",
-                        found.name,
-                        env.copy_dir(found).display(),
-                        hint(&env.name, &format!("apply {}", found.name)),
-                        hint(&env.name, &format!("discard {}", found.name))
-                    )));
-                }
-                (Mode::Live | Mode::Readonly, true) => {
-                    return Err(Error::new(
-                        "--delete-copy is only for safe copies; this folder is shared directly",
-                    ));
-                }
-                _ => {}
-            }
-            let removed = env.config.projects.remove(index);
-            env.save()?;
-            if removed.mode == Mode::Copy {
-                let _ = std::fs::remove_file(baseline_path(&env, &removed));
-                match std::fs::remove_dir_all(env.copy_dir(&removed)) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                    _ => {}
-                }
-                eprintln!(
-                    "Deleted the safe copy {}. Restart the dungeon with {} to finish. Your files in {} stay as they are.",
-                    removed.name,
-                    hint(&env.name, "reload"),
-                    crate::env::tilde(&removed.path)
-                );
-            } else {
-                eprintln!(
-                    "The dungeon stops seeing {} after {}. Your files stay as they are.",
-                    crate::env::tilde(&removed.path),
-                    hint(&env.name, "reload")
-                );
-            }
-        }
-        ProjectCmd::List => {
-            for project in &env.config.projects {
-                println!(
-                    "{}\t{}\t{}",
-                    env.guest_path(project),
-                    project.mode.label(),
-                    crate::env::tilde(&project.path)
-                );
-            }
-        }
+/// The safe copy `target` names, for `discard`.
+pub(super) fn find_copy(env: &Env, target: &str) -> Result<usize> {
+    let index = env.find_project(target)?;
+    let found = &env.config.projects[index];
+    if found.mode != Mode::Copy {
+        return Err(Error::new(format!(
+            "{} is shared directly ({}), so there is no copy to delete. Stop sharing it with {}",
+            found.name,
+            found.mode.access(),
+            hint(
+                &env.name,
+                &format!("unshare {}", shell_word(&crate::env::tilde(&found.path)))
+            )
+        )));
     }
-    Ok(0)
+    Ok(index)
+}
+
+/// Delete a safe copy and whatever was not applied from it.
+pub(super) fn discard(env: &mut Env, index: usize) -> Result<()> {
+    let removed = env.config.projects.remove(index);
+    env.save()?;
+    let _ = std::fs::remove_file(baseline_path(env, &removed));
+    match std::fs::remove_dir_all(env.copy_dir(&removed)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    eprintln!(
+        "Deleted the safe copy {}. Restart the dungeon with {} to finish. Your files in {} stay as they are.",
+        removed.name,
+        hint(&env.name, "reload"),
+        crate::env::tilde(&removed.path)
+    );
+    Ok(())
 }
 
 /// The copy `diff` and `apply` mean when none is named: the one made from

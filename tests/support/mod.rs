@@ -183,6 +183,15 @@ impl Fixture {
         )
     }
 
+    /// Run a command while an agent works, so it saves a change without applying it.
+    pub fn while_busy(&self, args: &[&str]) -> String {
+        let sessions = self.fake.join("sessions");
+        fs::write(&sessions, "143 0 pts/0 01:02 claude\n").unwrap();
+        let out = self.ok(args);
+        fs::remove_file(sessions).unwrap();
+        out
+    }
+
     pub fn err(&self, args: &[&str]) -> String {
         let out = self.run(args);
         assert!(!out.status.success(), "{args:?} unexpectedly succeeded");

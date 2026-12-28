@@ -6,7 +6,7 @@ connection helpers. Agents own prompts, models, sessions and orchestration. The
 container engine owns isolation.
 
 ```text
-developer / VS Code / host OpenCode UI
+developer / desktop apps / VS Code
   -> dungeon (one Rust binary)
      -> podman|docker CLI (one command boundary)        -> guest container
      -> ssh / ssh-keygen (private config, loopback only) -> guest sshd :2222
@@ -16,7 +16,7 @@ developer / VS Code / host OpenCode UI
 
 - `cli`: command dispatch and which dungeon a command means. Below it: `args`, `open`,
   `login`, `lifecycle` (install, reload, update, destroy), `folders` (sharing and safe
-  copies), `connect`, `attach`, `status` (also `doctor`) and `completion`.
+  copies), `connect` (also `key`), `status` (also `doctor`) and `completion`.
 - `env`: private per-environment configuration, project validation and cwd mapping.
 - `engine`: engine selection, the single engine command boundary, image build,
   container create arguments, lifecycle and guest exec.
@@ -24,7 +24,7 @@ developer / VS Code / host OpenCode UI
   validation of additional public keys and their `ssh-copy-id` install.
 - `import`: reviewed OpenCode static-config snapshot.
 - `update`: rebuild the source-installed CLI using its installer receipt.
-- `copy`: safe-mode project copy (`--safe`, `project add --copy`), its hash baseline, refresh and reviewed write-back, all walked without following symlinks.
+- `copy`: safe-mode project copy (`--safe`), its hash baseline, refresh and reviewed write-back, all walked without following symlinks.
 - `ui`: stderr rendering only: headings, progress for long commands, the import review.
 - `windows/`: Dungeon on Windows; see [below](#windows). It holds all of `dungeon.exe`.
 - `image/`: the guest recipe (`Containerfile`, `sshd_config`, `entrypoint`, `session`, `tmux.conf`),
@@ -39,7 +39,7 @@ The npm package is a launcher for the native binary and implements no behavior.
 | --- | --- | --- |
 | User preferences and project overrides | `${XDG_CONFIG_HOME:-~/.config}/dungeon/defaults.json` | independent of dungeons |
 | Config (`config.json`), SSH key, `known_hosts`, `ssh_config`, import snapshot | `${XDG_CONFIG_HOME:-~/.config}/dungeon/envs/NAME/` (0700) | until `destroy` |
-| Project copies (guest-writable) | `envs/NAME/copies/PROJECT` | until `discard`, `project remove --delete-copy` or `destroy` |
+| Project copies (guest-writable) | `envs/NAME/copies/PROJECT` | until `discard` or `destroy` |
 | Copy baselines (path to SHA-256 at copy time, advanced by `apply` and reopen) | `envs/NAME/baselines/PROJECT.json` | with the copy |
 | Guest home: harnesses, logins, sessions, sshd host key, VS Code server | volume `dungeon-NAME-home` at the host home's path | until `destroy` |
 | Guest system files | container `dungeon-NAME` | until `reload` |
@@ -197,16 +197,11 @@ one command that sets this name up on this or another computer and lists how to
 open each selected harness; that list is the only per-app knowledge. The host's own
 SSH server is the entry point for other computers, so there is no Dungeon service.
 
-`connect` is a small menu over that and `ssh`. The other destinations route to
-existing handlers (`attach`, `code`, `key --add`) or print SSH details. Except for
-`key` and `attach` (which runs `up` itself),
-it runs `up` when the guest is not running. `up` creates or starts the configured
-container and refuses configuration drift. It adds no mounts and performs no login.
-`defaults.json` `connect` moves one
-client to the top. Only the interactive menu creates a missing dungeon, after the
-user types `yes`. It uses the same `create` path as `init`, and nothing is created
-before cancelling the personal-key picker or choosing `attach`, which needs
-OpenCode in the guest.
+`connect` offers those two places and nothing else; `ssh`, `code` and `key --add` are commands of
+their own, and `status -v` prints the SSH details. It runs `up` when the guest is not running,
+which creates or starts the configured container and refuses configuration drift. It adds no
+mounts and performs no login. Only the interactive menu creates a missing dungeon, after the
+user types `yes`, through the same `create` path as `init`.
 
 ## Guest services
 
@@ -231,20 +226,7 @@ port has an IPv6 listener and no IPv4 one. See the [preview example](guide.md#pr
   span ports. Use a separate browser profile for untrusted previews.
 - [CLI guidance](https://github.com/Dark-Roast-Cyber/dungeon/issues/61) is
   separate from editor-managed forwards and the temporary forwards used
-  by [login and attach](../SECURITY.md#credentials-and-configuration-imports).
-
-## Attach
-
-`attach` runs `up` and compares the private client and guest OpenCode versions.
-On a missing or mismatched client it installs the fixed `@opencode/cli@latest`
-package with host npm in Dungeon's private client directory. Guest output never
-selects a package or release. If npm is unavailable it can use a host client on
-`PATH`. It warns on a remaining mismatch, then
-starts `opencode serve --hostname 127.0.0.1` detached in the guest with
-`OPENCODE_SERVER_PASSWORD`, recording its PID in `~/.dungeon`. It opens
-`ssh -N -L 127.0.0.1:RANDOM:127.0.0.1:PORT`, waits for an authenticated `200` from
-`/api/info`, then runs `opencode --server URL` with `OPENCODE_PASSWORD`. On exit it kills the
-tunnel and the guest server.
+  by [login](../SECURITY.md#credentials-and-configuration-imports).
 
 ## Browser login
 

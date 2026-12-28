@@ -10,11 +10,11 @@ survives recreation. Agents and external harnesses own orchestration.
 GitHub prerelease with release archives; npm is not published. It provides engine
 auto-selection and override, a persistent guest home, live, read-only and copied
 projects, reviewed OpenCode static snapshots, loopback key-only SSH, `connect`,
-VS Code Remote SSH setup, port tunnels, OpenCode attach, harness and system updates,
+VS Code Remote SSH setup, port tunnels, harness and system updates,
 and status with login guidance. See [validation](docs/validation.md) for what has
 been exercised live.
 
-[Guest previews](README.md#preview-a-guest-service) use a foreground command.
+[Guest previews](docs/guide.md#preview-a-web-app) use a foreground command.
 On `main`, `dungeon tunnel --help` includes a worked example and guidance
 for host port conflicts ([#61](https://github.com/Dark-Roast-Cyber/dungeon/issues/61)).
 
@@ -27,8 +27,7 @@ for host port conflicts ([#61](https://github.com/Dark-Roast-Cyber/dungeon/issue
    Check browser callback forwarding with real providers, cancellation and
    occupied ports. Confirm temporary forwards close. Never log callback URLs.
 3. **Native remote clients ([#30](https://github.com/Dark-Roast-Cyber/dungeon/issues/30)).**
-   [OpenCode terminal attachment and history](docs/validation.md#opencode-terminal-client-after-recreation)
-   and a model-driven edit and test passed. Validate OpenCode Desktop, and VS Code
+   A [model-driven edit and test](docs/validation.md#results) passed in a terminal. Validate OpenCode Desktop, and VS Code
    Remote SSH installation and automatic forwarding under the existing loopback limits.
    Check other clients only through vendor-supported protocols.
 4. **Private SELinux labeling ([#49](https://github.com/Dark-Roast-Cyber/dungeon/issues/49), deferred).**

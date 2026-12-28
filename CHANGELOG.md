@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Removed commands that did the same as another one:
+
+  | Before | Now |
+  | --- | --- |
+  | `attach` | `dungeon`, or OpenCode Desktop through `dungeon connect` |
+  | `connect ssh`, `connect vscode`, `connect key` | `ssh`, `code`, `key --add` |
+  | `connect opencode`, `connect info` | `connect local`, or the SSH lines in `status -v` |
+  | `project add`, `project remove` | `share`, `unshare` |
+  | `project add --copy`, `project remove --delete-copy` | `--safe PATH`, `discard` |
+  | `project list` | `status`, `list` |
+
+  The `connect` setting in `defaults.json` is ignored. `~/.config/dungeon/client`, which
+  `attach` installed, can be deleted.
+- `ssh` and `code` start a stopped dungeon. `dungeon -v --safe PATH` names the files left
+  out of the copy.
 - SSH names include the computer, as in `dungeon-default.xps15`, so apps can use dungeons
   on several computers. Connections set up before keep working; run `dungeon connect`
   again for the new name. The prompt shows it after the next `dungeon reload`.
@@ -26,10 +41,9 @@
 - Changed: `dungeon update` now updates the selected dungeon.
   `dungeon update self` rebuilds the CLI.
 - Changed: `dungeon` opens OpenCode with the guest's client on the background
-  service OpenCode Desktop uses, so sessions survive closing the terminal. The
-  host client remains available as `dungeon attach`.
+  service OpenCode Desktop uses, so sessions survive closing the terminal.
 - `dungeon share PATH` and `dungeon unshare PATH` share a folder, optionally
-  `--read-only`, and apply it at once. `project add` and `project remove` still work.
+  `--read-only`, and apply it at once.
 - `dungeon reload` applies changed settings. `dungeon update` also updates the agents
   and rebuilds the system image; `dungeon update agent` updates only the agents.
 - `dungeon status` is a few plain lines, what a reload would change, the next step and
@@ -65,7 +79,6 @@
   directories, and offers to recreate an existing guest on a terminal.
 - Bare `dungeon` names other dungeons that already mount the current directory.
   It still opens the selected one.
-- `attach` says why it installs a private OpenCode client on the host.
 - On a terminal, `dungeon` shows which container settings changed and recreates
   after a typed `yes` instead of stopping with an error.
 - `defaults.json` accepts `dungeon`, globally or per directory, to choose the
@@ -78,7 +91,6 @@
   `dungeon-NAME`, tests it, and shows how to open each agent in OpenCode Desktop,
   Claude Desktop, ChatGPT Desktop, VS Code or a terminal. Another computer is
   reached by DNS name or IP address. `key --add -` reads a key from standard input.
-- The `connect` menu is shorter. Its other destinations are still commands.
 - The guest image includes tmux and `dungeon-session`, which keeps Claude Code and
   Codex running when an SSH connection drops and copies to your own clipboard.
   Existing dungeons need one `reload`.
@@ -87,8 +99,7 @@
   after a typed `yes`, and `dungeon discard` deletes the copy. `.git`,
   credential-like names and files that also changed on the host are never
   written. Reopening a copy brings in host changes the guest did not touch.
-- `start`, `stop` and `ls` are aliases for `up`, `down` and `list`;
-  `project add --safe` is an alias for `--copy`.
+- `start`, `stop` and `ls` are aliases for `up`, `down` and `list`.
 - `dungeon doctor` checks the host and the selected dungeon without changing
   anything, including plugins OpenCode failed to load in the guest.
 

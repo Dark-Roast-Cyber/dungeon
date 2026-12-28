@@ -5,7 +5,10 @@ Usage: dungeon [PATH]        open your agent, here or in PATH
   share PATH     share a folder with the dungeon (--read-only to protect it)
   unshare PATH   stop sharing it
   connect        use it from desktop apps, VS Code or another computer
+  login AGENT    sign an agent in
   status         what is running, shared and signed in
+  list           all your dungeons
+  doctor         look for common problems; changes nothing
   reload         restart it to apply changes
   update         update the agents and the system
   stop           stop it; everything is kept
@@ -14,7 +17,7 @@ Safe mode, on a private copy of a folder:
   dungeon --safe PATH, then: diff, apply or discard
 
 Options:
-  -d NAME        use another dungeon, with its own home and logins
+  -d NAME        use another dungeon, with its own home and logins (see: list)
   --agent NAME   open opencode, claude or codex
   -y, --yes      skip approval prompts; stopping running work still asks
   -v, --verbose  show full build and install output

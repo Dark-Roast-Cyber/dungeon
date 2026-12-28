@@ -54,9 +54,6 @@ applying. `diff`, `apply` and `discard` take a copy name when a dungeon has
 more than one. Copies made before this release have no recorded starting point and
 cannot be applied.
 
-`dungeon project add PATH --safe --name scratch` adds a copy without opening it or
-restarting. Run `dungeon reload` to apply it.
-
 ## Connect apps and other computers
 
 Every app connects the same way: over SSH. The name says which dungeon and
@@ -66,7 +63,7 @@ prompt inside shows both too, as `dungeon-work-xps15`. Set the name up once per 
 you connect from:
 
 ```sh
-dungeon -d work connect          # choose: another computer, this one, or a shell
+dungeon -d work connect          # choose: another computer or this one
 dungeon -d work connect remote   # print one command to paste on another computer
 dungeon -d work connect local    # the same for this computer
 ```
@@ -116,47 +113,26 @@ and refreshes the port and host key. To undo it, delete the two files there and 
 `dungeon -d NAME key --clear-extra` here, which revokes every added key. If you let it
 add the key to your account, also remove that line from `~/.ssh/authorized_keys` here.
 
-Other destinations, usable in scripts:
+Connecting starts the dungeon if needed. It never shares folders or signs in to a
+provider. If the dungeon does not exist, `dungeon connect` on a terminal offers to create
+an empty one.
+
+### SSH details
 
 ```sh
-dungeon -d work connect ssh             # SSH shell (same as `ssh`)
-dungeon -d work connect attach          # OpenCode TUI attached over SSH (same as `attach`)
-dungeon -d work connect opencode        # `ssh -F` line for OpenCode Desktop on this computer
-dungeon -d work connect vscode          # Open VS Code Remote SSH (same as `code`)
-dungeon -d work connect info            # SSH details
-dungeon -d work connect key [FILE.pub]  # Authorize your own Ed25519 key (same as `key --add`)
+dungeon -d work ssh                      # a shell, or: dungeon -d work ssh -- uname -a
+dungeon -d work code                     # open VS Code in the shared folder you are in
+dungeon -d work status -v                # address, key file, host key and an `ssh -F` line
 ```
 
-Connecting starts the configured dungeon if needed. `connect key` can save a key
-while the dungeon is stopped; the next `up` installs it. Connecting never adds projects
-or signs in to a provider. On a terminal, the menu can create a missing dungeon
-after you type `yes`. The new dungeon has no shared projects and its own generated
-key. Named destinations refuse a missing dungeon.
+To use OpenCode Desktop on this computer without changing `~/.ssh`, paste the `ssh -F` line
+from `status -v` into its "Host or SSH command" field. That line uses Dungeon's key and
+pinned host key and leaves your SSH agent out, which avoids the "Too many authentication
+failures" of a plain `ssh -p PORT dungeon@127.0.0.1`.
 
-`connect opencode` prints only `ssh -F …/envs/work/ssh_config dungeon-work.xps15` on
-stdout, so you can pipe it to a clipboard tool, for example
-`dungeon -d work connect opencode | wl-copy`. Paste it into OpenCode Desktop's
-"Host or SSH command" field; `dungeon-work.xps15` is a suggested server name. The line
-uses Dungeon's key and pinned host key and disables your SSH agent. This avoids
-"Too many authentication failures" from a plain `ssh -p PORT dungeon@127.0.0.1`.
-Dungeon doesn't register the server. If a client won't accept `-F`, run
-`connect info`. It prints the host, port, user, key file and pinned host-key
-fingerprint, plus an optional `Include` alias.
-
-`connect key` shows the same fields for your own key, with the private key path
-inferred from the `.pub` name and a self-contained `ssh` test command. On a
-running dungeon it installs the key with `ssh-copy-id` when available, otherwise
-through the engine.
-
-Without VS Code's `code` command, `connect vscode` explains the setup instead.
-Install Remote - SSH, then add the `Include` line below or set the extension's
-**Remote.SSH: Config File** setting to `~/.config/dungeon/ssh_config`.
-
-`attach` connects the host OpenCode UI to a separate, temporary server in the dungeon over
-SSH. Plain `dungeon` doesn't need it. With host
-npm, Dungeon installs its own stable client and refreshes it on a version
-mismatch. It leaves your global installation alone. Attaching from a second
-terminal replaces the first one's server.
+`dungeon code` needs VS Code's `code` command and the Remote - SSH extension. Then add the
+line below, or set the extension's **Remote.SSH: Config File** setting to
+`~/.config/dungeon/ssh_config`.
 
 For VS Code Remote SSH or plain `ssh`, add this line to
 `~/.ssh/config` once, adjusting it if you use a custom `XDG_CONFIG_HOME`:
@@ -166,9 +142,13 @@ Include ~/.config/dungeon/ssh_config
 ```
 
 ```sh
-dungeon -d work ssh-config               # Print the private SSH configuration
-dungeon -d work key --clear-extra        # Revoke additional keys
+dungeon -d work ssh-config               # print the SSH configuration
+dungeon -d work key --add [FILE.pub]     # allow your own Ed25519 key
+dungeon -d work key --clear-extra        # revoke additional keys
 ```
+
+`key --add` without a file lets you choose from `~/.ssh`, then prints the settings for an SSH
+app that uses that key. A stopped dungeon accepts the key the next time it starts.
 
 SSH is key-only and listens on host loopback. Additional keys grant access
 to the same account in the dungeon, including its credentials and writable projects.
@@ -275,7 +255,6 @@ review the defaults, then reload.
 {
   "harness": "opencode",
   "harnesses": ["codex"],
-  "connect": "opencode",
   "projects": {
     "/home/me/src/api": {
       "dungeon": "work",
@@ -287,9 +266,6 @@ review the defaults, then reload.
 ```
 
 `harness` selects what opens. `harnesses` lists additional agents to install.
-`connect` lists that client first in the `dungeon connect` menu. It never opens
-anything by itself. Valid values: `remote`, `local`, `ssh`,
-`opencode`, `vscode`, `attach`, `info`, `key`.
 `dungeon` names the dungeon that commands without `-d` use in that directory
 and below; at the top level it replaces `default` everywhere. `-d` and
 `DUNGEON_ENV` take precedence. `dungeon -d work ~/src/api` records this entry
@@ -305,7 +281,7 @@ Dungeon tries Podman before Docker. To choose explicitly, run
 ## Windows
 
 Status: new, and tried on one Windows 11 computer. See
-[validation](validation.md#windows-through-wsl-2026-12-23).
+[validation](validation.md#results).
 
 You need Windows 11 on x64 with WSL. If WSL is missing, Dungeon shows the command that
 installs it. Unpack the Windows archive into a folder of its own, keep `dungeon.exe` and
@@ -340,7 +316,6 @@ What differs from Linux:
   allow it, the other computer's key is added to your Windows account; for administrators
   Windows keeps those keys in `C:\ProgramData\ssh\administrators_authorized_keys`.
 - **Tab completion.** `dungeon completion install` prints two lines to run in PowerShell.
-- **`attach`** is not available. Plain `dungeon` opens OpenCode without it.
 
 To remove everything, including all dungeons and any code kept in that distribution:
 

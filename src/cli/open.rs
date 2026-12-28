@@ -195,14 +195,7 @@ pub(super) fn open(
                 if e.kind() != std::io::ErrorKind::NotFound {
                     return Error::new(format!("{}: {e}", path.display()));
                 }
-                Error::new(format!(
-                    "there is no command or folder {:?}. {}",
-                    path.display().to_string(),
-                    match path.to_str().and_then(similar_command) {
-                        Some(command) => format!("Did you mean `dungeon {command}`?"),
-                        None => "See `dungeon help` for the commands".into(),
-                    }
-                ))
+                unknown_command(path)
             })?;
             if !target.is_dir() {
                 return Err(Error::new(format!("{} is not a folder", target.display())));
@@ -291,6 +284,11 @@ pub(super) fn open(
             ui::count(report.files, "file"),
             report.skipped.len()
         );
+        if ui::verbose() {
+            for skipped in &report.skipped {
+                eprintln!("  left out {skipped}");
+            }
+        }
         recreate = true;
         let dir = env.guest_path(&project);
         safe_project = Some(project);
@@ -470,6 +468,18 @@ impl Drop for Unsaved {
 
 /// Point at dungeons that already share this folder, or at sharing it. Selection
 /// stays explicit.
+/// PATH names nothing here, so it was probably meant as a command.
+pub(super) fn unknown_command(path: &Path) -> Error {
+    Error::new(format!(
+        "there is no command or folder {:?}. {}",
+        path.display().to_string(),
+        match path.to_str().and_then(similar_command) {
+            Some(command) => format!("Did you mean `dungeon {command}`?"),
+            None => "See `dungeon help` for the commands".into(),
+        }
+    ))
+}
+
 pub(super) fn suggest_dungeon(current: &str, cwd: &Path) {
     let others: Vec<String> = crate::env::list()
         .unwrap_or_default()

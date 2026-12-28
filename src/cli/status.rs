@@ -207,7 +207,7 @@ pub(super) fn list() -> Result<i32> {
                     env.config.engine.program(),
                     env.config.ssh_port,
                     if projects.is_empty() {
-                        "no projects".into()
+                        "nothing shared".into()
                     } else {
                         projects.join(" ")
                     }
@@ -430,6 +430,22 @@ pub(super) fn probe(guest: &Guest<'_>) -> Vec<(Harness, String, String)> {
         .collect()
 }
 
+/// What an app on this computer needs to connect without the set-up of `connect local`.
+fn ssh_details(env: &Env) {
+    println!(
+        "             user dungeon, key file {}",
+        ssh::key_path(env).display()
+    );
+    if let Some(pin) = ssh::host_fingerprint(env) {
+        println!("             host key {pin}");
+    }
+    if let Some(config) =
+        shell_path(&ssh::config_path(env)).filter(|_| ssh::config_path(env).exists())
+    {
+        println!("             ssh -F {config} {}", ssh::name(env));
+    }
+}
+
 pub(super) fn status_details(guest: &Guest<'_>) -> Result<i32> {
     let env = guest.env;
     let (state, spec) = guest.state()?;
@@ -514,6 +530,9 @@ pub(super) fn status_details(guest: &Guest<'_>) -> Result<i32> {
         env.config.ssh_port,
         ui::count(extra, "key")
     );
+    if crate::windows::home().is_none() {
+        ssh_details(env);
+    }
     if state != State::Running {
         return Ok(0);
     }

@@ -875,30 +875,6 @@ impl<'a> Guest<'a> {
         command.args(args);
         capture(command, stdin, seconds)
     }
-
-    /// Start a detached guest process with selected variables from Dungeon's environment.
-    pub(crate) fn spawn_detached(
-        &self,
-        script: &str,
-        args: &[&str],
-        env: &[(&str, &str)],
-        workdir: &str,
-    ) -> Result<()> {
-        let mut command = self.engine.command();
-        command.args(["exec", "--detach", "--workdir", workdir]);
-        for (key, value) in env {
-            command.args(["--env", key]);
-            command.env(key, value);
-        }
-        command.args([&self.container(), "sh", "-c", script, "sh"]);
-        command.args(args);
-        let (status, _) = capture(command, None, 60)?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(Error::new("could not start the process in the dungeon"))
-        }
-    }
 }
 
 const SERVICE_FILE: &str = "service.json";

@@ -106,14 +106,15 @@ pub(super) enum Cmd {
     /// Stop sharing a folder; its files are not touched
     #[command(arg_required_else_help = true)]
     Unshare {
-        /// Folder, or its name in `dungeon project list`
+        /// Folder, or its name in `dungeon list`
         #[arg(add = ArgValueCandidates::new(shared_folders), value_parser = inside::folder_argument)]
         path: String,
     },
     /// Use this dungeon from apps and terminals on this or another computer
     #[command(
-        after_help = "Related: `dungeon tunnel PORT` reaches a server in the dungeon, `dungeon key`\n\
-                      manages SSH keys and `dungeon ssh-config` prints the SSH settings."
+        after_help = "Related: `dungeon ssh` opens a shell, `dungeon code` opens VS Code, `dungeon tunnel PORT`\n\
+                      reaches a server in the dungeon, and `dungeon key --add` allows your own SSH key.\n\
+                      `dungeon status -v` shows the SSH details for any other app."
     )]
     Connect {
         #[command(subcommand)]
@@ -216,9 +217,6 @@ pub(super) enum Cmd {
         #[arg(long)]
         ssh_port: Option<u16>,
     },
-    /// List shared folders and copies, or add and remove them without restarting
-    #[command(subcommand)]
-    Project(ProjectCmd),
     /// Copy your OpenCode settings into the dungeon, read-only, after a review
     #[command(
         arg_required_else_help = true,
@@ -346,12 +344,6 @@ pub(super) enum Cmd {
         #[arg(long)]
         local_port: Option<u16>,
     },
-    /// Use this computer's OpenCode UI with a temporary server in the dungeon
-    Attach {
-        /// Server port in the dungeon
-        #[arg(long, default_value_t = 4096)]
-        port: u16,
-    },
     /// Set up tab completion, or print it for your shell
     #[command(
         arg_required_else_help = true,
@@ -397,39 +389,8 @@ pub(super) enum ConfigCmd {
     Boot,
 }
 
-#[derive(Subcommand)]
-pub(super) enum ProjectCmd {
-    /// Share a folder at the next `dungeon reload`, read/write by default
-    #[command(arg_required_else_help = true)]
-    Add {
-        /// Folder to share
-        #[arg(value_parser = path_argument())]
-        path: PathBuf,
-        /// Name for Dungeon commands (default: folder name)
-        #[arg(long)]
-        name: Option<String>,
-        /// Copy the folder once into private storage; agents write only the copy
-        #[arg(long, visible_alias = "safe", conflicts_with = "readonly")]
-        copy: bool,
-        /// Let the dungeon read the folder but not change it
-        #[arg(long)]
-        readonly: bool,
-    },
-    /// Stop sharing a folder, by name or path, at the next `dungeon reload`
-    #[command(arg_required_else_help = true)]
-    Remove {
-        /// Folder, or its name in `dungeon project list`
-        #[arg(value_parser = inside::folder_argument)]
-        project: String,
-        /// Required for a copy: delete the copy and any changes in it
-        #[arg(long)]
-        delete_copy: bool,
-    },
-    /// List shared folders and safe copies
-    List,
-}
-
-#[derive(Subcommand)]
+/// Where the apps run. Without one, `connect` asks.
+#[derive(Clone, Copy, PartialEq, Eq, Subcommand)]
 pub(super) enum ConnectCmd {
     /// Another computer: print one command to paste there. It sets up SSH through
     /// this host and shows how to open each agent
@@ -437,47 +398,6 @@ pub(super) enum ConnectCmd {
     /// This computer: print one command that sets up SSH here and shows how to open
     /// each agent
     Local,
-    /// Session: SSH shell in this terminal (same as `ssh`); extra arguments go to ssh
-    Ssh {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
-    /// Session: OpenCode TUI in this terminal, attached over SSH (same as `attach`)
-    Attach {
-        /// Server port in the dungeon
-        #[arg(long, default_value_t = 4096)]
-        port: u16,
-    },
-    /// Setup: print an `ssh -F` line to paste into OpenCode Desktop on this computer
-    Opencode,
-    /// Setup: open VS Code Remote SSH, or show its setup without `code` (same as `code`)
-    Vscode {
-        /// Folder in the dungeon (default: the current shared folder)
-        path: Option<String>,
-    },
-    /// Setup: show details and an optional alias for other SSH clients
-    Info,
-    /// Setup (optional): allow your own Ed25519 key (same as `key --add`)
-    Key {
-        /// Public key file (default: choose from ~/.ssh)
-        #[arg(value_name = "FILE.pub", value_parser = path_argument())]
-        file: Option<PathBuf>,
-    },
-}
-
-impl From<Client> for ConnectCmd {
-    fn from(client: Client) -> Self {
-        match client {
-            Client::Remote => ConnectCmd::Remote,
-            Client::Local => ConnectCmd::Local,
-            Client::Opencode => ConnectCmd::Opencode,
-            Client::Attach => ConnectCmd::Attach { port: 4096 },
-            Client::Vscode => ConnectCmd::Vscode { path: None },
-            Client::Ssh => ConnectCmd::Ssh { args: vec![] },
-            Client::Info => ConnectCmd::Info,
-            Client::Key => ConnectCmd::Key { file: None },
-        }
-    }
 }
 
 #[derive(Subcommand)]

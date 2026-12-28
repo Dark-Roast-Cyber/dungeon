@@ -1,7 +1,6 @@
 //! Runs the typed command: picks the dungeon it means and dispatches to `cli/*.rs`.
 
 mod args;
-mod attach;
 mod completion;
 mod connect;
 mod folders;
@@ -11,10 +10,9 @@ mod open;
 mod status;
 
 use crate::engine::{Engine, EngineChoice, Guest, State};
-use crate::env::{Client, Config, ConfigMode, Defaults, Env, Harness, Mode, SCHEMA, guest_home};
+use crate::env::{Config, ConfigMode, Defaults, Env, Harness, Mode, SCHEMA, guest_home};
 use crate::{Error, Result, copy, import, ssh, ui};
 use args::*;
-use attach::*;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use clap_complete::engine::{ArgValueCandidates, CompletionCandidate};
 use completion::*;
@@ -63,6 +61,9 @@ pub(crate) fn run() -> Result<i32> {
             cli.safe,
         );
     };
+    if let Some(path) = cli.path.as_deref().filter(|p| !p.exists()) {
+        return Err(unknown_command(path));
+    }
     if cli.path.is_some()
         || cli.harness.is_some()
         || cli.config.is_some()
@@ -113,9 +114,10 @@ pub(crate) fn run() -> Result<i32> {
             write_back(&env, &pick_copy(&env, project)?, Review::Apply { yes })
         }
         Cmd::Discard { project, yes } => {
-            let env = Env::load(&name)?;
+            let mut env = Env::load(&name)?;
             let project = pick_copy(&env, project)?;
-            let pending = pending(&env, &env.config.projects[env.find_project(&project)?]);
+            let index = find_copy(&env, &project)?;
+            let pending = pending(&env, &env.config.projects[index]);
             if let Some(count) = pending.filter(|count| *count > 0) {
                 ui::warn(&format!(
                     "This loses {} you have not applied. See what changed with {}.",
@@ -126,16 +128,10 @@ pub(crate) fn run() -> Result<i32> {
             if !yes && !import::confirm(&format!("Type yes to delete the safe copy {project}: "))? {
                 return Err(Error::new("cancelled; nothing changed"));
             }
-            self::project(
-                &name,
-                ProjectCmd::Remove {
-                    project,
-                    delete_copy: true,
-                },
-            )
+            discard(&mut env, index)?;
+            Ok(0)
         }
         Cmd::Connect { to } => connect(&name, to),
-        Cmd::Project(cmd) => project(&name, cmd),
         Cmd::Import {
             harness: ImportHarness::Opencode,
             entries,
@@ -268,6 +264,8 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
     if matches!(
         command,
         Cmd::Shell
+            | Cmd::Ssh { .. }
+            | Cmd::Code { .. }
             | Cmd::Exec { .. }
             | Cmd::Run { .. }
             | Cmd::Update {
@@ -346,10 +344,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             target: Some(UpdateCmd::Cli),
             ..
         } => unreachable!(),
-        Cmd::Ssh { args } => {
-            require_ssh(env)?;
-            ssh::ssh(env, &args)
-        }
+        Cmd::Ssh { args } => ssh::ssh(env, &args),
         Cmd::SshConfig => {
             require_ssh(env)?;
             ssh::ensure_name(env)?;
@@ -399,7 +394,6 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         }
         Cmd::Code { .. } if crate::windows::home().is_some() => connect_windows(env, &cwd),
         Cmd::Code { path } => {
-            require_ssh(env)?;
             ssh::ensure_name(env)?;
             let shared = crate::env::root()?.join("ssh_config");
             let setup = format!(
@@ -442,7 +436,6 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
                 ],
             )
         }
-        Cmd::Attach { port } => attach(&guest, port, &cwd),
         Cmd::Init { .. }
         | Cmd::List
         | Cmd::Config { .. }
@@ -455,7 +448,6 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         | Cmd::Unshare { .. }
         | Cmd::Help { .. }
         | Cmd::Completion { .. }
-        | Cmd::Project(_)
         | Cmd::Import { .. } => unreachable!(),
     }
 }
@@ -599,22 +591,17 @@ mod tests {
 
     #[test]
     fn menu_choice_needs_an_explicit_number_and_enter_cancels() {
-        use super::{Client, menu_choice, menu_order};
+        use super::menu_choice;
         assert_eq!(menu_choice("", 2, &[]), Some(None));
         assert_eq!(menu_choice("1", 2, &[]), Some(Some(0)));
         assert_eq!(menu_choice("2", 2, &[]), Some(Some(1)));
         for retry in ["0", "3", "y", "yes", "-1", "1 2"] {
             assert_eq!(menu_choice(retry, 2, &[]), None, "{retry}");
         }
-        let names: [&[&str]; 2] = [&["ssh"], &["attach", "tui"]];
+        let names: [&[&str]; 2] = [&["ssh"], &["code", "vscode"]];
         assert_eq!(menu_choice("SSH", 2, &names), Some(Some(0)));
-        assert_eq!(menu_choice("TUI", 2, &names), Some(Some(1)));
-        assert_eq!(menu_choice("code", 2, &names), None);
-        assert_eq!(menu_order(None), Client::MENU);
-        let preferred = menu_order(Some(Client::Vscode));
-        assert_eq!(preferred[0], Client::Vscode);
-        assert_eq!(preferred.len(), Client::MENU.len() + 1);
-        assert_eq!(menu_order(Some(Client::Ssh)).len(), Client::MENU.len());
+        assert_eq!(menu_choice("VSCode", 2, &names), Some(Some(1)));
+        assert_eq!(menu_choice("tui", 2, &names), None);
         assert_eq!(
             super::shell_word("/home/me/.ssh/id_ed25519"),
             "/home/me/.ssh/id_ed25519"
@@ -659,12 +646,5 @@ mod tests {
             assert!(auth_answer(answer, true) == codex, "codex {answer:?}");
             assert!(auth_answer(answer, false) == other, "other {answer:?}");
         }
-    }
-
-    #[test]
-    fn opencode_versions_normalize() {
-        assert_eq!(super::version_number("opencode v2.6.3\n"), "2.6.3");
-        assert_eq!(super::version_number("2.6.3"), "2.6.3");
-        assert_ne!(super::version_number("opencode v2.5.1"), "2.6.3");
     }
 }

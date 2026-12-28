@@ -20,7 +20,7 @@ Docker daemon access is effectively host-root authority. Rootless Podman is pref
 ## Container settings
 
 Dungeon includes its container settings in a spec digest. If the requested
-settings change, check `dungeon status` and review the project list before
+settings change, check `dungeon status` and review the shared folders before
 running `dungeon reload`.
 
 - **User mapping.** Dungeon refuses host root and sets the guest UID and GID to
@@ -76,7 +76,7 @@ containing one of these. `~/.claude` and `~/.codex` are refused as a whole. Path
 are refused rather than escaped. Guest writes to live projects reach the host
 immediately. `--read-only` mounts the live directory read-only.
 
-`project add --copy` applies the same path checks, then copies the source once
+`--safe` applies the same path checks, then copies the source once
 into `envs/NAME/copies/PROJECT` and mounts that copy read/write instead of the
 source. The walk opens each directory without following symlinks and resolves
 children through the open descriptor, so a path swapped for a symlink during the
@@ -97,7 +97,7 @@ on the host since the copy is reported as a conflict and left alone. The
 listing shows names, not contents; applied files can contain anything the
 agent wrote, including build scripts that later run on the host. The
 copy directory is guest-writable inside Dungeon's private directory; Dungeon only
-mounts it and deletes it (`discard`, `project remove --delete-copy`, `destroy`) without
+mounts it and deletes it (`discard`, `destroy`) without
 following guest-created symlinks.
 
 Configuration lives under `${XDG_CONFIG_HOME:-~/.config}/dungeon/envs/NAME` with
@@ -257,23 +257,10 @@ container settings above apply there unchanged. Additionally:
   downloads Ubuntu through `wsl.exe` and packages from Ubuntu. No administrator rights
   are used, except by you to install WSL itself.
 
-## OpenCode attachment
+## OpenCode's service
 
 `dungeon` runs the guest's own OpenCode client on the guest's background service.
 The service listens on guest loopback and its password stays in the guest.
-The rest of this section covers the explicit `attach` command.
-
-Host npm installs `@opencode/cli@latest` into Dungeon's private client directory.
-This runs the package's installation scripts on the host. The package and tag
-are fixed, and npm runs outside the project. The guest's reported version can
-trigger a refresh but cannot choose the package or version to install.
-
-`attach` starts `opencode serve` on guest loopback with a fresh random password,
-passed through the engine process environment rather than the command line. It reaches
-the server only through the SSH tunnel on a random host loopback port. The server
-is stopped when the UI exits. If Dungeon is killed, the server may keep running on
-guest loopback until `dungeon down`. Any local process that learns the password while the
-tunnel is open can drive an agent that can execute commands and write projects.
 
 ## Remaining risks
 
