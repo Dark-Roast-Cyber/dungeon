@@ -31,7 +31,7 @@ case "$(opencode service status 2>/dev/null)" in http*) echo yes ;; esac"#;
 /// systemd setup, so it is shown first and needs a typed answer.
 pub(super) fn start_at_boot() -> Result<i32> {
     let engine = Engine::select(EngineChoice::Auto)?;
-    let Some(missing) = crate::engine::boot_missing(engine) else {
+    let Some(missing) = crate::boot::missing(engine) else {
         eprintln!(
             "{}",
             if engine == Engine::Docker {
@@ -59,7 +59,7 @@ pub(super) fn start_at_boot() -> Result<i32> {
     if !import::confirm("Type yes to turn it on: ")? {
         return Err(Error::new("cancelled; nothing changed"));
     }
-    crate::engine::enable_boot(&missing)?;
+    crate::boot::enable(&missing)?;
     ui::ok("Dungeons you leave running start again after a reboot.");
     Ok(0)
 }
@@ -292,7 +292,7 @@ pub(super) fn show_drift(guest: &Guest<'_>, spec: &str) -> Result<()> {
             .projects
             .iter()
             .filter(|p| p.mode == mode)
-            .map(|p| crate::env::tilde(&p.path))
+            .map(|p| crate::paths::tilde(&p.path))
             .collect();
         paths.join(", ")
     };
@@ -374,13 +374,13 @@ pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec
             };
         }
         if let Some(repository) = guarded(source, old, new) {
-            let folder = crate::env::tilde(repository);
+            let folder = crate::paths::tilde(repository);
             return match added {
                 Some(_) => format!("Git settings and hooks in {folder} become read-only"),
                 None => format!("Git settings and hooks in {folder} are no longer read-only"),
             };
         }
-        let folder = crate::env::tilde(path);
+        let folder = crate::paths::tilde(path);
         match added {
             Some(access) => format!("{folder} is shared ({access})"),
             None => format!("{folder} is no longer shared"),
@@ -415,7 +415,7 @@ pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec
             match find(old, source) {
                 Some((_, before)) if before != readonly => format!(
                     "{} becomes {} (was {})",
-                    crate::env::tilde(Path::new(source)),
+                    crate::paths::tilde(Path::new(source)),
                     access(readonly),
                     access(before)
                 ),
@@ -423,7 +423,7 @@ pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec
                 Some(_) if moved && Path::new(source).starts_with(&env.dir) => continue,
                 Some(_) => format!(
                     "{} appears at {target} in the dungeon",
-                    crate::env::tilde(Path::new(source))
+                    crate::paths::tilde(Path::new(source))
                 ),
                 None => phrase(source, Some(access(readonly))),
             }

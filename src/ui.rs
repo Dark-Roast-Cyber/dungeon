@@ -207,7 +207,7 @@ fn document(path: &Path) -> bool {
 
 pub(crate) fn review(r: &Review<'_>) {
     section(r.title);
-    kv("From", crate::env::tilde(r.source));
+    kv("From", crate::paths::tilde(r.source));
     kv("To", r.destination);
     eprintln!();
     let total: u64 = r.files.iter().map(|(_, bytes)| bytes).sum();

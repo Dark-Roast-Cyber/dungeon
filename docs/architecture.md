@@ -158,7 +158,7 @@ the folder and the Windows home. The Linux program decodes it and starts itself 
 with `DUNGEON_WINDOWS_HOME` set, which is how the rest of the code knows about Windows:
 
 - `cli/args.rs` translates path arguments only; arguments for an agent stay untouched.
-- `env::user_home` is the Windows home. It is `~` in messages, the source of imports, and
+- `paths::user_home` is the Windows home. It is `~` in messages, the source of imports, and
   protected like the Linux home.
 - `connect` writes `~/.ssh/dungeon` in the Windows home, and `up`, `key` and `destroy`
   keep it current.

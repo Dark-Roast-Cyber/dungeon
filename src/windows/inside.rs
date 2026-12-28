@@ -84,7 +84,7 @@ pub(crate) fn folder_argument(text: &str) -> std::result::Result<String, String>
 
 /// Advice for sharing a folder that Linux reaches through the Windows file system.
 pub(crate) fn slow_folder(path: &Path) -> Option<String> {
-    let user = crate::env::home().ok()?;
+    let user = crate::paths::home().ok()?;
     path.starts_with(drives()?).then(|| {
         format!(
             "agents work more slowly in folders on Windows drives and can miss files you change there. Code in \\\\wsl.localhost\\{}{} has neither problem.",

@@ -28,7 +28,9 @@ macro_rules! eprintln {
     ($($arg:tt)*) => { crate::print_to(std::io::stderr(), format_args!("{}\n", format_args!($($arg)*))) };
 }
 
-// `dungeon.exe` is only `windows/front.rs`; the rest needs Linux (or builds on macOS).
+// `dungeon.exe` is only `windows/`; the rest needs Linux (or builds on macOS).
+#[cfg(unix)]
+mod boot;
 #[cfg(unix)]
 mod cli;
 #[cfg(unix)]
@@ -39,6 +41,8 @@ mod engine;
 mod env;
 #[cfg(unix)]
 mod import;
+#[cfg(unix)]
+mod paths;
 #[cfg(unix)]
 mod remote;
 #[cfg(test)]

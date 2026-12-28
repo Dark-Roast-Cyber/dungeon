@@ -395,7 +395,7 @@ pub(crate) fn copy_project(source: &Path, target: &Path) -> Result<Report> {
             target.display()
         )));
     }
-    crate::env::private_dir(parent)?;
+    crate::paths::private_dir(parent)?;
     let staging = tempfile::Builder::new()
         .prefix(".staging-")
         .tempdir_in(parent)?;

@@ -5,6 +5,8 @@
 //! ```text
 //! dungeon.exe        front.rs    set up and wake the distribution, pass the command on
 //!   wsl.exe -d dungeon --exec dungeon --from-windows REQUEST
+//! dungeon.exe --allow-login
+//!                    allow_login.rs  let another computer's SSH key log in here
 //! dungeon (Linux)    inside.rs   decode the request, start itself again with it
 //!                    paths.rs    C:\src\app -> /mnt/c/src/app
 //!                    ssh.rs      write the SSH names into the Windows user's ~/.ssh
@@ -12,11 +14,14 @@
 //! completion.ps1                 Tab completion for PowerShell
 //! ```
 //!
-//! `front.rs` is all of `dungeon.exe`; the other files are built for Linux only.
+//! `front.rs` and `allow_login.rs` are all of `dungeon.exe`; the other Rust files are
+//! built for Linux only.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+#[cfg(any(windows, test))]
+mod allow_login;
 #[cfg(any(windows, test))]
 pub(crate) mod front;
 #[cfg(unix)]

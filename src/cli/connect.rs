@@ -29,7 +29,7 @@ pub(super) fn choose_public_key(name: &str, authorized: &str) -> Result<ssh::Pub
             "choosing a key needs a terminal. To name one instead, run {add}"
         )));
     }
-    let dir = crate::env::user_home().join(".ssh");
+    let dir = crate::paths::user_home().join(".ssh");
     let keys = ssh::public_keys(&dir);
     if keys.is_empty() {
         return Err(Error::new(format!(

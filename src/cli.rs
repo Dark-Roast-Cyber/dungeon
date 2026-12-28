@@ -10,7 +10,8 @@ mod open;
 mod status;
 
 use crate::engine::{Engine, EngineChoice, Guest, State};
-use crate::env::{Config, ConfigMode, Defaults, Env, Harness, Mode, SCHEMA, guest_home};
+use crate::env::{Config, ConfigMode, Defaults, Env, Harness, Mode, SCHEMA};
+use crate::paths::guest_home;
 use crate::{Error, Result, copy, import, ssh, ui};
 use args::*;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
@@ -359,7 +360,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
                  For a client that uses your own key, run {}.",
                 ssh::config_path(env).display(),
                 ssh::name(env),
-                crate::env::root()?.join("ssh_config").display(),
+                crate::paths::root()?.join("ssh_config").display(),
                 hint(&env.name, "key --add")
             );
             Ok(0)
@@ -389,7 +390,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
                 ssh::ensure_key(env)?;
             }
             if clear_extra {
-                crate::env::write_private(&env.dir.join("extra_keys"), b"")?;
+                crate::paths::write_private(&env.dir.join("extra_keys"), b"")?;
             }
             if rotate || clear_extra {
                 refresh_access(&guest, None)?;
@@ -400,7 +401,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         Cmd::Code { .. } if crate::windows::home().is_some() => connect_windows(env, &cwd),
         Cmd::Code { path } => {
             ssh::ensure_name(env)?;
-            let shared = crate::env::root()?.join("ssh_config");
+            let shared = crate::paths::root()?.join("ssh_config");
             let setup = format!(
                 "VS Code needs the Remote - SSH extension and one of these (Dungeon edits neither):\n  \
                  add `Include {shared}` near the top of ~/.ssh/config, before any Host block, or\n  \
@@ -489,7 +490,7 @@ fn configure(change: Option<ConfigCmd>) -> Result<i32> {
             );
             let boot = Engine::select(EngineChoice::Auto)
                 .ok()
-                .and_then(crate::engine::boot_missing);
+                .and_then(crate::boot::missing);
             println!(
                 "Boot     {}",
                 match boot {
@@ -500,7 +501,7 @@ fn configure(change: Option<ConfigCmd>) -> Result<i32> {
                     None => "decided by the container engine",
                 }
             );
-            println!("File     {}", crate::env::tilde(&Defaults::path()?));
+            println!("File     {}", crate::paths::tilde(&Defaults::path()?));
         }
     }
     Ok(0)

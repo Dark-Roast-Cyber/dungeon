@@ -12,8 +12,10 @@ Every file starts with a comment that says what it owns. Start here:
 | --- | --- |
 | A command, option or `--help` text | `src/cli/args.rs`; the short help is `src/help.txt` |
 | What a command does | dispatch in `src/cli.rs`, then `src/cli/`: `open`, `folders` (share, safe copies), `lifecycle` (reload, update, destroy), `connect` (also `key`), `login`, `status` (also `doctor`), `completion` |
-| Which folders may be shared, saved settings, paths in the container | `src/env.rs` |
+| Which folders may be shared, homes and paths in the container | `src/paths.rs` |
+| A dungeon's saved settings, your defaults | `src/env.rs` |
 | Container arguments, building the image, running things in it | `src/engine.rs` and `image/` |
+| Start at boot | `src/boot.rs` |
 | SSH keys and names | `src/ssh.rs`; another computer: `src/remote.rs` |
 | Anything about Windows | `src/windows/`, starting with the overview in `mod.rs` |
 | How output looks | `src/ui.rs`; wording rules are in `CONTRIBUTING.md` |

@@ -164,7 +164,7 @@ fn quoted(name: &str, body: &str) -> String {
 
 /// For this computer: include Dungeon's own SSH configuration.
 pub(crate) fn local_command(env: &Env, folder: &str) -> Result<String> {
-    let shared = crate::env::root()?.join("ssh_config");
+    let shared = crate::paths::root()?.join("ssh_config");
     let shared = shared
         .to_str()
         .filter(|path| plain(path))
@@ -419,6 +419,34 @@ rm "$HOME/password"
         let args = std::fs::read_to_string(copied).unwrap();
         let key = home.join(".ssh/id_ed25519.pub");
         assert_eq!(args, format!("-i {} me@192.0.2.2\n", key.display()));
+    }
+
+    #[test]
+    fn pasted_command_creates_a_missing_key_but_never_replaces_one() {
+        let home = laptop();
+        let home = home.path();
+        let key = home.join(".ssh/id_ed25519");
+        std::fs::remove_file(key.with_extension("pub")).unwrap();
+        // `-f FILE` makes a pair; `-y` prints the public half of an existing key.
+        crate::script::write_script(
+            &home.join("bin/ssh-keygen"),
+            r#"#!/bin/sh
+[ "$1" != -y ] || { echo "ssh-ed25519 AAAAderived"; exit; }
+echo private > "$4"; echo "ssh-ed25519 AAAAnew" > "$4.pub"
+"#,
+        );
+        let received = || std::fs::read_to_string(home.join("received")).unwrap();
+
+        let (ok, text) = run(home, &script(42001));
+        assert!(ok && text.contains("has no Ed25519 SSH key yet"), "{text}");
+        assert_eq!(received(), "ssh-ed25519 AAAAnew\n");
+
+        std::fs::write(&key, "mine").unwrap();
+        std::fs::remove_file(key.with_extension("pub")).unwrap();
+        let (ok, text) = run(home, &script(42001));
+        assert!(ok && !text.contains("Creating one"), "{text}");
+        assert_eq!(received(), "ssh-ed25519 AAAAderived\n");
+        assert_eq!(std::fs::read_to_string(&key).unwrap(), "mine");
     }
 
     #[test]

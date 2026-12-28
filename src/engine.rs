@@ -1,7 +1,8 @@
 //! The single container-engine command boundary. Every Podman/Docker invocation
 //! goes through `Engine::command`, which clears the inherited environment.
 
-use crate::env::{Env, Mode, guest_home};
+use crate::env::{Env, Mode};
+use crate::paths::guest_home;
 use crate::{Error, Result, ui};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -103,65 +104,6 @@ impl Engine {
                 })
             })
     }
-}
-
-const BOOT_UNIT: &str = "podman-restart.service";
-
-fn host_answer(program: &str, args: &[&str]) -> Option<String> {
-    let mut command = Command::new(program);
-    command.args(args);
-    // `systemctl is-enabled` prints its answer and exits nonzero for "disabled".
-    let (_, out) = capture(command, None, 10).ok()?;
-    Some(out.trim().to_string()).filter(|out| !out.is_empty())
-}
-
-/// The shell commands still missing for running guests to come back after a host
-/// reboot. Rootless Podman needs its user restart unit and lingering. `None`: not known
-/// here, for example with Docker, whose daemon restarts them itself.
-pub(crate) fn boot_missing(engine: Engine) -> Option<Vec<String>> {
-    if engine != Engine::Podman {
-        return None;
-    }
-    let unit = host_answer("systemctl", &["--user", "is-enabled", BOOT_UNIT])?;
-    if !["enabled", "disabled"].contains(&unit.as_str()) {
-        return None;
-    }
-    let (uid, _) = host_ids().ok()?;
-    let linger = host_answer(
-        "loginctl",
-        &[
-            "show-user",
-            &uid.to_string(),
-            "--property=Linger",
-            "--value",
-        ],
-    );
-    let mut missing = Vec::new();
-    // Before 5.8 the unit starts only `always` containers; dungeons are
-    // `unless-stopped`. Podman cannot tell there which ones the user stopped.
-    let text = host_answer("systemctl", &["--user", "cat", BOOT_UNIT]).unwrap_or_default();
-    if text.contains("restart-policy=always") && !text.contains("restart-policy=unless-stopped") {
-        let dir = format!("~/.config/systemd/user/{BOOT_UNIT}.d");
-        missing.push(format!(
-            "mkdir -p {dir} && printf \"[Service]\\nExecStart=/usr/bin/podman start --all --filter restart-policy=unless-stopped --filter label={LABEL_ENV}\\n\" > {dir}/dungeon.conf && systemctl --user daemon-reload"
-        ));
-    }
-    if unit != "enabled" {
-        missing.push(format!("systemctl --user enable {BOOT_UNIT}"));
-    }
-    if linger.as_deref() != Some("yes") {
-        missing.push("loginctl enable-linger".into());
-    }
-    Some(missing)
-}
-
-pub(crate) fn enable_boot(steps: &[String]) -> Result<()> {
-    for step in steps {
-        if !Command::new("sh").args(["-c", step]).status()?.success() {
-            return Err(Error::new(format!("this failed: {step}")));
-        }
-    }
-    Ok(())
 }
 
 /// Run a command with a deadline, returning its status and bounded stdout.
@@ -592,7 +534,7 @@ impl<'a> Guest<'a> {
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
             self.checked(&refs, 120, "create the container")?;
             let record = serde_json::json!({ "spec": wanted, "args": self.create_args()? });
-            crate::env::write_private(&self.record_path(), &serde_json::to_vec(&record)?)?;
+            crate::paths::write_private(&self.record_path(), &serde_json::to_vec(&record)?)?;
         }
         if !matches!(self.state()?.0, State::Running) {
             self.checked(&["start", &self.container()], 120, "start the container")?;
@@ -650,7 +592,7 @@ impl<'a> Guest<'a> {
             std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
             let password = data_encoding::HEXLOWER.encode(&random);
             let text = serde_json::json!({ "password": password }).to_string();
-            crate::env::write_private(&private, text.as_bytes())?;
+            crate::paths::write_private(&private, text.as_bytes())?;
         }
         let (uid, gid) = host_ids()?;
         let mut args = vec![
@@ -1094,7 +1036,7 @@ fn git_guard(project: &std::path::Path, dst: &str) -> Result<Vec<String>> {
 
 fn path_text(path: &std::path::Path) -> Result<&str> {
     path.to_str()
-        .filter(|t| crate::env::safe_path_text(t))
+        .filter(|t| crate::paths::safe_path_text(t))
         .ok_or_else(|| {
             Error::new(format!(
                 "{} cannot be shared: its path has a comma, quote or unusual character",
