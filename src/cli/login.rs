@@ -37,7 +37,11 @@ pub(super) fn guest_login(env: &mut Env, harness: Harness, browser: bool) -> Res
         remember_auth(env, harness)?;
         return Ok(code);
     }
-    ui::failed(&format!("{} sign-in failed (exit {code}).", harness.name()));
+    if code == 130 {
+        eprintln!("{} sign-in cancelled.", harness.name());
+    } else {
+        ui::failed(&format!("{} sign-in failed (exit {code}).", harness.name()));
+    }
     let retry = format!(
         "login {}{}",
         harness.command(),

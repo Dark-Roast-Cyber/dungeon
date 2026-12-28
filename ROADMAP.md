@@ -20,15 +20,15 @@ for host port conflicts ([#61](https://github.com/Dark-Roast-Cyber/dungeon/issue
 
 ## Next
 
-1. **Docker CE live validation.** Run the same lifecycle on standard Docker CE
-   (rootful, host UID mapping); only Podman has been exercised live.
+1. **Docker on a real host.** The lifecycle passed with Docker 29.1 inside a disposable
+   Ubuntu system; a host with Docker as its daily engine has not been tried.
 2. **Real login persistence.** Complete a vendor login for each harness, then
    `recreate` and `update system`, and confirm the guest stays authenticated.
    Check browser callback forwarding with real providers, cancellation and
    occupied ports. Confirm temporary forwards close. Never log callback URLs.
 3. **Native remote clients ([#30](https://github.com/Dark-Roast-Cyber/dungeon/issues/30)).**
    [OpenCode terminal attachment and history](docs/validation.md#opencode-terminal-client-after-recreation)
-   passed. Validate a model-driven edit and test, OpenCode Desktop, and VS Code
+   and a model-driven edit and test passed. Validate OpenCode Desktop, and VS Code
    Remote SSH installation and automatic forwarding under the existing loopback limits.
    Check other clients only through vendor-supported protocols.
 4. **Private SELinux labeling ([#49](https://github.com/Dark-Roast-Cyber/dungeon/issues/49), deferred).**
@@ -47,13 +47,8 @@ New options follow [#19](https://github.com/Dark-Roast-Cyber/dungeon/issues/19):
 closed, typed fields in the existing configuration, shown before they apply and
 never granted by project content.
 
-7. **Windows, daily use.** Check a dungeon that stays online for days, signing in after a
-   restart, OpenCode Desktop and an agent's sign-in, and run the `Windows live` workflow.
-   After that: connecting from another computer, PowerShell completion and live OpenCode
-   settings.
-8. **Restart with Podman before 5.8.** Its `podman-restart.service` starts only `always`
-   containers, so dungeons there stay stopped after a reboot although `config boot`
-   reports success. The Windows setup works around it; Linux hosts need a check.
+7. **Windows, daily use.** Check signing in after a restart, OpenCode Desktop and an
+   agent's sign-in, and run the `Windows live` workflow.
 
 ## Open questions
 

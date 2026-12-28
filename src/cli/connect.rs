@@ -5,9 +5,6 @@ use super::*;
 /// Menu order: the preferred client from `defaults.json` first.
 pub(super) fn menu_order(preferred: Option<Client>) -> Vec<Client> {
     let mut order: Vec<Client> = Client::MENU.to_vec();
-    if crate::windows::home().is_some() {
-        order.retain(|c| *c != Client::Remote);
-    }
     if let Some(first) = preferred {
         order.retain(|c| *c != first);
         order.insert(0, first);
@@ -116,10 +113,6 @@ pub(super) fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
     }
     ssh::ensure_name(env)?;
     match to {
-        ConnectCmd::Remote if crate::windows::home().is_some() => Err(Error::new(format!(
-            "reaching a dungeon on Windows from another computer is not supported yet. On this computer, use {}",
-            hint(name, "connect local")
-        ))),
         ConnectCmd::Local | ConnectCmd::Opencode | ConnectCmd::Vscode { .. } | ConnectCmd::Info
             if crate::windows::home().is_some() =>
         {
@@ -350,6 +343,12 @@ pub(super) fn connect_computer(guest: &Guest<'_>, remote: bool, folder: &str) ->
     };
     ui::section("Paste this whole block");
     eprintln!("Run it {place}. It sets up SSH, tests it and shows how to open each agent.\n");
+    if remote && crate::windows::home().is_some() {
+        ui::note(
+            "this needs Windows' SSH server: Settings > System > Optional features > OpenSSH Server. Start it with `Start-Service sshd` as administrator.",
+        );
+        eprintln!();
+    }
     let mut out = std::io::stdout().lock();
     writeln!(out, "{command}")?;
     out.flush()?;
@@ -392,13 +391,12 @@ pub(super) fn offer_connect(env: &mut Env, folder: &str) -> Result<()> {
         return Ok(());
     }
     let windows = crate::windows::home().is_some();
-    let places = &Client::MENU[usize::from(windows)..2];
+    let places = &Client::MENU[..2];
     ui::section("Also use this dungeon from desktop apps or other terminals?");
     show_menu(places, None);
-    let valid = if windows { "1" } else { "1-2" };
     let names: Vec<&[&str]> = places.iter().map(|c| c.names()).collect();
     let choice = loop {
-        ui::prompt(&format!("Choose [{valid}, Enter to skip]: "))?;
+        ui::prompt("Choose [1-2, Enter to skip]: ")?;
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer)?;
         if let Some(choice) = menu_choice(answer.trim(), places.len(), &names) {
@@ -408,7 +406,7 @@ pub(super) fn offer_connect(env: &mut Env, folder: &str) -> Result<()> {
     if let Some(choice) = choice {
         // Setup problems must not stop the harness from opening.
         let remote = places[choice] == Client::Remote;
-        let done = if windows {
+        let done = if windows && !remote {
             connect_windows(env, folder)
         } else {
             connect_computer(&Guest::new(env), remote, folder)

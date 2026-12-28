@@ -9,6 +9,7 @@
 //!                    paths.rs    C:\src\app -> /mnt/c/src/app
 //!                    ssh.rs      write the SSH names into the Windows user's ~/.ssh
 //! setup.sh                       what the distribution consists of; run as its root
+//! completion.ps1                 Tab completion for PowerShell
 //! ```
 //!
 //! `front.rs` is all of `dungeon.exe`; the other files are built for Linux only.
@@ -34,6 +35,19 @@ pub(crate) const DISTRO: &str = "dungeon";
 /// First argument of the Linux program when `dungeon.exe` starts it.
 pub(crate) const FLAG: &str = "--from-windows";
 
+/// Option of `dungeon.exe` with which `connect remote` lets another computer's key log
+/// in to this Windows account.
+pub(crate) const ALLOW_LOGIN: &str = "--allow-login";
+
+/// Facts about the Windows computer, among `Request::vars`.
+pub(crate) const EXE: &str = "DUNGEON_WINDOWS_EXE";
+pub(crate) const USER: &str = "DUNGEON_WINDOWS_USER";
+pub(crate) const ADDRESS: &str = "DUNGEON_WINDOWS_ADDRESS";
+pub(crate) const DNS_NAME: &str = "DUNGEON_WINDOWS_DNS_NAME";
+
+/// Set by the shell script; a general name could turn a command into a silent no-op.
+pub(crate) const COMPLETE: &str = "_DUNGEON_COMPLETE";
+
 /// One command typed on Windows. It crosses `wsl.exe` as one Base64 word because
 /// quotes, backslashes and empty arguments do not survive that reliably.
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -45,7 +59,7 @@ pub(crate) struct Request {
     pub(crate) home: String,
     /// Where the distribution has the Windows drives.
     pub(crate) drives: String,
-    /// Windows variables that mean the same in the Linux program.
+    /// Windows variables that mean the same in the Linux program, and the facts above.
     pub(crate) vars: BTreeMap<String, String>,
 }
 

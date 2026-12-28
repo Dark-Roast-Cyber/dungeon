@@ -27,7 +27,11 @@ impl Windows {
 
     fn run(&self, cwd: &str, args: &[&str]) -> Output {
         let request = serde_json::json!({
-            "args": args, "cwd": cwd, "home": r"C:\Users\me", "vars": {},
+            "args": args, "cwd": cwd, "home": r"C:\Users\me", "vars": {
+                "DUNGEON_WINDOWS_EXE": r"C:\apps\dungeon.exe",
+                "DUNGEON_WINDOWS_USER": "me",
+                "DUNGEON_WINDOWS_ADDRESS": "192.0.2.7",
+            },
             "drives": self.linux.root.join("drives"),
         });
         let word = data_encoding::BASE64URL_NOPAD.encode(request.to_string().as_bytes());
@@ -120,8 +124,35 @@ fn connect_sets_up_ssh_for_windows_programs_and_keeps_it_current() {
             .starts_with("[127.0.0.1]:")
     );
 
-    assert!(w.err(&["connect", "remote"]).contains("not supported yet"));
+    let script = w.ok(r"C:\", &["connect", "remote"]);
+    for part in [
+        "for target in me@192.0.2.7; do",
+        r#""C:\apps\dungeon.exe -d default key --add -""#,
+        r#"ssh "$jump" "C:\apps\dungeon.exe --allow-login""#,
+        "OpenSSH Server",
+    ] {
+        assert!(script.contains(part), "{part}: {script}");
+    }
     w.ok(r"C:\", &["destroy", "--yes"]);
     assert!(!w.home.join(".ssh/dungeon/default").exists());
     assert!(!w.ssh("dungeon/config").contains("Host "));
+}
+
+#[test]
+fn opencode_settings_shared_live_are_the_ones_the_dungeon_reads() {
+    let w = Windows::new();
+    let settings = w.home.join(".config/opencode");
+    fs::create_dir_all(&settings).unwrap();
+    fs::write(settings.join("service.json"), "{}").unwrap();
+    w.ok(r"C:\", &["share", r"~\.config\opencode", "--yes"]);
+    w.ok(r"C:\", &["up"]);
+    let args = w.linux.read("create-args");
+    let place = format!("{}/.config/opencode", w.linux.home.display());
+    for part in [
+        format!("src={},dst={place}\n", settings.display()),
+        // Windows' own service password stays out.
+        format!("dst={place}/service.json\n"),
+    ] {
+        assert!(args.contains(&part), "{part}: {args}");
+    }
 }

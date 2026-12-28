@@ -175,8 +175,8 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
                 &mut problems,
                 false,
                 &format!("OpenCode in the dungeon could not load the plugin {file}{looping}"),
-                "It probably needs a file or package that is only on this computer. Importing your\n    \
-                 settings again leaves such plugins out. OpenCode's log in the dungeon has details.",
+                "OpenCode's log in the dungeon says why. If it needs a file that is only on this\n    \
+                 computer, importing your settings again leaves it out.",
             );
         }
         if failed.is_empty() {

@@ -48,8 +48,7 @@ pub(super) fn share(
     readonly: bool,
     yes: bool,
 ) -> Result<i32> {
-    let path =
-        std::fs::canonicalize(path).map_err(|e| Error::new(format!("{}: {e}", path.display())))?;
+    let path = crate::env::real_folder(path)?;
     let mode = if readonly { Mode::Readonly } else { Mode::Live };
     let existed = exists(name)?;
     let mut env = if existed {

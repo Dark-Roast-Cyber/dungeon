@@ -312,13 +312,17 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         Cmd::Shell => guest.exec(&["sh".into(), "-c".into(), SHELL.into()], &cwd, &[]),
         Cmd::Exec { command } => guest.exec(&command, &cwd, &[]),
         Cmd::Run { harness, args } => {
-            let mut argv = vec![harness.command().to_string()];
+            // The engine's own message for a missing program is hard to read.
+            let start = r#"command -v "$1" >/dev/null || exit 127; exec "$@""#;
+            let mut argv = ["sh", "-c", start, "sh", harness.command()]
+                .map(String::from)
+                .to_vec();
             argv.extend(args);
             let code = guest.exec(&argv, &cwd, &[])?;
             if code == 127 {
                 eprintln!(
-                    "{} may not be installed: run {}",
-                    harness.command(),
+                    "{} is not installed in this dungeon. Install it with {}.",
+                    harness.name(),
                     hint(&env.name, &format!("update agent {}", harness.command()))
                 );
             }

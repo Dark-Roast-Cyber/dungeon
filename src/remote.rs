@@ -25,7 +25,9 @@ fn address() -> Option<(IpAddr, u16)> {
         let ip: IpAddr = fields.next()?.parse().ok()?;
         Some((ip, fields.next()?.parse().ok()?))
     });
+    let windows = std::env::var(crate::windows::ADDRESS).ok();
     session
+        .or_else(|| Some((windows?.parse().ok()?, 22)))
         .or_else(|| {
             // Connecting a UDP socket picks a route and sends nothing.
             let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
@@ -44,8 +46,14 @@ fn dns_name(ip: IpAddr) -> Option<String> {
         let (status, out) = capture(command, None, 5).ok()?;
         status.success().then_some(out)
     };
-    let found = ask("hosts", &ip.to_string())?;
-    let name = found.split_whitespace().nth(1)?.trim_end_matches('.');
+    let found = match std::env::var(crate::windows::DNS_NAME) {
+        Ok(name) => name,
+        _ => ask("hosts", &ip.to_string())?
+            .split_whitespace()
+            .nth(1)?
+            .into(),
+    };
+    let name = found.trim_end_matches('.');
     let valid = name.contains('.')
         && !name.starts_with('-')
         && name.len() <= 253
@@ -146,7 +154,7 @@ fi
 
 /// The body is one single-quoted word, so any shell passes it on whole and
 /// nothing in it reads the rest of the paste. It must not contain a single
-/// quote or a backslash (fish treats both specially there).
+/// quote, nor a backslash before anything but a letter (fish treats both specially there).
 fn quoted(name: &str, body: &str) -> String {
     format!(
         "sh -c '\n# Connect this computer to dungeon {name}. Safe to run again.\nset -eu\numask 077\n\
@@ -169,10 +177,17 @@ pub(crate) fn remote_command(env: &Env, folder: &str) -> Result<String> {
     let host_key = ssh::pinned_host_key(env).ok_or_else(|| {
         Error::new("the dungeon's host key is not known yet; start the dungeon first")
     })?;
-    let user = std::env::var("USER")
-        .ok()
-        .filter(|user| plain(user) && !user.contains(['/', '@']))
-        .ok_or_else(|| Error::new("USER is not set to a plain user name"))?;
+    let windows = crate::windows::home().is_some();
+    let user = std::env::var(if windows {
+        crate::windows::USER
+    } else {
+        "USER"
+    })
+    .ok()
+    .filter(|user| plain(user) && !user.contains(['/', '@']))
+    .ok_or_else(|| {
+        Error::new("your user name on this computer has characters that cannot be pasted")
+    })?;
     let (ip, port) = address().ok_or_else(|| {
         Error::new("could not find this computer's network address; run this over SSH from the other computer")
     })?;
@@ -181,6 +196,18 @@ pub(crate) fn remote_command(env: &Env, folder: &str) -> Result<String> {
         .chain([ip.to_string()])
         .map(|host| destination(&user, &host, port))
         .collect();
+    if windows {
+        // A path with other characters cannot be pasted safely; PATH may still find it.
+        let exe = std::env::var(crate::windows::EXE)
+            .ok()
+            .filter(|exe| plain(&exe.replace([':', '\\'], "/")) && !exe.contains("\\\\"))
+            .unwrap_or_else(|| "dungeon".into());
+        let allow = format!(
+            "echo \"$pub\" | ssh \"$jump\" \"{exe} {}\"",
+            crate::windows::ALLOW_LOGIN
+        );
+        return Ok(render(env, &host_key, &targets, &exe, &allow, folder));
+    }
     let exe = std::env::current_exe()?;
     let exe = exe
         .to_str()
@@ -192,10 +219,19 @@ pub(crate) fn remote_command(env: &Env, folder: &str) -> Result<String> {
         Ok(dir) if plain(&dir) => format!("env XDG_CONFIG_HOME={dir} {exe}"),
         _ => exe,
     };
-    Ok(render(env, &host_key, &targets, &exe, folder))
+    let allow = r#"ssh-copy-id -i "$key.pub" "$jump" >/dev/null"#;
+    Ok(render(env, &host_key, &targets, &exe, allow, folder))
 }
 
-fn render(env: &Env, host_key: &str, targets: &[String], exe: &str, folder: &str) -> String {
+/// `exe` runs Dungeon on this host, and `allow` lets the other computer's key log in here.
+fn render(
+    env: &Env,
+    host_key: &str,
+    targets: &[String],
+    exe: &str,
+    allow: &str,
+    folder: &str,
+) -> String {
     let (name, alias, port) = (&env.name, ssh::name(env), env.config.ssh_port);
     let targets = targets.join(" ");
     let body = format!(
@@ -231,7 +267,7 @@ if [ -z "$jump" ]; then
   echo "refuse this computer for a short while; then wait a minute and run this again."
   exit 1
 fi
-unattended() {{ ssh -n -o BatchMode=yes -o ConnectTimeout=5 "$jump" true >/dev/null 2>&1; }}
+unattended() {{ ssh -n -o BatchMode=yes -o ConnectTimeout=5 "$jump" exit >/dev/null 2>&1; }}
 login=yes
 if ! unattended; then
   login=
@@ -241,7 +277,7 @@ if ! unattended; then
   echo "there, like your password does, not only the dungeon."
   printf "Type yes to allow it: "
   read -r answer || answer=
-  if [ "$answer" = yes ] && ssh-copy-id -i "$key.pub" "$jump" >/dev/null && unattended; then
+  if [ "$answer" = yes ] && {allow} && unattended; then
     login=yes
   fi
 fi
@@ -281,7 +317,6 @@ fi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     /// Fails for the DNS name, then stores the key and answers the test login.
     const SSH: &str = r#"#!/bin/sh
@@ -314,6 +349,7 @@ rm "$HOME/password"
             "ssh-ed25519 AAAAhost",
             &["me@name.example.test".into(), "me@192.0.2.2".into()],
             "/opt/dungeon",
+            r#"ssh-copy-id -i "$key.pub" "$jump" >/dev/null"#,
             "/workspace/app",
         )
     }
@@ -353,9 +389,7 @@ rm "$HOME/password"
         std::fs::create_dir(home.join(".ssh")).unwrap();
         std::fs::create_dir(home.join("bin")).unwrap();
         for (name, text) in [("bin/ssh", SSH), ("bin/ssh-copy-id", COPY_ID)] {
-            std::fs::write(home.join(name), text).unwrap();
-            let mode = std::fs::Permissions::from_mode(0o755);
-            std::fs::set_permissions(home.join(name), mode).unwrap();
+            crate::script::write_script(&home.join(name), text);
         }
         let key = home.join(".ssh/id_ed25519.pub");
         std::fs::write(key, "ssh-ed25519 AAAAlaptop me\n").unwrap();

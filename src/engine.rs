@@ -115,13 +115,10 @@ fn host_answer(program: &str, args: &[&str]) -> Option<String> {
     Some(out.trim().to_string()).filter(|out| !out.is_empty())
 }
 
-/// A host command: program and arguments.
-type Step = (&'static str, &'static [&'static str]);
-
-/// The setup still missing for running guests to come back after a host reboot.
-/// Rootless Podman needs its user restart unit and lingering. `None`: not known
+/// The shell commands still missing for running guests to come back after a host
+/// reboot. Rootless Podman needs its user restart unit and lingering. `None`: not known
 /// here, for example with Docker, whose daemon restarts them itself.
-pub(crate) fn boot_missing(engine: Engine) -> Option<Vec<Step>> {
+pub(crate) fn boot_missing(engine: Engine) -> Option<Vec<String>> {
     if engine != Engine::Podman {
         return None;
     }
@@ -139,28 +136,29 @@ pub(crate) fn boot_missing(engine: Engine) -> Option<Vec<Step>> {
             "--value",
         ],
     );
-    let mut missing: Vec<Step> = Vec::new();
+    let mut missing = Vec::new();
+    // Before 5.8 the unit starts only `always` containers; dungeons are
+    // `unless-stopped`. Podman cannot tell there which ones the user stopped.
+    let text = host_answer("systemctl", &["--user", "cat", BOOT_UNIT]).unwrap_or_default();
+    if text.contains("restart-policy=always") && !text.contains("restart-policy=unless-stopped") {
+        let dir = format!("~/.config/systemd/user/{BOOT_UNIT}.d");
+        missing.push(format!(
+            "mkdir -p {dir} && printf \"[Service]\\nExecStart=/usr/bin/podman start --all --filter restart-policy=unless-stopped --filter label={LABEL_ENV}\\n\" > {dir}/dungeon.conf && systemctl --user daemon-reload"
+        ));
+    }
     if unit != "enabled" {
-        missing.push(("systemctl", &["--user", "enable", BOOT_UNIT]));
+        missing.push(format!("systemctl --user enable {BOOT_UNIT}"));
     }
     if linger.as_deref() != Some("yes") {
-        missing.push(("loginctl", &["enable-linger"]));
+        missing.push("loginctl enable-linger".into());
     }
     Some(missing)
 }
 
-pub(crate) fn boot_commands(steps: &[Step]) -> String {
-    let lines: Vec<String> = steps
-        .iter()
-        .map(|(program, args)| format!("{program} {}", args.join(" ")))
-        .collect();
-    lines.join(" && ")
-}
-
-pub(crate) fn enable_boot(steps: &[Step]) -> Result<()> {
-    for (program, args) in steps {
-        if !Command::new(program).args(*args).status()?.success() {
-            return Err(Error::new(format!("{program} {} failed", args.join(" "))));
+pub(crate) fn enable_boot(steps: &[String]) -> Result<()> {
+    for step in steps {
+        if !Command::new("sh").args(["-c", step]).status()?.success() {
+            return Err(Error::new(format!("this failed: {step}")));
         }
     }
     Ok(())

@@ -33,8 +33,12 @@ pub(super) fn start_at_boot() -> Result<i32> {
     let engine = Engine::select(EngineChoice::Auto)?;
     let Some(missing) = crate::engine::boot_missing(engine) else {
         eprintln!(
-            "Dungeon can set this up for Podman only. {} decides by itself whether dungeons start after a reboot.",
-            engine.program()
+            "{}",
+            if engine == Engine::Docker {
+                "Nothing to set up: dungeons you leave running start again when Docker does."
+            } else {
+                "Dungeon could not tell how Podman starts containers here, so it changed nothing."
+            }
         );
         return Ok(0);
     };
@@ -45,7 +49,7 @@ pub(super) fn start_at_boot() -> Result<i32> {
     eprintln!(
         "Podman can start running dungeons again after a reboot, along with your other\n\
          containers that restart automatically. This runs:\n  {}",
-        ui::command(&crate::engine::boot_commands(&missing))
+        ui::command(&missing.join("\n  "))
     );
     if !interactive() {
         return Err(Error::new(
@@ -224,9 +228,14 @@ pub(super) fn approve_stop(yes: bool, sessions: &[String], prompt: &str) -> Resu
         eprintln!("  - {session}");
     }
     if !interactive() {
-        return Err(Error::new(
-            "work is still running, and --yes never stops work. Wait for it to finish, or run this again in a terminal to confirm",
-        ));
+        return Err(Error::new(format!(
+            "work is still running{}. Wait for it to finish, or run this again in a terminal to confirm",
+            if yes {
+                ", and --yes never stops work"
+            } else {
+                ""
+            }
+        )));
     }
     import::confirm(prompt)
 }

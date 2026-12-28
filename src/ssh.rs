@@ -215,6 +215,14 @@ pub(crate) fn read_public_key_stdin() -> Result<PublicKey> {
 }
 
 fn parse_public_key(text: &str, path: &Path) -> Result<PublicKey> {
+    let kind = text.split_whitespace().next().unwrap_or_default();
+    if (kind.starts_with("ssh-") || kind.starts_with("ecdsa-")) && kind != "ssh-ed25519" {
+        return Err(Error::new(format!(
+            "{} is an {} key, and dungeons accept only Ed25519 keys. Make one with `ssh-keygen -t ed25519`",
+            crate::env::tilde(path),
+            kind.trim_start_matches("ssh-").to_uppercase()
+        )));
+    }
     let line = host_key_line(text)
         .filter(|_| text.lines().count() == 1)
         .ok_or_else(|| Error::new("expected one Ed25519 public key"))?;

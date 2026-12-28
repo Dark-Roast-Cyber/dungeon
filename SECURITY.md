@@ -168,6 +168,9 @@ host shell commands. Configuration and engine output are never evaluated.
   If this host still wants a password from that computer, the command offers, after a
   typed yes, to add its key to the user's account here with `ssh-copy-id`. That is a full
   login to the account, as the prompt says, and `key --clear-extra` does not revoke it.
+  On Windows, where `ssh-copy-id` does not work, `dungeon.exe --allow-login` adds that key
+  for the account it runs as: in `.ssh\authorized_keys`, or for administrators in the
+  file Windows' SSH server reads for them, which only they and the system can change.
   A DNS name is used only if it is a plain host name that resolves back to the
   host's address, and a wrong answer still meets that SSH host key check.
 - Over SSH, guest programs can write to the clipboard of the connecting computer

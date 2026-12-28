@@ -41,6 +41,9 @@ mod env;
 mod import;
 #[cfg(unix)]
 mod remote;
+#[cfg(test)]
+#[path = "../tests/support/script.rs"]
+mod script;
 #[cfg(unix)]
 mod ssh;
 #[cfg(unix)]

@@ -8,6 +8,9 @@
 - The `connect remote` command checks that this host accepts the other computer's key
   without a password, and offers to set that up. Before, it could say `Connected` while
   desktop apps could not connect.
+- `config boot` now works with Podman before 5.8, whose restart service skips dungeons.
+- Clearer messages for a cancelled sign-in, an agent that is not installed, a folder that
+  does not exist, and a key that is not Ed25519.
 - Windows 11, new: `dungeon.exe` sets up its own WSL
   distribution and runs the same commands there, with Windows paths. See the
   [guide](docs/guide.md#windows).

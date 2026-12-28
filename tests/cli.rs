@@ -416,9 +416,7 @@ printf '#!/bin/sh\necho opencode v2.6.3\n' > bin/opencode
 "#,
         ),
     ] {
-        let path = f.tools.join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        f.tool(name, script);
     }
     // The fake SSH process exits instead of forwarding a real server.
     // Opening OpenCode uses the guest's own client and installs nothing here.
@@ -1156,6 +1154,12 @@ fn doctor_reports_whether_dungeons_return_after_a_reboot() {
     assert!(f.ok(&["config", "boot"]).contains("already start again"));
     f.tool("loginctl", "#!/bin/sh\necho no\n");
     assert!(f.ok(&["doctor"]).contains("stay stopped after a reboot"));
+    // The unit of Podman before 5.8 leaves dungeons out.
+    f.tool("loginctl", "#!/bin/sh\necho yes\n");
+    let old = "#!/bin/sh\ncase \"$*\" in *cat*) echo start --filter restart-policy=always ;; *) echo enabled ;; esac\n";
+    f.tool("systemctl", old);
+    let offer = f.err(&["config", "boot"]);
+    assert!(offer.contains("restart-policy=unless-stopped"), "{offer}");
 }
 
 #[test]
@@ -1168,7 +1172,7 @@ fn ssh_commands_use_only_the_private_config() {
     // Dungeon's own -v/--verbose must not swallow pass-through arguments.
     f.ok(&["ssh", "-vvv", "true"]);
     f.ok(&["run", "claude", "--verbose"]);
-    assert!(f.read("calls").contains("dungeon-default claude --verbose"));
+    assert!(f.read("calls").contains("sh claude --verbose\n"));
     let help = f.ok(&["tunnel", "--help"]);
     assert!(help.contains("dungeon -d work tunnel 3000 --local-port 13000"));
     assert!(help.contains("Other local users"));
@@ -1957,4 +1961,16 @@ fn the_computer_is_in_the_ssh_name_without_asking_for_a_restart() {
     assert_eq!(fs::read_to_string(&config).unwrap(), current);
     f.ok(&["up"]);
     assert!(!f.take_calls().contains("rm dungeon-default"));
+}
+
+#[test]
+fn mistakes_are_explained_in_plain_words() {
+    let f = Fixture::new();
+    f.init();
+    let error = f.err(&["share", "nowhere"]);
+    assert!(error.contains("there is no folder nowhere") && !error.contains("os error"));
+    let rsa = f.root.join("mine.pub");
+    fs::write(&rsa, "ssh-rsa AAAAB3NzaC1yc2E me\n").unwrap();
+    let error = f.err(&["key", "--add", &rsa.display().to_string()]);
+    assert!(error.contains("is an RSA key"), "{error}");
 }

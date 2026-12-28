@@ -2,8 +2,9 @@
 //! They establish arguments and state handling, not live container behavior.
 #![allow(dead_code)]
 
+mod script;
+
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -132,9 +133,7 @@ impl Fixture {
             ("ssh-keygen", KEYGEN),
             ("ssh", SSH),
         ] {
-            let path = tools.join(name);
-            fs::write(&path, body).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            script::write_script(&tools.join(name), body);
         }
         Self {
             _root: dir,
@@ -146,9 +145,7 @@ impl Fixture {
     }
 
     pub fn tool(&self, name: &str, body: &str) {
-        let path = self.tools.join(name);
-        fs::write(&path, body).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        script::write_script(&self.tools.join(name), body);
     }
 
     pub fn run(&self, args: &[&str]) -> Output {

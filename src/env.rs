@@ -472,11 +472,21 @@ impl Env {
     /// worktrees work on both sides, otherwise at `/workspace/NAME`.
     pub(crate) fn guest_path(&self, project: &Project) -> String {
         self.mirrored(project)
-            .map_or_else(|| workspace_path(project), str::to_string)
+            .unwrap_or_else(|| workspace_path(project))
     }
 
-    fn mirrored<'a>(&self, project: &'a Project) -> Option<&'a str> {
+    fn mirrored(&self, project: &Project) -> Option<String> {
         let path = &project.path;
+        // The guest home is at another path than the Windows one, so the settings
+        // OpenCode reads need their place there by name.
+        if crate::windows::home().is_some()
+            && project.mode != Mode::Copy
+            && crate::import::source_dir()
+                .and_then(|dir| Ok(dir.canonicalize()?))
+                .is_ok_and(|dir| dir == *path)
+        {
+            return Some(crate::import::guest_dir());
+        }
         // A copy must not cover, or appear inside, another project's files.
         let overlaps = |other: &Project| {
             !std::ptr::eq(other, project)
@@ -491,7 +501,9 @@ impl Env {
         {
             return None;
         }
-        path.to_str().filter(|_| free_in_guest(path, &host_home()))
+        path.to_str()
+            .filter(|_| free_in_guest(path, &host_home()))
+            .map(str::to_string)
     }
 
     /// `~/PATH` names for a guest home at another path than the host's, as (path
@@ -513,7 +525,7 @@ impl Env {
                     .projects
                     .iter()
                     .any(|p| p.path != project.path && project.path.starts_with(&p.path));
-                (!below.starts_with('.') && !inside).then(|| (below.into(), target.into()))
+                (!below.starts_with('.') && !inside).then(|| (below.into(), target))
             })
             .collect()
     }
@@ -522,7 +534,7 @@ impl Env {
     pub(crate) fn guest_links(&self) -> Vec<String> {
         let workspace = self.config.projects.iter().filter_map(|project| {
             let target = self.mirrored(project)?;
-            Some((workspace_path(project), target.to_string()))
+            Some((workspace_path(project), target))
         });
         let home = self
             .home_links()
@@ -631,11 +643,7 @@ impl Env {
         name: Option<&str>,
         mode: Mode,
     ) -> Result<&Project> {
-        let path =
-            fs::canonicalize(path).map_err(|e| Error::new(format!("{}: {e}", path.display())))?;
-        if !path.is_dir() {
-            return Err(Error::new(format!("{} is not a folder", path.display())));
-        }
+        let path = real_folder(path)?;
         check_project_path(&path)?;
         // One live mount per host directory; copies of it may coexist under other names.
         if mode != Mode::Copy
@@ -698,6 +706,19 @@ impl Env {
 
 pub(crate) fn workspace_path(project: &Project) -> String {
     format!("{GUEST_WORKSPACE}/{}", project.name)
+}
+
+/// An existing folder without links in its path.
+pub(crate) fn real_folder(path: &Path) -> Result<PathBuf> {
+    let real = fs::canonicalize(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => Error::new(format!("there is no folder {}", tilde(path))),
+        _ => Error::new(format!("{}: {e}", tilde(path))),
+    })?;
+    if real.is_dir() {
+        Ok(real)
+    } else {
+        Err(Error::new(format!("{} is not a folder", tilde(&real))))
+    }
 }
 
 /// A host path for display, with `~` for the home.

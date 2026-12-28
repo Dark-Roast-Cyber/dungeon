@@ -23,7 +23,7 @@ synthetic projects:
 - The edit and a guest home marker survived `recreate` and `down` / `up`.
   After `destroy`, the container, home volume and environment directory were gone.
 
-Docker CE, vendor login persistence and desktop clients remain unverified.
+At that release, Docker CE, vendor login persistence and desktop clients were unverified.
 The archive bundles the tagged README. Its source install command names a
 retired branch; use the [current instructions](https://github.com/Dark-Roast-Cyber/dungeon#install).
 
@@ -600,3 +600,39 @@ was tried in Git Bash. Afterwards the system's own `ssh` (`ssh.exe` on Windows) 
 dungeon without asking for anything. No desktop app was opened.
 
 The dungeon on that Windows computer was still running after two days and 20 hours.
+
+### Every command, Docker and older Podman (2026-12-27)
+
+51 unit, 41 CLI, 4 Windows-command, 3 install-helper and 11 Node tests passed, with formatting
+and warnings-denied Clippy for Linux and Windows. A test that rarely failed was traced to
+fake programs being run while Linux still counted them as open for writing; 480 runs under
+load then passed.
+
+On Fedora 44 with rootless Podman 5.8.11, on a real terminal with separate settings and
+disposable folders:
+
+- First run, choosing an agent, sharing, signing in and cancelling it for each agent.
+- An OpenCode model wrote, ran and tested a script in a shared folder, and changed a safe
+  copy. `diff`, `apply` and `discard` handled added, changed, deleted and conflicting files,
+  and a credentials file stayed out of the copy.
+- Read-only folders, `reload` with work running, `stop`, `update`, keys, `tunnel`, `import` with a
+  broken plugin, `attach` and its cleanup, several dungeons, and `destroy`.
+- Claude Code in `dungeon-session` survived losing its SSH connection.
+- Completion in Bash, and in fish on Ubuntu 26.04.
+
+**Docker 29.1.3** (rootful, `docker.io` in a disposable Ubuntu 26.04 system): image build,
+file ownership, read-only and safe copies, SSH, installing OpenCode, key rotation, `reload`
+and `destroy` passed. A running dungeon came back after the Docker service restarted.
+
+**Podman 4.9.3** (Ubuntu 24.04 system): its restart service ignored a container with
+Dungeon's label and policy. After `config boot` it came back when the system restarted, and
+one without the label did not. The guest image could not be built in that nested system.
+
+**Windows 11** (the computer used on 2026-12-23): Tab completion in PowerShell 5.1 answered in about 0.3
+seconds. Another computer reached the dungeon through `connect remote` and Windows' SSH
+server, with only its own key after `--allow-login`. The computer's DNS name came first. The
+OpenCode settings of the Windows home, shared read-only, were the ones the dungeon used.
+
+Not exercised: a completed vendor login, desktop apps, VS Code, `connect remote` typing a
+Windows password, a Windows account that is no administrator, PowerShell 7, and restarting a
+physical computer.

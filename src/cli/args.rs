@@ -361,7 +361,7 @@ pub(super) enum Cmd {
     )]
     Completion {
         /// `install` sets it up; a shell name prints its script
-        #[arg(value_name = "ACTION", value_parser = ["install", "bash", "zsh", "fish"])]
+        #[arg(value_name = "ACTION", value_parser = ["install", "bash", "zsh", "fish", "powershell"])]
         shell: String,
         /// Install without asking
         #[arg(short = 'y', long)]

@@ -334,9 +334,13 @@ What differs from Linux:
   After a restart they come back when you sign in, including ones you had stopped.
 - **`connect`** writes the SSH settings itself, in `.ssh\dungeon`, and adds one `Include`
   line to `.ssh\config`. There is nothing to paste.
-- **OpenCode settings.** They can be imported. Sharing them live does not make the dungeon
-  use them yet.
-- **Not available yet:** connecting from another computer, tab completion, and `attach`.
+- **From another computer.** `dungeon connect remote` works as on Linux and goes through
+  Windows' own SSH server, which you turn on under **Settings > System > Optional
+  features > OpenSSH Server**. Keep Dungeon in a folder without spaces in its path. If you
+  allow it, the other computer's key is added to your Windows account; for administrators
+  Windows keeps those keys in `C:\ProgramData\ssh\administrators_authorized_keys`.
+- **Tab completion.** `dungeon completion install` prints two lines to run in PowerShell.
+- **`attach`** is not available. Plain `dungeon` opens OpenCode without it.
 
 To remove everything, including all dungeons and any code kept in that distribution:
 
