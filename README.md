@@ -113,7 +113,7 @@ are not yours, unless you share a folder such as `~/.config/opencode` by name. S
 dungeon connect
 ```
 
-Choose another computer or this one, then paste the command it prints there. It sets up
+Choose another computer or this one, then paste what it prints there. It sets up
 SSH and shows how to open each agent: OpenCode Desktop, Claude Desktop, ChatGPT Desktop,
 VS Code or a terminal. See [connecting](docs/guide.md#connect-apps-and-other-computers).
 

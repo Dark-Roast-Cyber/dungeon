@@ -398,9 +398,13 @@ pub(super) enum ConfigCmd {
 /// Where the apps run. Without one, `connect` asks.
 #[derive(Clone, Copy, PartialEq, Eq, Subcommand)]
 pub(super) enum ConnectCmd {
-    /// Another computer: print one command to paste there. It sets up SSH through
+    /// Another computer: print one line to paste there. It sets up SSH through
     /// this host and shows how to open each agent
-    Remote,
+    Remote {
+        /// Print the setup script itself, which that line fetches and runs
+        #[arg(long)]
+        script: bool,
+    },
     /// This computer: print one command that sets up SSH here and shows how to open
     /// each agent
     Local,

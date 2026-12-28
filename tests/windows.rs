@@ -124,12 +124,18 @@ fn connect_sets_up_ssh_for_windows_programs_and_keeps_it_current() {
             .starts_with("[127.0.0.1]:")
     );
 
-    let script = w.ok(r"C:\", &["connect", "remote"]);
+    let line = w.ok(r"C:\", &["connect", "remote"]);
+    for part in [
+        r#"eval "$(ssh me@192.0.2.7 'C:\apps\dungeon.exe -d default connect remote --script')""#,
+        "OpenSSH Server",
+    ] {
+        assert!(line.contains(part), "{part}: {line}");
+    }
+    let script = w.ok(r"C:\", &["connect", "remote", "--script"]);
     for part in [
         "for target in me@192.0.2.7; do",
         r#""C:\apps\dungeon.exe -d default key --add -""#,
         r#"ssh "$jump" "C:\apps\dungeon.exe --allow-login""#,
-        "OpenSSH Server",
     ] {
         assert!(script.contains(part), "{part}: {script}");
     }

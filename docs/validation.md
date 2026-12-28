@@ -40,11 +40,12 @@ does not apply.
 
 ### Reaching a dungeon from another computer
 
-`connect remote`, pasted there, followed by that system's own `ssh`:
+`connect remote`, pasted there, followed by that system's own `ssh`. Since 2026-12-28 it
+prints one line that fetches the script; only the row that says so used that line.
 
 | From | To a Linux host | To a Windows host |
 | --- | --- | --- |
-| Linux | 2026-12-26, a container, also a host with passwords | 2026-12-27, a container |
+| Linux | 2026-12-28, a container without an SSH key, twice, with the one line; 2026-12-26, a host with passwords | 2026-12-27, a container |
 | macOS 27.2 | 2026-12-26 | No |
 | Windows 11, Git Bash | 2026-12-26 | No |
 

@@ -77,8 +77,8 @@ you connect from:
 
 ```sh
 dungeon -d work connect          # choose: another computer or this one
-dungeon -d work connect remote   # print one command to paste on another computer
-dungeon -d work connect local    # the same for this computer
+dungeon -d work connect remote   # print one line to paste on another computer
+dungeon -d work connect local    # print a block to paste on this computer
 ```
 
 The pasted command sets up SSH, tests it and lists how to open each agent in
@@ -107,7 +107,9 @@ hold Shift while selecting to use its own selection. Pasting images isn't
 supported this way; use a desktop app. tmux shows no status bar and has no prefix key.
 Put your own settings in `~/.tmux.conf` in the dungeon.
 
-On another computer (macOS, Linux, or Git Bash on Windows), the command:
+On another computer (macOS, Linux, or Git Bash on Windows), the line fetches a setup
+script from this host over SSH and runs it. To read the script first, run
+`dungeon connect remote --script` here. The script:
 
 1. sends that computer's Ed25519 public key to the dungeon through this host's
    SSH server, creating a key there first if it has none,

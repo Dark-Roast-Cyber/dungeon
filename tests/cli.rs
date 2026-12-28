@@ -1418,7 +1418,7 @@ fn connecting_starts_only_dungeons_that_exist_and_prints_what_to_paste() {
         ("USER", "synthetic"),
         ("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22"),
     ];
-    let connect = ["-d", "work", "connect", "remote"];
+    let connect = ["-d", "work", "connect", "remote", "--script"];
     let targets = || {
         let out = g.run_in(&connect, "work/app", &over_ssh);
         assert!(out.status.success());
@@ -1449,6 +1449,18 @@ fn connecting_starts_only_dungeons_that_exist_and_prints_what_to_paste() {
         targets(),
         "for target in synthetic@host.example.test synthetic@192.0.2.2; do"
     );
+    // What people paste is one line that fetches that script.
+    let out = g.run_in(&connect[..4], "work/app", &over_ssh);
+    let line = |target: &str| {
+        let exe = env!("CARGO_BIN_EXE_dungeon");
+        format!("eval \"$(ssh {target} '{exe} -d work connect remote --script')\"\n")
+    };
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        line("synthetic@host.example.test")
+    );
+    let notes = String::from_utf8(out.stderr).unwrap();
+    assert!(notes.contains(&line("synthetic@192.0.2.2")), "{notes}");
     getent("host.example.test", "192.0.2.9");
     assert_eq!(targets(), address_only, "resolves elsewhere");
     getent("$(id).example.test", "192.0.2.2");

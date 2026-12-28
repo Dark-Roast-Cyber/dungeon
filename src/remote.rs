@@ -1,5 +1,6 @@
-//! The one command that gives a computer the dungeon's SSH name and shows how
-//! to open each agent with it. Dungeon only prints it; the user runs it.
+//! The script that gives a computer the dungeon's SSH name and shows how to open each
+//! agent with it, and the line that fetches it from another computer. Dungeon only
+//! prints them; the user runs them.
 
 use crate::engine::capture;
 use crate::env::{Env, Harness};
@@ -173,10 +174,48 @@ pub(crate) fn local_command(env: &Env, folder: &str) -> Result<String> {
 }
 
 /// For another computer: authorize its key and reach the guest through this host.
-pub(crate) fn remote_command(env: &Env, folder: &str) -> Result<String> {
+pub(crate) fn remote_script(env: &Env, folder: &str) -> Result<String> {
     let host_key = ssh::pinned_host_key(env).ok_or_else(|| {
         Error::new("the dungeon's host key is not known yet; start the dungeon first")
     })?;
+    let targets = targets()?;
+    let exe = exe()?;
+    let allow = if crate::windows::home().is_some() {
+        format!(
+            "echo \"$pub\" | ssh \"$jump\" \"{exe} {}\"",
+            crate::windows::ALLOW_LOGIN
+        )
+    } else {
+        r#"ssh-copy-id -i "$key.pub" "$jump" >/dev/null"#.into()
+    };
+    Ok(render(env, &host_key, &targets, &exe, &allow, folder))
+}
+
+/// The line that fetches the script over SSH and runs it. If the first uses a DNS
+/// name, the second has the address.
+pub(crate) fn remote_lines(env: &Env) -> Result<(String, Option<String>)> {
+    let exe = exe()?;
+    // The script lists how to open the first shared folder, or the one it is made in.
+    let first = env.config.projects.first().map(|p| env.guest_path(p));
+    let here = std::env::current_dir()
+        .ok()
+        .filter(|dir| crate::windows::home().is_none() && env.mapped(dir) != first)
+        .filter(|dir| env.mapped(dir).is_some())
+        .and_then(|dir| dir.to_str().filter(|dir| plain(dir)).map(String::from))
+        .map(|dir| format!("cd {dir} && "))
+        .unwrap_or_default();
+    let mut lines = targets()?.into_iter().map(|target| {
+        format!(
+            "eval \"$(ssh {target} '{here}{exe} -d {} connect remote --script')\"",
+            env.name
+        )
+    });
+    let line = lines.next().expect("the address is always a target");
+    Ok((line, lines.next()))
+}
+
+/// This computer's account as SSH destinations: by DNS name if it has one, then by address.
+fn targets() -> Result<Vec<String>> {
     let windows = crate::windows::home().is_some();
     let user = std::env::var(if windows {
         crate::windows::USER
@@ -191,22 +230,21 @@ pub(crate) fn remote_command(env: &Env, folder: &str) -> Result<String> {
     let (ip, port) = address().ok_or_else(|| {
         Error::new("could not find this computer's network address; run this over SSH from the other computer")
     })?;
-    let targets: Vec<String> = dns_name(ip)
+    Ok(dns_name(ip)
         .into_iter()
         .chain([ip.to_string()])
         .map(|host| destination(&user, &host, port))
-        .collect();
-    if windows {
+        .collect())
+}
+
+/// How another computer runs this program over SSH.
+fn exe() -> Result<String> {
+    if crate::windows::home().is_some() {
         // A path with other characters cannot be pasted safely; PATH may still find it.
-        let exe = std::env::var(crate::windows::EXE)
+        return Ok(std::env::var(crate::windows::EXE)
             .ok()
             .filter(|exe| plain(&exe.replace([':', '\\'], "/")) && !exe.contains("\\\\"))
-            .unwrap_or_else(|| "dungeon".into());
-        let allow = format!(
-            "echo \"$pub\" | ssh \"$jump\" \"{exe} {}\"",
-            crate::windows::ALLOW_LOGIN
-        );
-        return Ok(render(env, &host_key, &targets, &exe, &allow, folder));
+            .unwrap_or_else(|| "dungeon".into()));
     }
     let exe = std::env::current_exe()?;
     let exe = exe
@@ -215,12 +253,10 @@ pub(crate) fn remote_command(env: &Env, folder: &str) -> Result<String> {
         .unwrap_or("dungeon")
         .to_string();
     // A non-interactive SSH login may not have the user's shell settings.
-    let exe = match std::env::var("XDG_CONFIG_HOME") {
+    Ok(match std::env::var("XDG_CONFIG_HOME") {
         Ok(dir) if plain(&dir) => format!("env XDG_CONFIG_HOME={dir} {exe}"),
         _ => exe,
-    };
-    let allow = r#"ssh-copy-id -i "$key.pub" "$jump" >/dev/null"#;
-    Ok(render(env, &host_key, &targets, &exe, allow, folder))
+    })
 }
 
 /// `exe` runs Dungeon on this host, and `allow` lets the other computer's key log in here.

@@ -5,7 +5,7 @@ use super::*;
 /// The menu, in order: where the apps run, its label, and answers besides the number.
 const PLACES: [(ConnectCmd, &str, &[&str]); 2] = [
     (
-        ConnectCmd::Remote,
+        ConnectCmd::Remote { script: false },
         "Another computer",
         &["remote", "another"],
     ),
@@ -102,7 +102,12 @@ pub(super) fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
 fn set_up(guest: &Guest<'_>, to: ConnectCmd, folder: &str) -> Result<i32> {
     match to {
         ConnectCmd::Local if crate::windows::home().is_some() => connect_windows(guest.env, folder),
-        _ => connect_computer(guest, to == ConnectCmd::Remote, folder),
+        ConnectCmd::Local => connect_computer(guest, false, folder),
+        ConnectCmd::Remote { script: false } => connect_computer(guest, true, folder),
+        ConnectCmd::Remote { script: true } => {
+            println!("{}", crate::remote::remote_script(guest.env, folder)?);
+            Ok(0)
+        }
     }
 }
 
@@ -221,22 +226,26 @@ pub(super) fn open_folder(env: &Env) -> String {
         .unwrap_or_else(|| guest_home().into())
 }
 
-/// Print the one command that gives a computer the dungeon's SSH name and
-/// shows how to open each agent with it.
+/// Print what to paste to give a computer the dungeon's SSH name and show how to
+/// open each agent with it: one line for another computer, a script for this one.
 pub(super) fn connect_computer(guest: &Guest<'_>, remote: bool, folder: &str) -> Result<i32> {
     use std::io::Write;
     let env = guest.env;
-    let command = if remote {
-        crate::remote::remote_command(env, folder)?
+    let (command, by_address) = if remote {
+        crate::remote::remote_lines(env)?
     } else {
-        crate::remote::local_command(env, folder)?
+        (crate::remote::local_command(env, folder)?, None)
     };
     let place = if remote {
         "in a terminal on that computer (on Windows, Git Bash)"
     } else {
         "in another terminal on this computer"
     };
-    ui::section("Paste this whole block");
+    ui::section(if remote {
+        "Paste this line"
+    } else {
+        "Paste this whole block"
+    });
     eprintln!("Run it {place}. It sets up SSH, tests it and shows how to open each agent.\n");
     if remote && crate::windows::home().is_some() {
         ui::note(
@@ -249,6 +258,9 @@ pub(super) fn connect_computer(guest: &Guest<'_>, remote: bool, folder: &str) ->
     out.flush()?;
     drop(out);
     eprintln!();
+    if let Some(line) = by_address {
+        eprintln!("If that computer does not find the name, use the address:\n\n{line}\n");
+    }
     if !guest
         .script("command -v dungeon-session >/dev/null", &[], None, 30)?
         .0

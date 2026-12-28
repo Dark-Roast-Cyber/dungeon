@@ -20,6 +20,8 @@
 - SSH names include the computer, as in `dungeon-default.xps15`, so apps can use dungeons
   on several computers. Connections set up before keep working; run `dungeon connect`
   again for the new name. The prompt shows it after the next `dungeon reload`.
+- `connect remote` prints one line to paste instead of a long block. The line fetches the
+  setup script over SSH and runs it; `connect remote --script` shows the script.
 - The `connect remote` command checks that this host accepts the other computer's key
   without a password, and offers to set that up. Before, it could say `Connected` while
   desktop apps could not connect.

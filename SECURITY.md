@@ -218,7 +218,9 @@ host shell commands. Configuration and engine output are never evaluated.
   (`IdentitiesOnly`, `IdentityAgent none`, `ForwardAgent no`). Dungeon never
   edits `~/.ssh`. Adding `Include ~/.config/dungeon/ssh_config` is the user's choice.
 - `connect remote` and `connect local`, also offered once by `dungeon`, only print a
-  command. `local` adds one `Include` line to this user's `~/.ssh/config` when the
+  command. The line `remote` prints fetches a script from this host over SSH and runs it on
+  the other computer, which therefore trusts this host's account; `connect remote --script`
+  shows that script. `local` adds one `Include` line to this user's `~/.ssh/config` when the
   user runs it. The user runs `remote` on the other computer, where it edits that user's
   `~/.ssh` and sends the public key through the host's own SSH server to
   `key --add -`. It publishes no port and copies no private key. The guest host key
