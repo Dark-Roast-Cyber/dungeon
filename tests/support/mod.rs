@@ -14,7 +14,9 @@ printf '%s\n' "$*" >> "$s/calls"
 [ -z "${DOCKER_HOST:-}${CONTAINER_HOST:-}" ] || echo leaked >> "$s/leaked"
 [ "$(basename "$0")" = docker ] && [ "$1" = --context ] && shift 2
 case "$1" in
-  info|version) [ ! -e "$s/$(basename "$0")-broken" ] ;;
+  info|version)
+    case "$*" in *SECCOMPProfilePath*) echo "$s/seccomp" ;; esac
+    [ ! -e "$s/$(basename "$0")-broken" ] ;;
   build|pull)
     [ ! -e "$s/build-failed" ] || {
       echo "STEP 3/9: RUN apt-get update"; echo "synthetic build error" >&2; exit 125; }
@@ -41,6 +43,7 @@ case "$1" in
   exec)
     case "$*" in
       *'echo "self $$"'*) echo "self 90"; cat "$s/sessions" 2>/dev/null || true ;;
+      *"unshare --user"*) [ ! -e "$s/nesting-works" ] || exit 4 ;;
       *"service stop"*) ;;
       *"service restart"*|*"service start"*) [ ! -e "$s/service-failed" ] ;;
       *"service status"*) [ ! -e "$s/service" ] || echo yes ;;

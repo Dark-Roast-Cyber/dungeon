@@ -79,6 +79,23 @@ pub(super) enum ConfigArg {
     None,
 }
 
+// Restrictions `init` can put on a new dungeon, all off by default. Not a doc
+// comment: clap would show it as the help of `init`.
+#[derive(Default, clap::Args)]
+pub(super) struct Limits {
+    /// Most processes and threads it may run (default: the engine's own limit)
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(64..))]
+    pub(super) pids_limit: Option<u32>,
+    /// Keep agents from changing Git settings and hooks in shared folders, for
+    /// repositories you don't trust
+    #[arg(long)]
+    pub(super) git_guard: bool,
+    /// Keep programs in it from making containers or sandboxes of their own, which
+    /// exposes less of this computer's kernel. Codex's own sandbox stops working
+    #[arg(long)]
+    pub(super) no_nested_containers: bool,
+}
+
 #[derive(Subcommand)]
 pub(super) enum Cmd {
     /// Share a folder with the dungeon, read/write unless --read-only
@@ -216,13 +233,8 @@ pub(super) enum Cmd {
         /// Local port for SSH
         #[arg(long)]
         ssh_port: Option<u16>,
-        /// Most processes and threads it may run (default: the engine's own limit)
-        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(64..))]
-        pids_limit: Option<u32>,
-        /// Keep agents from changing Git settings and hooks in shared folders, for
-        /// repositories you don't trust
-        #[arg(long)]
-        git_guard: bool,
+        #[command(flatten)]
+        limits: Limits,
     },
     /// Copy your OpenCode settings into the dungeon, read-only, after a review
     #[command(

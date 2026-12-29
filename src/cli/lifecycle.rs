@@ -325,10 +325,9 @@ pub(super) fn show_drift(guest: &Guest<'_>, spec: &str) -> Result<()> {
 /// A bind mount argument as (source, target, read-only).
 pub(super) fn bind(arg: &str) -> Option<(&str, &str, bool)> {
     let (source, rest) = arg.strip_prefix("type=bind,src=")?.split_once(",dst=")?;
-    Some(match rest.strip_suffix(",readonly") {
-        Some(target) => (source, target, true),
-        None => (source, rest, false),
-    })
+    // Shared paths never contain a comma.
+    let (target, options) = rest.split_once(',').unwrap_or((rest, ""));
+    Some((source, target, options.split(',').any(|o| o == "readonly")))
 }
 
 /// The shared repository a `--git-guard` mount belongs to; each has several.
@@ -395,6 +394,8 @@ pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec
     let moved = new
         .iter()
         .any(|arg| arg.starts_with("type=volume,") && !old.contains(arg));
+    let nesting = |arg: &str| arg.starts_with("seccomp=");
+    let mut options_changed = false;
     let mut lines = Vec::new();
     for arg in old.iter().filter(|arg| !new.contains(arg)) {
         if let Some((source, ..)) = bind(arg) {
@@ -402,6 +403,8 @@ pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec
             if gone(Path::new(source)) && !guarded(source, old, new).is_some_and(gone) {
                 lines.push(phrase(source, None));
             }
+        } else if nesting(arg) {
+            lines.push("Dungeon no longer keeps programs in the dungeon from making containers and sandboxes".into());
         } else if !["type=volume,", "127.0.0.1:"]
             .iter()
             .any(|known| arg.starts_with(known))
@@ -421,6 +424,10 @@ pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec
                 ),
                 // Dungeon's own files inside the home move with it.
                 Some(_) if moved && Path::new(source).starts_with(&env.dir) => continue,
+                Some((before, _)) if before == target => {
+                    options_changed = true;
+                    continue;
+                }
                 Some(_) => format!(
                     "{} appears at {target} in the dungeon",
                     crate::paths::tilde(Path::new(source))
@@ -432,6 +439,8 @@ pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec
                 "`~` in the dungeon becomes {}. It still sees only the folders you share",
                 guest_home()
             )
+        } else if nesting(arg) {
+            "Programs in the dungeon cannot make containers or sandboxes, so Codex's own sandbox does not work".into()
         } else if arg.starts_with("127.0.0.1:") {
             format!("SSH moves to port {}", env.config.ssh_port)
         } else if Some(arg) == new.last() {
@@ -439,6 +448,12 @@ pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec
         } else {
             format!("Container option added: {arg}")
         });
+    }
+    if options_changed {
+        lines.push(
+            "Set-user-ID programs and device files in shared folders have no effect in the dungeon"
+                .into(),
+        );
     }
     lines.dedup();
     lines

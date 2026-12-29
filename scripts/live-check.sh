@@ -37,7 +37,7 @@ git -C "$proj" -c user.name=host -c user.email=host@example.invalid commit -q --
 
 hooks_before=$(ls -A "$proj/.git/hooks")
 
-d init --engine "$engine" --project "$proj" --pids-limit 4096 --git-guard
+d init --engine "$engine" --project "$proj" --pids-limit 4096 --git-guard --no-nested-containers
 d up
 
 # Effective settings, as the engine reports them.
@@ -56,6 +56,40 @@ status=$(d exec -- grep -E '^(CapEff|NoNewPrivs):' /proc/self/status < /dev/null
 printf '%s\n' "$status" | grep -q '^CapEff:[[:space:]]*0000000000000000$' || fail "guest has capabilities: $status"
 printf '%s\n' "$status" | grep -q '^NoNewPrivs:[[:space:]]*1$' || fail "no_new_privs not set: $status"
 pass "guest has no capabilities and no_new_privs"
+
+# Shared folders: Podman ignores set-user-ID bits and device files. Docker cannot.
+if [ "$engine" = podman ]; then
+    d exec -- cat /proc/self/mountinfo < /dev/null | awk '
+        $5 ~ "^/workspace/app" { n++; if ($6 !~ /nosuid/ || $6 !~ /nodev/) { print; bad = 1 } }
+        END { exit bad || n < 4 }' || fail "a shared mount allows set-user-ID or device files"
+    pass "shared mounts are nosuid and nodev"
+fi
+
+# No namespaces, through any of the three calls that make them; ordinary
+# processes still work. x86-64 and arm64 number the calls differently.
+d exec -- perl -e '
+    use POSIX ();
+    my ($clone, $unshare) = (POSIX::uname())[4] eq "x86_64" ? (56, 272) : (220, 97);
+    my $try = sub {
+        my $pid = syscall($clone, $_[0] | 17, 0, 0, 0, 0);
+        POSIX::_exit(0) if $pid == 0;
+        waitpid($pid, 0) if $pid > 0;
+        return $pid > 0;
+    };
+    $try->(0) or die "an ordinary clone failed: $!\n";
+    for my $flag (0x20000, 0x2000000, 0x4000000, 0x8000000, 0x10000000, 0x20000000, 0x40000000) {
+        # Alone, and with a user namespace, which is what would permit the others.
+        for my $flags ($flag, $flag | 0x10000000) {
+            $try->($flags) and die sprintf("clone(%#x) worked\n", $flags);
+            syscall($unshare, $flags) == 0 and die sprintf("unshare(%#x) worked\n", $flags);
+        }
+    }
+    # A readable but invalid request: EINVAL would mean the kernel looked at it.
+    my $args = "\0" x 88;
+    syscall(435, $args, 88) == -1 && $! == POSIX::ENOSYS() or die "clone3 is not refused: $!\n";
+' < /dev/null || fail "guest can make namespaces"
+d status 2>/dev/null | grep -q 'Limits .*of its own$' || fail "status does not show the limit in effect"
+pass "guest cannot make namespaces"
 
 # Live project: Git config and hooks are read-only, commits still work.
 d exec -- sh -c '

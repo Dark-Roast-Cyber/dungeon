@@ -46,6 +46,24 @@ Agents can still commit, branch, fetch and push. `git remote add` and local `git
 on the host. See [what it covers](../SECURITY.md#git-in-live-projects). `init --pids-limit N`
 also caps how many processes the dungeon may run.
 
+### Exposing less of your computer's kernel
+
+A dungeon shares your computer's kernel. With Podman, programs in it can make containers and
+sandboxes of their own, which opens more of that kernel to them. If you don't need that:
+
+```sh
+dungeon -d untrusted init --no-nested-containers
+```
+
+For an existing dungeon, add `"no_nested_containers": true` to
+`~/.config/dungeon/envs/NAME/config.json` and run `dungeon -d NAME reload`. `dungeon status`
+shows whether it is in effect.
+
+It is off by default because some programs need it. **Codex cannot run commands** until you turn
+its own sandbox off, for example with `codex --sandbox danger-full-access`; the dungeon
+is then all that contains it. Podman or Docker inside the dungeon stops working too. Docker dungeons have
+this limit anyway. See [what it does](../SECURITY.md#nested-containers).
+
 ## Safe mode
 
 ```sh

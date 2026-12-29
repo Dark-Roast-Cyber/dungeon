@@ -140,6 +140,10 @@ pub(crate) struct Config {
     /// (`init --git-guard`). Off by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) git_guard: bool,
+    /// Keep the guest from creating namespaces, which containers and sandboxes
+    /// need (`init --no-nested-containers`). Off by default: Codex needs them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) no_nested_containers: bool,
     #[serde(default)]
     pub(crate) projects: Vec<Project>,
     /// Reviewed top-level OpenCode entries mounted read-only from the private snapshot.
@@ -711,6 +715,7 @@ mod tests {
                 ssh_port: 42022,
                 pids_limit: None,
                 git_guard: false,
+                no_nested_containers: false,
                 projects,
                 opencode_import: vec![],
                 opencode_config: None,

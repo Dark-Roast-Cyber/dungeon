@@ -155,9 +155,9 @@ fn opencode_settings_shared_live_are_the_ones_the_dungeon_reads() {
     let args = w.linux.read("create-args");
     let place = format!("{}/.config/opencode", w.linux.home.display());
     for part in [
-        format!("src={},dst={place}\n", settings.display()),
+        format!("src={},dst={place},nosuid,nodev\n", settings.display()),
         // Windows' own service password stays out.
-        format!("dst={place}/service.json\n"),
+        format!("dst={place}/service.json,nosuid,nodev\n"),
     ] {
         assert!(args.contains(&part), "{part}: {args}");
     }
