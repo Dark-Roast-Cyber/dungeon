@@ -447,6 +447,9 @@ while [ "$1" != -f ]; do shift; done
 echo private > "$2"; echo "ssh-ed25519 AAAAnew" > "$2.pub"
 "#;
 
+    /// VS Code with nothing left to install.
+    const CODE: &str = "#!/bin/sh\necho ms-vscode-remote.remote-ssh\n";
+
     fn script(port: u16) -> String {
         let config = serde_json::json!({
             "schema": 1, "engine": "podman", "ssh_port": port, "harnesses": ["claude", "codex"]
@@ -482,8 +485,10 @@ echo private > "$2"; echo "ssh-ed25519 AAAAnew" > "$2.pub"
         let stdin = home.join("typed");
         std::fs::write(&stdin, typed).unwrap();
         let path = format!("{}:/usr/bin:/bin", home.join("bin").display());
+        // Apps are looked for in the test's home, whatever the developer's settings are.
+        let script = format!("unset XDG_CONFIG_HOME; {script}");
         let out = Command::new("sh")
-            .args(["-c", script])
+            .args(["-c", &script])
             .env("HOME", home)
             .env("PATH", path)
             .stdin(std::fs::File::open(stdin).unwrap())
@@ -500,7 +505,11 @@ echo private > "$2"; echo "ssh-ed25519 AAAAnew" > "$2.pub"
         let home = temp.path();
         std::fs::create_dir(home.join(".ssh")).unwrap();
         std::fs::create_dir(home.join("bin")).unwrap();
-        for (name, text) in [("bin/ssh", SSH), ("bin/ssh-keygen", KEYGEN)] {
+        for (name, text) in [
+            ("bin/ssh", SSH),
+            ("bin/ssh-keygen", KEYGEN),
+            ("bin/code", CODE),
+        ] {
             crate::script::write_script(&home.join(name), text);
         }
         temp
