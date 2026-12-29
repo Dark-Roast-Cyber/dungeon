@@ -13,8 +13,12 @@
   | `project add --copy`, `project remove --delete-copy` | `--safe PATH`, `discard` |
   | `project list` | `status`, `list` |
 
-  The `connect` setting in `defaults.json` is ignored. `~/.config/dungeon/client`, which
+  The `connect` setting is gone. `~/.config/dungeon/client`, which
   `attach` installed, can be deleted.
+- One settings file, `~/.config/dungeon/config.toml`, for every dungeon, one dungeon or a folder.
+  `dungeon config edit` opens it, with every setting explained. It is optional. It replaces
+  `defaults.json`, which is converted once and kept as `defaults.json.old`. See the
+  [guide](docs/guide.md#settings).
 - `ssh` and `code` start a stopped dungeon. `dungeon -v --safe PATH` names the files left
   out of the copy.
 - SSH names include the computer, as in `dungeon-default.xps15`, so apps can use dungeons
@@ -46,8 +50,8 @@
   sandbox does not work with it. See the [guide](docs/guide.md#exposing-less-of-your-computers-kernel).
 - With Podman, set-user-ID programs and device files in shared folders have no effect in the
   dungeon. Existing dungeons ask for one `dungeon reload`.
-- `dungeon init --pids-limit N` optionally caps a dungeon's processes. Both options are in
-  `config.json`; existing dungeons change only when you turn one on and `reload`.
+- `dungeon init --pids-limit N` optionally caps a dungeon's processes. Existing
+  dungeons change only when you turn a limit on in `config.toml` and `reload`.
 - CI creates a real dungeon with rootless Podman and Docker CE and checks its effective
   settings (`scripts/live-check.sh`).
 - Changed: projects appear at their host path in the guest, and the guest's own home

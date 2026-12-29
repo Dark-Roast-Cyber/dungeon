@@ -7,6 +7,7 @@ use crate::paths::{
     check_project_path, free_in_guest, guest_home, host_home, real_folder, root, safe_path_text,
     user_home, write_private,
 };
+use crate::settings::{Limits, Settings};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -133,22 +134,6 @@ pub(crate) struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) image: Option<String>,
     pub(crate) ssh_port: u16,
-    /// Optional cap on guest processes and threads (`--pids-limit`). Absent:
-    /// the engine's own default applies.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) pids_limit: Option<u32>,
-    /// Keep live projects' `.git/config` and `.git/hooks` read-only in the guest
-    /// (`init --git-guard`). Off by default.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) git_guard: bool,
-    /// Keep the guest from creating namespaces, which containers and sandboxes
-    /// need (`init --no-nested-containers`). Off by default: Codex needs them.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) no_nested_containers: bool,
-    /// What the dungeon may reach (`dungeon network`). Absent: everything the
-    /// engine's own network does.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub(crate) network: Network,
     #[serde(default)]
     pub(crate) projects: Vec<Project>,
     /// Reviewed top-level OpenCode entries mounted read-only from the private snapshot.
@@ -172,10 +157,6 @@ pub(crate) struct Config {
     pub(crate) connect_offered: bool,
 }
 
-fn is_default<T: Default + PartialEq>(value: &T) -> bool {
-    *value == T::default()
-}
-
 impl Config {
     pub(crate) fn config_mode(&self) -> ConfigMode {
         match self.opencode_config {
@@ -195,115 +176,13 @@ impl Config {
     }
 }
 
-/// User defaults in Dungeon's private `defaults.json`. `projects` holds
-/// overrides keyed by canonical host directory; the most specific one applies
-/// to that directory and everything below it. Values are data only.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Defaults {
-    /// Image for newly created dungeons; an existing dungeon's image never changes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) image: Option<String>,
-    /// Harness that `dungeon` opens.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) harness: Option<Harness>,
-    /// Additional harnesses installed with it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) harnesses: Vec<Harness>,
-    /// Dungeon selected without `-d` or `DUNGEON_ENV`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) dungeon: Option<String>,
-    /// These two are no longer used; read so files that have them still load.
-    #[serde(default, skip_serializing)]
-    pub(crate) connect: Option<String>,
-    #[serde(default, skip_serializing)]
-    pub(crate) start_at_boot: Option<bool>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub(crate) projects: std::collections::BTreeMap<PathBuf, Defaults>,
-}
-
-impl Defaults {
-    /// Drop every selection of a destroyed dungeon, so plain `dungeon` does not
-    /// create it again. True when something changed.
-    pub(crate) fn forget(&mut self, name: &str) -> bool {
-        let mut changed = self.dungeon.take_if(|d| d == name).is_some();
-        self.projects.retain(|_, project| {
-            let forgot = project.forget(name);
-            changed |= forgot;
-            !forgot || serde_json::to_value(&*project).is_ok_and(|v| v != serde_json::json!({}))
-        });
-        changed
-    }
-
-    pub(crate) fn path() -> Result<PathBuf> {
-        Ok(root()?.join("defaults.json"))
-    }
-
-    pub(crate) fn load() -> Result<Self> {
-        let path = Self::path()?;
-        let defaults: Self = match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|e| Error::new(format!("{}: {e}", path.display())))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(e.into()),
-        };
-        let image = |d: &Defaults| {
-            d.dungeon.as_deref().map_or(Ok(()), validate_name)?;
-            d.image.as_deref().map_or(Ok(()), validate_image)
-        };
-        image(&defaults)?;
-        for (dir, project) in &defaults.projects {
-            if !dir.is_absolute() || !project.projects.is_empty() {
-                return Err(Error::new(format!(
-                    "{}: project key {} must be an absolute path without nested projects",
-                    path.display(),
-                    dir.display()
-                )));
-            }
-            image(project)?;
-        }
-        Ok(defaults)
-    }
-
-    pub(crate) fn save(&self) -> Result<()> {
-        let mut bytes = serde_json::to_vec_pretty(self)?;
-        bytes.push(b'\n');
-        write_private(&Self::path()?, &bytes)
-    }
-
-    /// The defaults with the most specific project override for `dir` applied.
-    pub(crate) fn resolve(&self, dir: Option<&Path>) -> Defaults {
-        let mut resolved = Defaults {
-            image: self.image.clone(),
-            harness: self.harness,
-            harnesses: self.harnesses.clone(),
-            connect: None,
-            dungeon: self.dungeon.clone(),
-            start_at_boot: self.start_at_boot,
-            projects: Default::default(),
-        };
-        let found = dir.and_then(|dir| {
-            self.projects
-                .iter()
-                .filter(|(key, _)| dir.starts_with(key))
-                .max_by_key(|(key, _)| key.components().count())
-        });
-        if let Some((_, project)) = found {
-            resolved.image = project.image.clone().or(resolved.image);
-            resolved.harness = project.harness.or(resolved.harness);
-            resolved.dungeon = project.dungeon.clone().or(resolved.dungeon);
-            resolved.harnesses.extend(&project.harnesses);
-        }
-        resolved.harnesses.sort();
-        resolved.harnesses.dedup();
-        resolved
-    }
-}
-
+/// One dungeon: what Dungeon recorded about it, and the limits `config.toml` sets.
 pub(crate) struct Env {
     pub(crate) name: String,
     pub(crate) dir: PathBuf,
     pub(crate) config: Config,
+    pub(crate) network: Network,
+    pub(crate) limits: Limits,
 }
 
 pub(crate) fn validate_name(name: &str) -> Result<()> {
@@ -328,6 +207,18 @@ impl Env {
         Ok(root()?.join("envs").join(name))
     }
 
+    /// With the limits `config.toml` has for it now.
+    pub(crate) fn new(name: &str, config: Config) -> Result<Self> {
+        let settings = Settings::load()?;
+        Ok(Self {
+            name: name.into(),
+            dir: Self::dir_for(name)?,
+            config,
+            network: settings.network(name),
+            limits: settings.limits(name),
+        })
+    }
+
     pub(crate) fn load(name: &str) -> Result<Self> {
         let dir = Self::dir_for(name)?;
         let file = dir.join("config.json");
@@ -340,8 +231,21 @@ impl Env {
             }
             Err(e) => return Err(e.into()),
         };
-        let config: Config = serde_json::from_slice(&bytes)
-            .map_err(|e| Error::new(format!("{}: {e}", file.display())))?;
+        let config: Config = serde_json::from_slice(&bytes).map_err(|e| {
+            // Never released there, but not to be dropped silently either.
+            let moved = ["git_guard", "pids_limit", "no_nested_containers", "network"]
+                .iter()
+                .any(|key| e.to_string().contains(&format!("unknown field `{key}`")));
+            Error::new(format!(
+                "{}: {e}{}",
+                file.display(),
+                if moved {
+                    ". Remove it there and set it with `dungeon config edit` instead"
+                } else {
+                    ""
+                }
+            ))
+        })?;
         if config.schema != SCHEMA {
             return Err(Error::new(format!(
                 "{} has schema {}, expected {SCHEMA}; configurations from older Dungeon releases are not migrated",
@@ -349,11 +253,7 @@ impl Env {
                 config.schema
             )));
         }
-        let env = Self {
-            name: name.into(),
-            dir,
-            config,
-        };
+        let env = Self::new(name, config)?;
         env.validate()?;
         Ok(env)
     }
@@ -363,11 +263,7 @@ impl Env {
         if dir.join("config.json").exists() {
             return Err(Error::new(format!("dungeon {name:?} already exists")));
         }
-        let env = Self {
-            name: name.into(),
-            dir,
-            config,
-        };
+        let env = Self::new(name, config)?;
         env.validate()?;
         env.save()?;
         Ok(env)
@@ -380,24 +276,28 @@ impl Env {
         write_private(&self.dir.join("config.json"), &bytes)
     }
 
+    /// Refuse to start with network limits the engine cannot keep. Not part of
+    /// loading: limits for every dungeon must not keep one from being deleted.
+    pub(crate) fn check_network(&self) -> Result<()> {
+        if self.network.is_open() || self.config.engine == Engine::Podman {
+            return Ok(());
+        }
+        Err(Error::new(format!(
+            "network limits need Podman, and dungeon {:?} uses Docker, which has no way to keep them across restarts. Lift them for this dungeon with {}",
+            self.name,
+            crate::cli::hint(
+                &self.name,
+                "network --localhost on --local-network on --internet on"
+            )
+        )))
+    }
+
     fn validate(&self) -> Result<()> {
         if self.config.ssh_port < 1024 {
             return Err(Error::new("ssh_port must be 1024 or higher"));
         }
         if let Some(image) = &self.config.image {
             validate_image(image)?;
-        }
-        let network = &self.config.network;
-        if !network.is_open() && self.config.engine != Engine::Podman {
-            return Err(Error::new(
-                "network limits need Podman, and this dungeon uses Docker, which has no way to keep them across restarts",
-            ));
-        }
-        if network.allow.len() + network.block.len() > crate::network::MAX_ENTRIES {
-            return Err(Error::new(format!(
-                "at most {} addresses and ranges can be allowed or blocked. Combine some into larger ranges",
-                crate::network::MAX_ENTRIES
-            )));
         }
         let mut names = std::collections::BTreeSet::new();
         for project in &self.config.projects {
@@ -734,10 +634,6 @@ mod tests {
                 engine: Engine::Podman,
                 image: None,
                 ssh_port: 42022,
-                pids_limit: None,
-                git_guard: false,
-                no_nested_containers: false,
-                network: Network::default(),
                 projects,
                 opencode_import: vec![],
                 opencode_config: None,
@@ -745,34 +641,9 @@ mod tests {
                 auth_setup: vec![],
                 connect_offered: false,
             },
+            network: Default::default(),
+            limits: Default::default(),
         }
-    }
-
-    #[test]
-    fn defaults_apply_the_most_specific_project_override() {
-        let d: Defaults = serde_json::from_str(
-            r#"{"image":"localhost/base:1","harness":"opencode","harnesses":["codex"],
-                "projects":{"/src":{"harness":"claude"},
-                            "/src/app":{"image":"localhost/app:1","harnesses":["claude"]}}}"#,
-        )
-        .unwrap();
-        let app = d.resolve(Some(Path::new("/src/app/sub")));
-        assert_eq!(app.image.as_deref(), Some("localhost/app:1"));
-        assert_eq!(app.harness, Some(Harness::Opencode));
-        assert_eq!(app.harnesses, [Harness::Claude, Harness::Codex]);
-        assert_eq!(
-            d.resolve(Some(Path::new("/src/lib"))).harness,
-            Some(Harness::Claude)
-        );
-        assert_eq!(d.resolve(Some(Path::new("/srcx"))), d.resolve(None));
-        assert!(serde_json::from_str::<Defaults>(r#"{"command":"x"}"#).is_err());
-    }
-
-    #[test]
-    fn a_preferred_client_from_an_older_version_still_loads() {
-        let old = r#"{"connect":"attach","projects":{"/src":{"connect":"vscode"}}}"#;
-        let d: Defaults = serde_json::from_str(old).unwrap();
-        assert!(!serde_json::to_string(&d).unwrap().contains("connect"));
     }
 
     #[test]

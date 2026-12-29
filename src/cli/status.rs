@@ -47,8 +47,8 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
             "Install the OpenSSH client.",
         );
     }
-    match Defaults::load() {
-        Ok(_) => ui::ok("your defaults can be read"),
+    match Settings::load() {
+        Ok(_) => ui::ok("your settings can be read"),
         Err(e) => check(&mut problems, false, &e.to_string(), ""),
     }
     if remote_session() && crate::windows::home().is_none() {
@@ -256,7 +256,7 @@ pub(super) fn status(guest: &Guest<'_>) -> Result<i32> {
     if env.config.projects.is_empty() {
         row("Shares", "nothing");
     }
-    let rules = &env.config.network;
+    let rules = &env.network;
     if !rules.is_open() {
         let missing = running && !guest.network_limited()?;
         row(
@@ -275,7 +275,7 @@ pub(super) fn status(guest: &Guest<'_>) -> Result<i32> {
             ),
         );
     }
-    if env.config.no_nested_containers {
+    if env.limits.no_nested_containers {
         let missing = running && !guest.nesting_blocked();
         row(
             "Limits",

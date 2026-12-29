@@ -9,10 +9,10 @@ pub(super) const MISSING: &str =
 /// Harnesses recorded for this dungeon plus those the defaults ask for.
 pub(super) fn selected_harnesses(env: &Env) -> Result<Vec<Harness>> {
     let mut wanted = env.config.harnesses.clone();
-    let defaults = Defaults::load()?;
-    wanted.extend(defaults.resolve(None).harnesses);
+    let settings = Settings::load()?;
+    wanted.extend(settings.at(None).agents);
     for project in &env.config.projects {
-        wanted.extend(defaults.resolve(Some(&project.path)).harnesses);
+        wanted.extend(settings.at(Some(&project.path)).agents);
     }
     wanted.sort();
     wanted.dedup();
@@ -404,8 +404,8 @@ pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec
                 lines.push(phrase(source, None));
             }
         } else if arg.starts_with("--network=") {
-            if env.config.network.is_open() {
-                lines.push(format!("It can reach {}", env.config.network.describe()));
+            if env.network.is_open() {
+                lines.push(format!("It can reach {}", env.network.describe()));
             }
         } else if nesting(arg) {
             lines.push("Dungeon no longer keeps programs in the dungeon from making containers and sandboxes".into());
@@ -444,7 +444,7 @@ pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec
                 guest_home()
             )
         } else if arg.starts_with("--network=") {
-            format!("It can reach {}", env.config.network.describe())
+            format!("It can reach {}", env.network.describe())
         } else if nesting(arg) {
             "Programs in the dungeon cannot make containers or sandboxes, so Codex's own sandbox does not work".into()
         } else if arg.starts_with("127.0.0.1:") {
@@ -486,7 +486,7 @@ pub(super) fn ensure_installed(guest: &Guest<'_>, wanted: &[Harness]) -> Result<
 
 pub(super) fn install(guest: &Guest<'_>, harnesses: &[Harness]) -> Result<i32> {
     // npm would keep trying for minutes.
-    if guest.env.config.network.is_closed() {
+    if guest.env.network.is_closed() {
         return Err(Error::new(format!(
             "agents are installed from the internet, which this dungeon cannot reach. Allow it with {}, install them, then turn it off again",
             hint(&guest.env.name, "network --internet on")
@@ -531,10 +531,8 @@ pub(super) fn destroy(guest: &Guest<'_>, yes: bool) -> Result<i32> {
     std::fs::remove_dir_all(&env.dir)?;
     crate::windows::ssh::refresh();
     ui::ok(&format!("Deleted dungeon {:?}.", env.name));
-    let mut defaults = Defaults::load()?;
-    if defaults.forget(&env.name) {
-        defaults.save()?;
-        ui::note("your defaults no longer refer to it.");
+    if settings::forget(&env.name)? {
+        ui::note("its settings are removed from config.toml.");
     }
     Ok(0)
 }

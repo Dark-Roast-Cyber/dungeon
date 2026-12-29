@@ -392,13 +392,13 @@ impl<'a> Guest<'a> {
             "--mount".into(),
             format!("type=volume,src={},dst={}", self.volume(), guest_home()),
         ]);
-        if let Some(limit) = env.config.pids_limit {
+        if let Some(limit) = env.limits.pids_limit {
             args.push(format!("--pids-limit={limit}"));
         }
         if let Some(network) = self.network() {
             args.push(format!("--network={network}"));
         }
-        if env.config.no_nested_containers {
+        if env.limits.no_nested_containers {
             args.push("--security-opt".into());
             args.push(match self.engine {
                 Engine::Podman => format!("seccomp={}", path_text(&self.seccomp_file())?),
@@ -420,7 +420,7 @@ impl<'a> Guest<'a> {
             let target = env.guest_path(project);
             let readonly = project.mode == Mode::Readonly;
             args.extend(bind(self.engine, &source, &target, readonly)?);
-            if project.mode == Mode::Live && env.config.git_guard {
+            if project.mode == Mode::Live && env.limits.git_guard {
                 args.extend(git_guard(self.engine, &source, &target)?);
             }
         }
@@ -500,6 +500,7 @@ impl<'a> Guest<'a> {
             state = State::Absent;
         }
         if state == State::Absent {
+            self.env.check_network()?;
             self.ready_image()?;
             self.ready_seccomp()?;
             self.ready_network()?;
@@ -543,22 +544,20 @@ impl<'a> Guest<'a> {
         }
         if !matches!(self.state()?.0, State::Running) {
             self.checked(&["start", &self.container()], 120, "start the container")?;
-            if self.env.config.no_nested_containers && !self.nesting_blocked() {
+            if self.env.limits.no_nested_containers && !self.nesting_blocked() {
                 self.down()?;
                 return Err(Error::new(format!(
-                    "dungeon {:?} was stopped, because Dungeon could not confirm that programs in it cannot make containers of their own. To use it without that limit, remove \"no_nested_containers\" from {} and run {}",
+                    "dungeon {:?} was stopped, because Dungeon could not confirm that programs in it cannot make containers of their own. To use it without that limit, turn off no_nested_containers with `dungeon config edit` and run {}",
                     self.env.name,
-                    crate::paths::tilde(&self.env.dir.join("config.json")),
                     crate::cli::hint(&self.env.name, "reload")
                 )));
             }
             if !self.network_limited()? {
                 self.down()?;
                 return Err(Error::new(format!(
-                    "dungeon {:?} was stopped, because Dungeon could not confirm its network limits. Try {}, or use it without them after {}",
+                    "dungeon {:?} was stopped, because Dungeon could not confirm its network limits. Try {}, or lift them with `dungeon config edit`",
                     self.env.name,
-                    crate::cli::hint(&self.env.name, "reload"),
-                    crate::cli::hint(&self.env.name, "network --reset")
+                    crate::cli::hint(&self.env.name, "reload")
                 )));
             }
         }
@@ -607,7 +606,7 @@ impl<'a> Guest<'a> {
     /// Write the profile `create_args` names: Podman's own, minus namespaces. Taken
     /// from this host each time, so it keeps up with the distribution's updates.
     fn ready_seccomp(&self) -> Result<()> {
-        if !self.env.config.no_nested_containers || self.engine != Engine::Podman {
+        if !self.env.limits.no_nested_containers || self.engine != Engine::Podman {
             return Ok(());
         }
         let format = "{{.Host.Security.SECCOMPProfilePath}}";
@@ -638,7 +637,7 @@ impl<'a> Guest<'a> {
     /// The guest's own network, if its rules need one. Named after the rules, so
     /// changing them changes the create arguments.
     fn network(&self) -> Option<String> {
-        let rules = &self.env.config.network;
+        let rules = &self.env.network;
         if rules.is_open() {
             return None;
         }
@@ -650,7 +649,7 @@ impl<'a> Guest<'a> {
     /// The routes the rules mean right now, with this computer's current addresses.
     fn wanted_routes(&self) -> Result<BTreeSet<Range>> {
         let own = network::own_addresses(&std::fs::read_to_string("/proc/net/fib_trie")?);
-        Ok(self.env.config.network.routes(&own))
+        Ok(self.env.network.routes(&own))
     }
 
     /// The routes of the guest's network as the engine has it; `None` without one.
@@ -717,7 +716,7 @@ impl<'a> Guest<'a> {
             // Otherwise it could reach containers on Podman's other networks.
             "--opt=isolate=strict".into(),
         ];
-        if !self.env.config.network.internet {
+        if !self.env.network.internet {
             // Podman's DNS server would pass questions, and data in them, outside.
             args.push("--disable-dns".into());
         }
@@ -848,6 +847,7 @@ impl<'a> Guest<'a> {
     /// can be checked beforehand is, so a refusal leaves the old one running.
     pub(crate) fn replace(&self) -> Result<()> {
         self.check_mounts()?;
+        self.env.check_network()?;
         self.create_args()?;
         self.ready_image()?;
         self.ready_seccomp()?;
@@ -1318,10 +1318,6 @@ mod tests {
                 engine,
                 image: None,
                 ssh_port: 42022,
-                pids_limit: None,
-                git_guard: false,
-                no_nested_containers: false,
-                network: Default::default(),
                 projects: vec![Project {
                     path: "/src/app".into(),
                     name: "app".into(),
@@ -1333,6 +1329,8 @@ mod tests {
                 auth_setup: vec![],
                 connect_offered: false,
             },
+            network: Default::default(),
+            limits: Default::default(),
         }
     }
 
@@ -1427,7 +1425,7 @@ mod tests {
         let unset = Guest::new(&e).spec().unwrap();
         let args = Guest::new(&e).create_args().unwrap();
         assert!(!args.iter().any(|a| a.starts_with("--pids-limit")));
-        e.config.pids_limit = Some(2048);
+        e.limits.pids_limit = Some(2048);
         assert!(
             Guest::new(&e)
                 .create_args()
@@ -1477,7 +1475,7 @@ mod tests {
     fn live(path: &std::path::Path) -> Env {
         let mut e = env(Engine::Podman);
         e.config.projects[0].path = path.to_path_buf();
-        e.config.git_guard = true;
+        e.limits.git_guard = true;
         e
     }
 
@@ -1501,7 +1499,7 @@ mod tests {
         std::fs::write(root.join(".git/config"), "[core]\n").unwrap();
         // The guard is opt-in: without it a repository is one plain mount.
         let mut off = live(&root);
-        off.config.git_guard = false;
+        off.limits.git_guard = false;
         assert_eq!(mounts(&off).len(), 1);
         assert!(
             !root.join(".git/hooks").exists(),

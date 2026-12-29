@@ -13,7 +13,8 @@ Every file starts with a comment that says what it owns. Start here:
 | A command, option or `--help` text | `src/cli/args.rs`; the short help is `src/help.txt` |
 | What a command does | dispatch in `src/cli.rs`, then `src/cli/`: `open`, `folders` (share, safe copies), `lifecycle` (reload, update, destroy), `connect` (also `key`), `login`, `status` (also `doctor`), `completion` |
 | Which folders may be shared, homes and paths in the container | `src/paths.rs` |
-| A dungeon's saved settings, your defaults | `src/env.rs` |
+| Your settings file, `config.toml`, and the limits in it | `src/settings.rs`; the file new users get: `src/config.toml` |
+| What Dungeon records about a dungeon | `src/env.rs` |
 | Container arguments, building the image, running things in it | `src/engine.rs` and `image/` |
 | Start at boot | `src/boot.rs` |
 | What a dungeon can reach on the network | the rules: `src/network.rs`; applying them: `src/engine.rs` |
@@ -39,7 +40,7 @@ The code and the messages use different words for the same things. Search for th
 | restart, `reload` | `Guest::replace`, formerly `recreate` |
 | work that is running | `Guest::sessions` |
 | the name apps use, `dungeon-NAME.COMPUTER` | `ssh::name`; the short name is `ssh::alias` |
-| your defaults | `Defaults`, in `defaults.json` |
+| your settings | `Settings`, in `config.toml` |
 
 Messages use the left column.
 
@@ -47,7 +48,7 @@ Messages use the left column.
 
 Treat project configuration, paths, logs, and tool output as untrusted. Never evaluate host shell snippets from them. No automatic host-home sharing, engine sockets, native auth/session database synchronization, privilege expansion, or policy widening. Mounts are explicit only.
 
-Represent new options as closed, typed fields in the existing private `config.json` or the user's `defaults.json`. Show the effective changes for review before applying them. Project content cannot authorize any change. Include changes to container creation arguments in the existing spec digest so drift requires an explicit `reload`.
+Represent new options as closed, typed fields in the user's `config.toml`, explained in `src/config.toml`, or in the private `config.json` for what only Dungeon records. Show the effective changes for review before applying them. Project content cannot authorize any change. Include changes to container creation arguments in the existing spec digest so drift requires an explicit `reload`.
 
 Reviewed OpenCode imports copy only allowlisted static entries into an approved private snapshot mounted read-only; credentials, auth.json and native databases are never copied. Logins and sessions stay guest-owned in the home volume. Keep exclusions and guest-writable state separate; never extend imports to credentials, host write-back, or arbitrary mounts. See SECURITY.md for the bounded contract. SSH stays loopback-only and key-only.
 

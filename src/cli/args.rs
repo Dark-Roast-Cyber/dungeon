@@ -82,7 +82,7 @@ pub(super) enum ConfigArg {
 // Restrictions `init` can put on a new dungeon, all off by default. Not a doc
 // comment: clap would show it as the help of `init`.
 #[derive(Default, clap::Args)]
-pub(super) struct Limits {
+pub(super) struct LimitArgs {
     /// Most processes and threads it may run (default: the engine's own limit)
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(64..))]
     pub(super) pids_limit: Option<u32>,
@@ -104,7 +104,7 @@ pub(super) enum Switch {
     Off,
 }
 
-// Not a doc comment, as for `Limits`.
+// Not a doc comment, as for `LimitArgs`.
 #[derive(clap::Args)]
 pub(super) struct NetworkArgs {
     /// Servers on this computer. Those listening only on 127.0.0.1 are never reachable
@@ -125,7 +125,7 @@ pub(super) struct NetworkArgs {
     /// Take an address or range off both lists (repeatable)
     #[arg(long, value_name = "ADDRESS")]
     pub(super) remove: Vec<Range>,
-    /// Start again from no limits, before applying the other options
+    /// Forget what was set for this dungeon, before applying the other options
     #[arg(long)]
     pub(super) reset: bool,
 }
@@ -169,7 +169,8 @@ pub(super) enum Cmd {
                       \x20 dungeon network --localhost off --local-network off    only the internet\n\
                       \x20 dungeon network --allow 192.168.1.50                   that computer as well\n\
                       \x20 dungeon network --block 203.0.113.0/24                 never these\n\
-                      \x20 dungeon network --reset                                no limits"
+                      \x20 dungeon network --reset                                as for every dungeon\n\n\
+                      This is for one dungeon. To limit all of them, use `dungeon config edit`."
     )]
     Network(NetworkArgs),
     /// Use this dungeon from apps and terminals on this or another computer
@@ -279,7 +280,7 @@ pub(super) enum Cmd {
         #[arg(long)]
         ssh_port: Option<u16>,
         #[command(flatten)]
-        limits: Limits,
+        limits: LimitArgs,
     },
     /// Copy your OpenCode settings into the dungeon, read-only, after a review
     #[command(
@@ -310,7 +311,8 @@ pub(super) enum Cmd {
     Recreate,
     /// Show or change your default agent, default dungeon and start at boot
     #[command(after_help = "Examples:\n\
-                      \x20 dungeon config                  show your defaults\n\
+                      \x20 dungeon config                  show your settings\n\
+                      \x20 dungeon config edit             change any of them in one file\n\
                       \x20 dungeon config agent claude     what `dungeon` opens\n\
                       \x20 dungeon config default work     what commands use without -d")]
     Config {
@@ -446,6 +448,9 @@ pub(super) enum Cmd {
 
 #[derive(Subcommand)]
 pub(super) enum ConfigCmd {
+    /// Open your settings file, made with every setting explained if there is none.
+    /// Without a terminal it only prints where the file is
+    Edit,
     /// Choose the agent `dungeon` opens
     #[command(arg_required_else_help = true)]
     Agent {

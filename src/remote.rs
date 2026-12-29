@@ -458,6 +458,8 @@ echo private > "$2"; echo "ssh-ed25519 AAAAnew" > "$2.pub"
             name: "work".into(),
             dir: "/nonexistent/work".into(),
             config: serde_json::from_value(config).unwrap(),
+            network: Default::default(),
+            limits: Default::default(),
         };
         render(
             &env,
