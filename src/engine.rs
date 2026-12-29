@@ -850,6 +850,7 @@ impl<'a> Guest<'a> {
     /// Replace the container with one matching the current configuration. What
     /// can be checked beforehand is, so a refusal leaves the old one running.
     pub(crate) fn replace(&self) -> Result<()> {
+        self.env.check_current()?;
         self.check_mounts()?;
         self.env.check_network()?;
         self.create_args()?;

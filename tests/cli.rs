@@ -2187,6 +2187,38 @@ fn no_other_command_applies_looser_limits_unseen() {
 }
 
 #[test]
+fn a_restart_does_not_undo_limits_set_while_it_was_prepared() {
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["up"]);
+    let (lib, file) = (f.work("lib"), f.settings());
+    let tighten = format!(
+        "printf '[limits]\\npids_limit = 4096\\n' > '{}'",
+        file.display()
+    );
+    for change in [vec!["share", lib.as_str(), "-y"], vec!["reload", "-y"]] {
+        f.set("");
+        fs::write(f.fake.join("meanwhile"), &tighten).unwrap();
+        f.take_calls();
+        let said = f.err(&change);
+        assert!(said.contains("changed while this command ran"), "{said}");
+        assert!(!f.take_calls().contains("rm dungeon-default"));
+        fs::remove_file(f.fake.join("meanwhile")).unwrap();
+    }
+    f.ok(&["reload", "-y"]);
+    let args = f.read("create-args");
+    assert!(args.contains("--pids-limit=4096") && args.contains("dst=/workspace/lib"));
+
+    // More detail does not replace the plain words.
+    f.set("[network]\ninternet = false\n");
+    let said = f.ok(&["--verbose", "reload", "-y"]);
+    assert!(
+        said.contains("It can reach your local network") && said.contains("+ --network="),
+        "{said}"
+    );
+}
+
+#[test]
 fn settings_are_checked_and_kept_whatever_way_a_dungeon_is_chosen() {
     let f = Fixture::new();
     f.set("[limit]\n");

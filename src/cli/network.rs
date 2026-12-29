@@ -25,6 +25,12 @@ pub(super) fn network(name: &str, change: NetworkArgs) -> Result<i32> {
     let drifted = drifted(&env)?;
     let before = env.network.clone();
     settings::set_network(name, |settings| {
+        // `drifted` does not know about a change made since.
+        if settings.network(name) != before {
+            return Err(Error::new(
+                "another command changed the network settings just now. Run this one again",
+            ));
+        }
         let own = settings.dungeon.get(name).map(|own| own.network.clone());
         let new = apply(&own.unwrap_or_default(), &settings.network, &change)?;
         env.network = settings.with_network(name, &new).network(name);

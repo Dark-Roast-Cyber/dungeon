@@ -261,6 +261,16 @@ pub(super) fn approve_drift(guest: &Guest<'_>, spec: &str, yes: bool) -> Result<
     )
 }
 
+/// The same changes as the engine gets them, for `--verbose`.
+fn show_arguments(old: &[String], new: &[String]) {
+    eprintln!();
+    for (sign, from, to) in [("-", old, new), ("+", new, old)] {
+        for arg in from.iter().filter(|arg| !to.contains(arg)) {
+            eprintln!("  {sign} {}", ui::clean(arg));
+        }
+    }
+}
+
 /// Say in plain words what applying the current settings changes. What agents
 /// can edit is always shown, and the SSH port unless it stays the same.
 pub(super) fn show_drift(guest: &Guest<'_>, spec: &str) -> Result<()> {
@@ -269,17 +279,12 @@ pub(super) fn show_drift(guest: &Guest<'_>, spec: &str) -> Result<()> {
     let old = guest.recorded_args(spec);
     ui::section(&format!("What changes in dungeon {:?}", env.name));
     match &old {
-        Some(old) if ui::verbose() => {
-            for arg in old.iter().filter(|a| !new.contains(a)) {
-                eprintln!("  - {}", ui::clean(arg));
-            }
-            for arg in new.iter().filter(|a| !old.contains(a)) {
-                eprintln!("  + {}", ui::clean(arg));
-            }
-        }
         Some(old) => {
             for line in describe_changes(env, old, &new) {
                 eprintln!("  {}", ui::clean(&line));
+            }
+            if ui::verbose() {
+                show_arguments(old, &new);
             }
         }
         None => {

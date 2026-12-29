@@ -276,6 +276,23 @@ impl Env {
         write_private(&self.dir.join("config.json"), &bytes)
     }
 
+    /// Refuse to go on with settings that were changed while this command waited for
+    /// an answer: it would undo them, and nobody was shown that.
+    pub(crate) fn check_current(&self) -> Result<()> {
+        let now = Self::load(&self.name)?;
+        if now.network == self.network
+            && now.limits == self.limits
+            && serde_json::to_value(&now.config)? == serde_json::to_value(&self.config)?
+        {
+            return Ok(());
+        }
+        Err(Error::new(format!(
+            "the settings of dungeon {:?} changed while this command ran, so it was not restarted. See what waits with {}",
+            self.name,
+            crate::cli::hint(&self.name, "status")
+        )))
+    }
+
     /// Refuse to start with network limits the engine cannot keep. Not part of
     /// loading: limits for every dungeon must not keep one from being deleted.
     pub(crate) fn check_network(&self) -> Result<()> {
