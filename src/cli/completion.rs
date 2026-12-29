@@ -42,7 +42,7 @@ fn setup() -> Result<Setup> {
     let shell = std::env::var("SHELL").unwrap_or_default();
     let dir = |name: &str, default: &str| match std::env::var_os(name).map(PathBuf::from) {
         Some(path) if path.is_absolute() => Ok(path),
-        _ => Ok::<_, Error>(crate::env::home()?.join(default)),
+        _ => Ok::<_, Error>(crate::paths::home()?.join(default)),
     };
     Ok(match shell.rsplit('/').next().unwrap_or_default() {
         "bash" => Setup {
@@ -53,7 +53,7 @@ fn setup() -> Result<Setup> {
         },
         "fish" => Setup {
             shell: "fish",
-            file: crate::env::config_home()?.join("fish/completions/dungeon.fish"),
+            file: crate::paths::config_home()?.join("fish/completions/dungeon.fish"),
             text: "dungeon completion fish | source\n",
             startup: false,
         },
@@ -79,7 +79,7 @@ impl Setup {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
             Err(e) => Err(Error::new(format!(
                 "{}: {e}",
-                crate::env::tilde(&self.file)
+                crate::paths::tilde(&self.file)
             ))),
         }
     }
@@ -116,7 +116,7 @@ pub(super) fn install_completion(yes: bool) -> Result<i32> {
         return Ok(0);
     }
     let setup = setup()?;
-    let (shell, file) = (setup.shell, crate::env::tilde(&setup.file));
+    let (shell, file) = (setup.shell, crate::paths::tilde(&setup.file));
     let current = setup.current()?;
     if setup.installed(&current) {
         ui::ok(&format!(

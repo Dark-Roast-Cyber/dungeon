@@ -3,7 +3,8 @@
 //! Credentials, native databases and session state are never selected; guest
 //! login and preferences stay guest-owned. Nothing is written back to the host.
 
-use crate::env::{Env, config_home, private_dir};
+use crate::env::Env;
+use crate::paths::{config_home, private_dir};
 use crate::{Error, Result, ui};
 use std::fs;
 use std::io::BufRead;
@@ -47,7 +48,7 @@ pub(crate) fn snapshot_dir(env: &Env) -> PathBuf {
 
 /// OpenCode's configuration directory in the guest.
 pub(crate) fn guest_dir() -> String {
-    format!("{}/.config/opencode", crate::env::guest_home())
+    format!("{}/.config/opencode", crate::paths::guest_home())
 }
 
 /// The guest uses a shared host directory, so there is nothing to import.
@@ -124,7 +125,7 @@ impl Selection {
     /// is not shared with the guest. OpenCode would retry loading it forever.
     /// Only literal imports are found; nothing is executed.
     fn leave_out_broken(&mut self, source: &Path, env: &Env) -> Result<()> {
-        let home = crate::env::user_home();
+        let home = crate::paths::user_home();
         let mut broken = std::collections::BTreeMap::new();
         for (rel, _) in &self.files {
             let mut parts = rel.components();
@@ -301,7 +302,7 @@ fn copy(source: &Path, selection: &Selection, staging: &Path) -> Result<()> {
                 rel.display()
             )));
         }
-        crate::env::write_private(&target, &bytes)?;
+        crate::paths::write_private(&target, &bytes)?;
         if executable {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&target, fs::Permissions::from_mode(0o700))?;

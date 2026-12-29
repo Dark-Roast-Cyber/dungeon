@@ -44,7 +44,7 @@ pub(crate) fn refresh() {
     {
         crate::ui::warn(&format!(
             "Windows apps may not connect: could not update {}: {e}",
-            crate::env::tilde(&folder(&home))
+            crate::paths::tilde(&folder(&home))
         ));
     }
 }

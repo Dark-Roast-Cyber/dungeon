@@ -5,11 +5,18 @@ use super::*;
 /// The menu, in order: where the apps run, its label, and answers besides the number.
 const PLACES: [(ConnectCmd, &str, &[&str]); 2] = [
     (
-        ConnectCmd::Remote,
+        ConnectCmd::Remote {
+            script: false,
+            undo: false,
+        },
         "Another computer",
         &["remote", "another"],
     ),
-    (ConnectCmd::Local, "This computer", &["local", "this"]),
+    (
+        ConnectCmd::Local { undo: false },
+        "This computer",
+        &["local", "this"],
+    ),
 ];
 
 fn show_places() -> [&'static [&'static str]; 2] {
@@ -29,7 +36,7 @@ pub(super) fn choose_public_key(name: &str, authorized: &str) -> Result<ssh::Pub
             "choosing a key needs a terminal. To name one instead, run {add}"
         )));
     }
-    let dir = crate::env::user_home().join(".ssh");
+    let dir = crate::paths::user_home().join(".ssh");
     let keys = ssh::public_keys(&dir);
     if keys.is_empty() {
         return Err(Error::new(format!(
@@ -57,6 +64,13 @@ pub(super) fn choose_public_key(name: &str, authorized: &str) -> Result<ssh::Pub
 pub(super) fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
     use std::io::IsTerminal;
     let existed = exists(name)?;
+    match to {
+        Some(ConnectCmd::Remote { undo: true, script }) => {
+            return disconnect(name, existed, true, script);
+        }
+        Some(ConnectCmd::Local { undo: true }) => return disconnect(name, existed, false, true),
+        _ => {}
+    }
     let terminal = std::io::stdin().is_terminal();
     if !existed && (to.is_some() || !terminal) {
         return Err(Error::new(format!(
@@ -101,8 +115,24 @@ pub(super) fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
 
 fn set_up(guest: &Guest<'_>, to: ConnectCmd, folder: &str) -> Result<i32> {
     match to {
-        ConnectCmd::Local if crate::windows::home().is_some() => connect_windows(guest.env, folder),
-        _ => connect_computer(guest, to == ConnectCmd::Remote, folder),
+        ConnectCmd::Local { .. } if crate::windows::home().is_some() => {
+            connect_windows(guest.env, folder)
+        }
+        ConnectCmd::Local { .. } => connect_computer(guest, false, folder),
+        ConnectCmd::Remote { script: false, .. } => connect_computer(guest, true, folder),
+        ConnectCmd::Remote { script: true, .. } => {
+            println!("{}", crate::remote::remote_script(guest.env, folder)?);
+            Ok(0)
+        }
+    }
+}
+
+/// The key in a file, or from standard input for `-`.
+pub(super) fn named_key(file: &Path) -> Result<ssh::PublicKey> {
+    if file == Path::new("-") {
+        ssh::read_public_key_stdin()
+    } else {
+        ssh::read_public_key(file)
     }
 }
 
@@ -221,22 +251,26 @@ pub(super) fn open_folder(env: &Env) -> String {
         .unwrap_or_else(|| guest_home().into())
 }
 
-/// Print the one command that gives a computer the dungeon's SSH name and
-/// shows how to open each agent with it.
+/// Print what to paste to give a computer the dungeon's SSH name and show how to
+/// open each agent with it: one line for another computer, a script for this one.
 pub(super) fn connect_computer(guest: &Guest<'_>, remote: bool, folder: &str) -> Result<i32> {
     use std::io::Write;
     let env = guest.env;
-    let command = if remote {
-        crate::remote::remote_command(env, folder)?
+    let (command, by_address) = if remote {
+        crate::remote::remote_lines(env, false)?
     } else {
-        crate::remote::local_command(env, folder)?
+        (crate::remote::local_command(env, folder)?, None)
     };
     let place = if remote {
         "in a terminal on that computer (on Windows, Git Bash)"
     } else {
         "in another terminal on this computer"
     };
-    ui::section("Paste this whole block");
+    ui::section(if remote {
+        "Paste this line"
+    } else {
+        "Paste this whole block"
+    });
     eprintln!("Run it {place}. It sets up SSH, tests it and shows how to open each agent.\n");
     if remote && crate::windows::home().is_some() {
         ui::note(
@@ -249,6 +283,9 @@ pub(super) fn connect_computer(guest: &Guest<'_>, remote: bool, folder: &str) ->
     out.flush()?;
     drop(out);
     eprintln!();
+    if let Some(line) = by_address {
+        eprintln!("If that computer does not find the name, use the address:\n\n{line}\n");
+    }
     if !guest
         .script("command -v dungeon-session >/dev/null", &[], None, 30)?
         .0
@@ -258,6 +295,30 @@ pub(super) fn connect_computer(guest: &Guest<'_>, remote: bool, folder: &str) ->
             "the terminal commands it shows need a newer version of this dungeon. Run {} once.",
             ui::command(&hint(&env.name, "reload"))
         ));
+    }
+    Ok(0)
+}
+
+/// Print what to paste to undo `connect`. It neither needs nor starts the dungeon, but a
+/// deleted one can no longer say how to reach this computer, so its script is printed.
+fn disconnect(name: &str, exists: bool, remote: bool, script: bool) -> Result<i32> {
+    let env = if exists { Some(Env::load(name)?) } else { None };
+    match &env {
+        Some(env) if remote && !script => {
+            ui::section("Paste this line");
+            eprintln!(
+                "Run it in a terminal on the computer to disconnect (on Windows, Git Bash).\n"
+            );
+            let (line, by_address) = crate::remote::remote_lines(env, true)?;
+            println!("{line}");
+            if let Some(line) = by_address {
+                eprintln!("\nIf that computer does not find the name, use the address:\n\n{line}");
+            }
+        }
+        env => println!(
+            "{}",
+            crate::remote::undo_script(name, remote, env.as_ref())?
+        ),
     }
     Ok(0)
 }

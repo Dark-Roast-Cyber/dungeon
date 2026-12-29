@@ -85,7 +85,7 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
         }
     };
     ui::ok(&format!("{} works", env.config.engine.program()));
-    match crate::engine::boot_missing(env.config.engine) {
+    match crate::boot::missing(env.config.engine) {
         Some(missing) if missing.is_empty() => {
             ui::ok("dungeons you leave running start again after a reboot");
         }
@@ -102,7 +102,7 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
             source.is_dir(),
             &format!(
                 "{} exists ({})",
-                crate::env::tilde(&project.path),
+                crate::paths::tilde(&project.path),
                 project.mode.access()
             ),
             &format!(
@@ -243,14 +243,14 @@ pub(super) fn status(guest: &Guest<'_>) -> Result<i32> {
                 format!("safe copy, {} to review", ui::count(count, "change"))
             }
             (Mode::Copy, Some(_)) => "safe copy, no changes to apply".into(),
-            (Mode::Live, _) if crate::env::is_settings(&project.path) => {
+            (Mode::Live, _) if crate::paths::is_settings(&project.path) => {
                 "read/write, also used by your own programs".into()
             }
             (mode, _) => mode.access().to_string(),
         };
         row(
             if i == 0 { "Shares" } else { "" },
-            &format!("{} ({detail})", crate::env::tilde(&project.path)),
+            &format!("{} ({detail})", crate::paths::tilde(&project.path)),
         );
     }
     if env.config.projects.is_empty() {
@@ -360,7 +360,7 @@ pub(super) fn other_dungeons(current: &str) -> Result<()> {
                 .config
                 .projects
                 .iter()
-                .map(|p| crate::env::tilde(&p.path))
+                .map(|p| crate::paths::tilde(&p.path))
                 .collect();
             Ok(if shares.is_empty() {
                 state

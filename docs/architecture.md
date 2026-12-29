@@ -158,7 +158,7 @@ the folder and the Windows home. The Linux program decodes it and starts itself 
 with `DUNGEON_WINDOWS_HOME` set, which is how the rest of the code knows about Windows:
 
 - `cli/args.rs` translates path arguments only; arguments for an agent stay untouched.
-- `env::user_home` is the Windows home. It is `~` in messages, the source of imports, and
+- `paths::user_home` is the Windows home. It is `~` in messages, the source of imports, and
   protected like the Linux home.
 - `connect` writes `~/.ssh/dungeon` in the Windows home, and `up`, `key` and `destroy`
   keep it current.
@@ -194,8 +194,8 @@ Apps reach a guest through the SSH name `dungeon-NAME.COMPUTER` (`ssh::name`), s
 same name on two computers stay apart. Dungeon's own commands use the short `dungeon-NAME`
 (`ssh::alias`) with its private config. The container's hostname has the computer too, but
 is left out of the spec digest, so renaming a computer needs no restart. `src/remote.rs` renders the
-one command that sets this name up on this or another computer and lists how to
-open each selected harness; that list is the only per-app knowledge. The host's own
+script that sets this name up on this or another computer and lists how to
+open each selected harness, and the line with which another computer fetches it; that list and `src/apps.sh`, which offers to set apps up, are the only per-app knowledge. `src/access.rs` limits what the other computer's key may do on this host. The host's own
 SSH server is the entry point for other computers, so there is no Dungeon service.
 
 `connect` offers those two places and nothing else; `ssh`, `code` and `key --add` are commands of

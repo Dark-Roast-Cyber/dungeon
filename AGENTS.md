@@ -12,15 +12,18 @@ Every file starts with a comment that says what it owns. Start here:
 | --- | --- |
 | A command, option or `--help` text | `src/cli/args.rs`; the short help is `src/help.txt` |
 | What a command does | dispatch in `src/cli.rs`, then `src/cli/`: `open`, `folders` (share, safe copies), `lifecycle` (reload, update, destroy), `connect` (also `key`), `login`, `status` (also `doctor`), `completion` |
-| Which folders may be shared, saved settings, paths in the container | `src/env.rs` |
+| Which folders may be shared, homes and paths in the container | `src/paths.rs` |
+| A dungeon's saved settings, your defaults | `src/env.rs` |
 | Container arguments, building the image, running things in it | `src/engine.rs` and `image/` |
-| SSH keys and names | `src/ssh.rs`; another computer: `src/remote.rs` |
+| Start at boot | `src/boot.rs` |
+| SSH keys and names | `src/ssh.rs` |
+| Connecting a computer | the script: `src/remote.rs`; setting up desktop apps there: `src/apps.sh`, `src/claude.pl`; what its key may do here: `src/access.rs` |
 | Anything about Windows | `src/windows/`, starting with the overview in `mod.rs` |
 | How output looks | `src/ui.rs`; wording rules are in `CONTRIBUTING.md` |
 | What was tried on real systems | `docs/validation.md`; update the row you retest |
 | Command tests with a fake engine | `tests/cli.rs`, `tests/windows.rs`, fixture in `tests/support/` |
 
-`dungeon.exe` compiles only `src/main.rs` and `src/windows/`; everything else is Linux code. Keep it that way: behavior belongs in the Linux program, which Windows runs in WSL.
+`dungeon.exe` compiles only `src/main.rs`, `src/access.rs` and `src/windows/`; everything else is Linux code. Keep it that way: behavior belongs in the Linux program, which Windows runs in WSL.
 
 ## Words
 
@@ -49,4 +52,4 @@ Reviewed OpenCode imports copy only allowlisted static entries into an approved 
 
 Prefer deletion to compatibility layering. Update focused tests and authoritative docs with behavior changes. Use synthetic fixtures only. Track outstanding work in ROADMAP.md and GitHub issues.
 
-Validate with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and npm launcher tests. For changes in `src/windows/` or `src/main.rs`, also run `cargo clippy --target x86_64-pc-windows-gnu -- -D warnings`. Mock/unit tests do not establish live runtime, desktop, EDR, or platform containment claims. Do not tag or publish without explicit authorization.
+Validate with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and npm launcher tests. For changes in `src/windows/`, `src/access.rs` or `src/main.rs`, also run `cargo clippy --target x86_64-pc-windows-gnu -- -D warnings`. Mock/unit tests do not establish live runtime, desktop, EDR, or platform containment claims. Do not tag or publish without explicit authorization.

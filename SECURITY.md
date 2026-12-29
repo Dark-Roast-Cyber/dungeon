@@ -215,22 +215,35 @@ host shell commands. Configuration and engine output are never evaluated.
   re-pins whatever the guest publishes, so this protects against network spoofing,
   not against the guest itself.
 - Dungeon's SSH commands use `ssh -F` with a private configuration
-  (`IdentitiesOnly`, `IdentityAgent none`, `ForwardAgent no`). Dungeon never
-  edits `~/.ssh`. Adding `Include ~/.config/dungeon/ssh_config` is the user's choice.
+  (`IdentitiesOnly`, `IdentityAgent none`, `ForwardAgent no`). Of `~/.ssh`
+  Dungeon itself edits only `authorized_keys`, as described below. Adding `Include ~/.config/dungeon/ssh_config` is the user's choice.
 - `connect remote` and `connect local`, also offered once by `dungeon`, only print a
-  command. `local` adds one `Include` line to this user's `~/.ssh/config` when the
+  command. The line `remote` prints fetches a script from this host over SSH and runs it on
+  the other computer, which therefore trusts this host's account; `connect remote --script`
+  shows that script. `local` adds one `Include` line to this user's `~/.ssh/config` when the
   user runs it. The user runs `remote` on the other computer, where it edits that user's
-  `~/.ssh` and sends the public key through the host's own SSH server to
-  `key --add -`. It publishes no port and copies no private key. The guest host key
-  is pinned; that computer's SSH checks the host's own key as usual.
-  If this host still wants a password from that computer, the command offers, after a
-  typed yes, to add its key to the user's account here with `ssh-copy-id`. That is a full
-  login to the account, as the prompt says, and `key --clear-extra` does not revoke it.
-  On Windows, where `ssh-copy-id` does not work, `dungeon.exe --allow-login` adds that key
-  for the account it runs as: in `.ssh\authorized_keys`, or for administrators in the
-  file Windows' SSH server reads for them, which only they and the system can change.
-  A DNS name is used only if it is a plain host name that resolves back to the
-  host's address, and a wrong answer still meets that SSH host key check.
+  `~/.ssh`, makes a key pair for this dungeon alone and sends the public key through the
+  host's own SSH server to `key --add - --via-host`. It publishes no port and copies no
+  private key. The guest host key is pinned; that computer's SSH checks the host's own key
+  as usual.
+- `key --via-host` also adds one line to this user's `~/.ssh/authorized_keys` (`src/access.rs`):
+  `restrict,port-forwarding`, `permitopen` for the dungeon's loopback port, an unusable
+  `permitlisten`, and a forced `echo`. So the key gives no shell, command, file copy, agent
+  or other port on this host. It has no passphrase: whoever takes the file reaches the
+  dungeon, with its logins and shared folders, until it is revoked. A computer that also has
+  a normal login here keeps that. `key --remove`, `key --clear-extra` and `destroy` remove
+  only lines written this way.
+  This limits what a compromised computer can do here. It does not contain the dungeon: the
+  guest only ever sees public keys, and an escape would have this user's rights anyway.
+  On Windows, `dungeon.exe --allow-login NAME PORT` writes the same line for the account it
+  runs as: in `.ssh\authorized_keys`, or for administrators in the file Windows' SSH server
+  reads for them, which only they and the system can change. There only `connect remote
+  --undo` removes it; `key` and `destroy` revoke the key in the dungeon.
+- The script changes desktop apps only after a typed `yes`: one entry in Claude's
+  `settings.json` (`src/claude.pl` refuses a file it cannot edit exactly), a VS Code
+  extension and the clipboard (`src/apps.sh`). It does not touch the apps' private databases.
+- For that line, a DNS name is used only if it is a plain host name that resolves back to
+  the host's address, and a wrong answer still meets that SSH host key check.
 - Over SSH, guest programs can write to the clipboard of the connecting computer
   if its terminal allows OSC 52. The guest's tmux configuration passes this on so
   copying works. Check pasted commands that an agent copied.

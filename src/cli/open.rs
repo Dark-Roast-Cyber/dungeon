@@ -132,7 +132,7 @@ pub(super) fn created(env: &Env) {
     if env.config.git_guard {
         ui::kv("Git guard", "Git settings and hooks are read-only");
     }
-    ui::kv("Config", crate::env::tilde(&env.dir));
+    ui::kv("Config", crate::paths::tilde(&env.dir));
     ui::kv("Image", env.config.image.as_deref().unwrap_or("built in"));
 }
 
@@ -187,7 +187,7 @@ pub(super) fn create(
     for project in &env.config.projects {
         eprintln!(
             "  {} -> {}",
-            crate::env::tilde(&project.path),
+            crate::paths::tilde(&project.path),
             env.guest_path(project)
         );
     }
@@ -267,7 +267,7 @@ pub(super) fn open(
         if !safe && target.is_some() {
             return Err(Error::new(format!(
                 "dungeon {name:?} works on a safe copy of {}. Open the copy with {}. To share the real folder instead, apply its changes with {} and delete it with {}",
-                crate::env::tilde(&project.path),
+                crate::paths::tilde(&project.path),
                 hint(name, "--safe PATH"),
                 hint(name, &format!("apply {}", project.name)),
                 hint(name, &format!("discard {}", project.name))
@@ -276,7 +276,7 @@ pub(super) fn open(
         refresh_copy(&env, &project)?;
         ui::note(&format!(
             "safe mode: agents work on a copy of {}. See changes with {}; bring them back with {}.",
-            crate::env::tilde(&project.path),
+            crate::paths::tilde(&project.path),
             hint(name, "diff"),
             hint(name, "apply")
         ));
@@ -287,7 +287,7 @@ pub(super) fn open(
         if env.mapped(dir).is_some() {
             return Err(Error::new(format!(
                 "dungeon {name:?} already shares the real {}, so a copy would not protect it. Use another dungeon: `dungeon -d NAME --safe PATH`",
-                crate::env::tilde(dir)
+                crate::paths::tilde(dir)
             )));
         }
         let project = env.add_project(dir, None, Mode::Copy)?.clone();
@@ -363,7 +363,7 @@ pub(super) fn open(
         defaults.save()?;
         ui::later(&format!(
             "in {}, `dungeon` now opens dungeon {name:?}.{}",
-            crate::env::tilde(target),
+            crate::paths::tilde(target),
             saved_in()?
         ));
     }
@@ -447,7 +447,7 @@ pub(super) fn approve_copy(
         "Safe mode: agents work on a private copy of {}, at {} in {} {:?}.\n\
          Nothing changes in {} until you run {}.\n\
          Links and names that look like credentials are left out of the copy.",
-        crate::env::tilde(&project.path),
+        crate::paths::tilde(&project.path),
         env.guest_path(project),
         if existed {
             "dungeon"
@@ -455,7 +455,7 @@ pub(super) fn approve_copy(
             "the new dungeon"
         },
         env.name,
-        crate::env::tilde(&project.path),
+        crate::paths::tilde(&project.path),
         hint(&env.name, "apply")
     );
     if *state != State::Absent {
@@ -505,7 +505,7 @@ pub(super) fn suggest_dungeon(current: &str, cwd: &Path) {
         .map(|other| ui::command(&hint(&other, "")))
         .collect();
     if others.is_empty() {
-        if crate::env::check_project_path(cwd).is_ok() {
+        if crate::paths::check_project_path(cwd).is_ok() {
             ui::later(&format!(
                 "the agent could not see this folder, because it is not shared. Share it with {}.",
                 ui::command(&hint(current, "share ."))
@@ -569,7 +569,7 @@ pub(super) fn approve_mount(
 ) -> Result<()> {
     eprintln!(
         "Share {} ({}) with {} {:?}.",
-        crate::env::tilde(&project.path),
+        crate::paths::tilde(&project.path),
         project.mode.access(),
         if existed {
             "dungeon"
@@ -599,7 +599,7 @@ pub(super) fn folder_warnings(env: &Env, project: &crate::env::Project) {
     {
         ui::later(&advice);
     }
-    if !crate::env::is_settings(&project.path) || project.mode == Mode::Copy {
+    if !crate::paths::is_settings(&project.path) || project.mode == Mode::Copy {
         return;
     }
     ui::warn(if project.mode == Mode::Live {
@@ -623,13 +623,13 @@ pub(super) fn folder_warnings(env: &Env, project: &crate::env::Project) {
 /// A new dungeon sees no files. Offer the current folder, unless it is the home
 /// or another place that is never shared.
 pub(super) fn offer_folder(env: &mut Env, cwd: Option<&Path>) -> Result<()> {
-    let Some(dir) = cwd.filter(|dir| crate::env::check_project_path(dir).is_ok()) else {
+    let Some(dir) = cwd.filter(|dir| crate::paths::check_project_path(dir).is_ok()) else {
         return Ok(());
     };
     ui::section("Folder");
     eprintln!(
         "Agents see only the folders you share. Share {}?",
-        crate::env::tilde(dir)
+        crate::paths::tilde(dir)
     );
     ui::warn(EDITS_REAL_FILES);
     if import::confirm("Type yes to share it, or press Enter to skip: ")? {
