@@ -10,8 +10,9 @@ Dungeon is an engineering preview and has not had an independent security audit.
 
 A guest is an ordinary rootless-Podman or Docker container. Its isolation is the
 engine's standard namespace and cgroup isolation, on this computer's own kernel. The engine's
-default seccomp profile applies; [one option](#nested-containers) narrows it. Dungeon adds no
-network policy. Outbound network access is the engine default, which is unrestricted.
+default seccomp profile applies; [one option](#nested-containers) narrows it. Outbound
+network access is the engine default, which is unrestricted, unless you
+[limit it](#network-limits).
 Treat the agent, project content, downloaded code and guest-written files as untrusted.
 Trust the host administrator, the Dungeon binary and its private configuration,
 the engine, and the selected base image.
@@ -54,7 +55,7 @@ running `dungeon reload`.
   capabilities do that work alone, as they also do with Podman.
 - **Networking.** The engine publishes only `127.0.0.1:PORT -> 2222`.
   Other local users can reach that socket; [SSH](#ssh) requires a key.
-  Dungeon places no restriction on outbound traffic. That includes your local
+  Without [network limits](#network-limits), nothing restricts outbound traffic. That includes your local
   network, host services that listen on a non-loopback address (Docker's bridge
   gateway, Podman's `host.containers.internal`), and a cloud instance's metadata
   address. Exact reach depends on the engine's network mode; host services on
@@ -83,6 +84,39 @@ It is off by default because it breaks programs that sandbox themselves: Codex r
 commands in a sandbox made this way and fails without it. Turning Codex's sandbox off leaves the
 dungeon as the only boundary. It lowers the exposure to kernel bugs and does not replace
 kernel updates: install them, and restart into them, whether it is on or not.
+
+### Network limits
+
+`dungeon network` limits what a guest can reach, with Podman only. Everything is allowed by default.
+
+| Setting | Covers |
+| --- | --- |
+| `localhost` | Services on this computer that listen on more than `127.0.0.1`. Those on `127.0.0.1` are out of reach either way |
+| `local_network` | `10/8`, `172.16/12`, `192.168/16`, `100.64/10` (carriers, Tailscale) and `169.254/16`, which includes cloud metadata services |
+| `internet` | Every other address |
+| `allow`, `block` | IPv4 addresses and ranges. `block` wins over `allow`, which wins over the three settings |
+
+As soon as one is limited, the guest gets a Podman network of its own that has routes only
+to what is allowed. The guest has no right to change routes, also not from a user namespace
+it makes. Podman applies them at every start, also one Dungeon has no part in. After each start
+by Dungeon it compares the routes in the guest's kernel with the rules, and stops the dungeon if
+they differ; `status` compares them again. SSH to the guest works whatever the limits.
+
+What it does not do:
+
+- It filters addresses, not names, ports or content. Anything allowed can be used to send
+  data out, and one allowed address can serve many sites. There is no proxy.
+- With `internet` on, names are looked up through Podman, so a guest can look up names in your local
+  network. With it off, only DNS servers you allow answer.
+- With `localhost` off, every address this computer has when the network is made is left out.
+  If it gets another one while `local_network` is on, that address is reachable until the
+  next `reload`; `status` then says the limits are not in effect. Allowing a range does not
+  open this computer's address in it; allowing that exact address does.
+- A local network that uses public addresses counts as internet. Block its range.
+- There is no IPv6 in a dungeon with limits. Other containers of yours are unreachable
+  except through ports they publish.
+- Docker dungeons refuse limits: Docker has no routes to set, and rules added from outside would
+  be gone after a restart.
 
 ### SELinux troubleshooting
 
@@ -367,12 +401,9 @@ The service listens on guest loopback and its password stays in the guest.
   host kernel updated; [`--no-nested-containers`](#nested-containers) closes a common way to them.
 - Without `--git-guard`, guest code can plant commands in a live repository's
   `.git` that host Git runs as you ([Git in live projects](#git-in-live-projects)).
-- No egress control: the agent can send project data or guest credentials anywhere
-  reachable, including your local network and cloud metadata addresses ([#31](https://github.com/Dark-Roast-Cyber/dungeon/issues/31)). Open
-  outbound access is the deliberate default. An `offline` mode is deferred:
-  the current published SSH path needs networking, and guest package installs
-  and online logins need outbound access. A `restricted` mode is not offered without
-  an enforceable engine contract; Dungeon adds no proxy or policy language.
+- By default the agent can send project data or guest credentials anywhere reachable,
+  including your local network and cloud metadata addresses. Open outbound access is the
+  deliberate default; [network limits](#network-limits) narrow it by address, not by site or content.
 - `update` and `update agent` install the latest packages from the npm registry, and
   `update` and `update system` pull the latest `debian:trixie-slim` and packages. Nothing is pinned or attested.
 - Docker rootless, Docker userns-remap, remote engines and macOS hosts are not supported. Windows support is new and was validated on one computer.

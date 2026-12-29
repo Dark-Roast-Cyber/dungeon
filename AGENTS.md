@@ -16,6 +16,7 @@ Every file starts with a comment that says what it owns. Start here:
 | A dungeon's saved settings, your defaults | `src/env.rs` |
 | Container arguments, building the image, running things in it | `src/engine.rs` and `image/` |
 | Start at boot | `src/boot.rs` |
+| What a dungeon can reach on the network | the rules: `src/network.rs`; applying them: `src/engine.rs` |
 | SSH keys and names | `src/ssh.rs` |
 | Connecting a computer | the script: `src/remote.rs`; setting up desktop apps there: `src/apps.sh`, `src/claude.pl`; what its key may do here: `src/access.rs` |
 | Anything about Windows | `src/windows/`, starting with the overview in `mod.rs` |

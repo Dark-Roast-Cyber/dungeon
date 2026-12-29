@@ -26,6 +26,10 @@ pass() { echo "ok: $*"; }
 d() { "$bin" -d "$name" "$@"; }
 cleanup() {
     [ -n "$tunnel_pid" ] && kill "$tunnel_pid" 2>/dev/null || true
+    if [ "$engine" = podman ]; then
+        podman rm --force --time 0 "$container-other" "$container-host" >/dev/null 2>&1 || true
+        podman network rm "$container-other" >/dev/null 2>&1 || true
+    fi
     d destroy --yes >/dev/null 2>&1 || true
     rm -rf "$work"
 }
@@ -121,5 +125,82 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
 done
 [ "$body" = preview-ok ] || fail "preview forward to guest $host:3000"
 pass "preview forward reaches a guest service on $host"
+
+kill "$tunnel_pid" 2>/dev/null || true
+tunnel_pid=
+# It counts as running work, which would keep changes waiting.
+d exec -- sh -c 'kill $(pgrep -x node)' < /dev/null || fail "stop the preview server"
+
+# Network limits. A server here answers on every address of this computer, and one
+# container on another Podman network. Which of them the guest reaches must follow the rules.
+if [ "$engine" = docker ]; then
+    d network --internet off >/dev/null 2>&1 && fail "Docker accepted network limits"
+    pass "network limits are refused with Docker"
+    echo "live check passed ($engine)"
+    exit 0
+fi
+host_port=$((local_port + 1))
+image=$(podman inspect --format '{{.ImageName}}' "$container")
+other_net="$container-other"
+serve="require('http').createServer((q,r)=>r.end('reached')).listen"
+podman network create "$other_net" >/dev/null
+podman run --detach --rm --name "$container-other" --network "$other_net" \
+    --entrypoint node "$image" -e "$serve(8080)" >/dev/null
+other=$(podman inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$container-other")
+podman run --detach --rm --name "$container-host" --network host \
+    --entrypoint node "$image" -e "$serve($host_port,'0.0.0.0')" >/dev/null
+own=$(ip -4 -o addr show scope global | awk '{ sub("/.*", "", $4); print $4 }')
+sleep 2
+
+# Prints what the guest reaches: host, own (another address of this computer), other
+# (container), internet and dns.
+reached() {
+    d exec -- sh -c '
+        port=$1 other=$2; shift 2
+        get() { curl -s -o /dev/null --max-time 5 "$1"; }
+        get "http://169.254.1.2:$port" && printf "host "
+        for a in "$@"; do get "http://$a:$port" && { printf "own "; break; }; done
+        get "http://$other:8080" && printf "other "
+        # Not an address computers commonly use for DNS, which would change `dns` too.
+        get https://1.0.0.1 && printf "internet "
+        getent hosts example.com >/dev/null && printf "dns "
+        echo' sh "$host_port" "$other" $own < /dev/null
+}
+expect() {
+    want=$1; shift
+    said=$(d network --reset "$@" 2>&1) || fail "dungeon network $*: $said"
+    case $said in *"Not in effect"*) fail "network $* was not applied: $said" ;; esac
+    got=$(reached)
+    [ "$got" = "$want" ] || fail "network $*: reached '$got', not '$want'"
+    d ssh -- true < /dev/null || fail "network $*: SSH does not work"
+    pass "network $*: reaches '${got% }' and SSH works"
+}
+expect "internet dns " --localhost off --local-network off
+expect "" --localhost off --local-network off --internet off
+expect "host " --local-network off --internet off
+expect "internet " --localhost off --local-network off --internet off --allow 1.0.0.1
+expect "internet dns " --localhost off
+expect "dns " --localhost off --local-network off --block 1.0.0.0/24
+
+# The rules outlive a restart Dungeon has no part in, and the guest cannot change them.
+podman restart --time 2 "$container" >/dev/null
+[ "$(reached)" = "dns " ] || fail "limits are gone after the engine restarted the guest"
+d exec -- perl -e '
+    use Socket;
+    socket(my $s, AF_INET, SOCK_DGRAM, 0) or die;
+    my $any = pack("S x14", AF_INET);
+    my $via = pack("S n a4 x8", AF_INET, 0, inet_aton($ARGV[0]));
+    # struct rtentry with RTF_UP | RTF_GATEWAY, for SIOCADDRT
+    exit(ioctl($s, 0x890B, pack("x8 a16 a16 a16 S x62", $any, $via, $any, 3)) ? 1 : 0)
+' "$(podman inspect --format '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' "$container")" \
+    < /dev/null || fail "guest added a route"
+pass "limits survive an engine restart and the guest cannot add a route"
+podman rm --force --time 0 "$container-other" "$container-host" >/dev/null 2>&1 || true
+podman network rm "$other_net" >/dev/null
+
+d destroy --yes >/dev/null 2>&1
+[ -z "$(podman network ls --filter "label=dev.dungeon.env=$name" --format '{{.Name}}')" ] ||
+    fail "destroy left a network behind"
+pass "destroy removes the network"
 
 echo "live check passed ($engine)"

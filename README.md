@@ -149,6 +149,7 @@ shows whether this is on.
 | Check status or list dungeons | `dungeon status` (`-v` for details) · `dungeon list` |
 | Find setup problems (changes nothing) | `dungeon doctor` |
 | Share or stop sharing a folder | `dungeon share PATH` · `dungeon unshare PATH` |
+| [Limit what it can reach](docs/guide.md#limit-the-network) | `dungeon network --localhost off --local-network off` |
 | Choose another agent, once or always | `dungeon --agent codex` · `dungeon config agent codex` |
 | Open a shell or run a command | `dungeon shell` · `dungeon exec -- git status` |
 | Set up apps on this or another computer | `dungeon connect` |

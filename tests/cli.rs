@@ -605,6 +605,128 @@ fn nested_containers_are_refused_only_when_asked_and_only_if_it_works() {
 }
 
 #[test]
+fn network_limits_become_the_routes_of_the_dungeons_own_network() {
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["up"]);
+    assert!(!f.read("create-args").contains("--network"));
+    assert!(!f.read("calls").contains("network create"));
+    let shown = f.ok(&["network"]);
+    assert!(
+        shown.contains("localhost      on")
+            && shown.contains("the internet, your local network and this computer"),
+        "{shown}"
+    );
+
+    let said = f.ok(&["network", "--localhost", "off", "--local-network", "false"]);
+    let reach = "can reach the internet, but not your local network or this computer";
+    assert!(said.contains(reach) && said.contains("Restarted"), "{said}");
+    let args = f.read("network-args");
+    let lines: Vec<&str> = args.lines().collect();
+    for expected in [
+        "--label",
+        "dev.dungeon.env=default",
+        "--opt=no_default_route=1",
+        "--opt=isolate=strict",
+        "--route=8.0.0.0/7,10.89.9.1",
+    ] {
+        assert!(lines.contains(&expected), "{expected}: {args}");
+    }
+    assert!(!args.contains("--route=192.168.") && !args.contains("--disable-dns"));
+    let first = f.networks();
+    let wanted = format!("--network={}", first[0]);
+    assert!(f.read("create-args").lines().any(|l| l == wanted));
+    assert!(f.ok(&["status"]).contains("Network  the internet, but not"));
+
+    // The same again changes nothing; other rules get another network.
+    fs::write(f.fake.join("calls"), "").unwrap();
+    assert!(
+        f.ok(&["network", "--localhost", "off"])
+            .contains("already reach")
+    );
+    assert!(!f.read("calls").contains("network create"));
+    // Without the internet, names are not looked up through this computer either.
+    f.while_busy(&["network", "--internet", "off", "--allow", "192.168.7.7"]);
+    let status = f.ok(&["status"]);
+    assert!(
+        status.contains("After a restart:\n  It can reach nothing; always 192.168.7.7"),
+        "{status}"
+    );
+    f.ok(&["reload", "-y"]);
+    let now = f.networks();
+    assert!(
+        now.len() == 1 && now != first,
+        "the old one is removed: {now:?}"
+    );
+}
+
+#[test]
+fn network_limits_that_do_not_hold_stop_the_dungeon() {
+    let f = Fixture::new();
+    f.ok(&["init", "--ssh-port", "42999"]);
+    f.ok(&["network", "--internet", "off", "--local-network", "off"]);
+    f.ok(&["up"]);
+    assert!(f.read("network-args").contains("--disable-dns"));
+    assert!(f.read("network-args").contains("--route=169.254.1.2/32,"));
+
+    f.ok(&["stop"]);
+    fs::write(f.fake.join("network-ignored"), "").unwrap();
+    assert!(f.err(&["up"]).contains("could not confirm its network"));
+    assert!(f.read("container").starts_with("exited|"));
+    fs::remove_file(f.fake.join("network-ignored")).unwrap();
+
+    // A network that no longer fits is made again with a stopped dungeon.
+    let file = format!("net.{}", f.networks()[0]);
+    let network = f.read(&file);
+    fs::write(f.fake.join(&file), "default|8.0.0.0/7\n").unwrap();
+    f.ok(&["up"]);
+    assert_eq!(f.read(&file), network);
+    // While it runs, status says so.
+    fs::write(f.fake.join(&file), "default|8.0.0.0/7\n").unwrap();
+    assert!(f.ok(&["status"]).contains("not in effect"));
+
+    // Nothing left to install from: say so before npm tries for minutes.
+    f.ok(&["stop"]);
+    f.ok(&["network", "--localhost", "off"]);
+    assert!(
+        f.err(&["update", "agent", "claude"])
+            .contains("network --internet on")
+    );
+
+    f.ok(&["network", "--reset"]);
+    assert!(!f.read("create-args").contains("--network"));
+    assert!(f.networks().is_empty());
+    assert!(config(&f.env_dir()).get("network").is_none());
+}
+
+#[test]
+fn network_limits_are_refused_where_they_cannot_be_kept() {
+    let f = Fixture::new();
+    f.ok(&["init", "--engine", "docker", "--ssh-port", "42999"]);
+    assert!(
+        f.err(&["network", "--internet", "off"])
+            .contains("need Podman")
+    );
+    assert!(config(&f.env_dir()).get("network").is_none());
+    assert!(
+        f.err(&["network", "--allow", "example.com"])
+            .contains("Names such as")
+    );
+    assert!(f.err(&["network", "--block", "::1"]).contains("IPv4"));
+
+    // Someone else's network of that name is left alone.
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["network", "--internet", "off"]);
+    f.ok(&["up"]);
+    let file = format!("net.{}", f.networks()[0]);
+    let network = f.read(&file);
+    fs::write(f.fake.join(&file), network.replace("default|", "other|")).unwrap();
+    assert!(f.err(&["reload", "-y"]).contains("does not belong"));
+    assert!(f.read(&file).starts_with("other|"));
+}
+
+#[test]
 fn a_dungeon_made_before_mount_options_says_once_what_they_change() {
     let f = Fixture::new();
     f.init();

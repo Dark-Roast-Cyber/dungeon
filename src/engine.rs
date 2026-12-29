@@ -2,10 +2,12 @@
 //! goes through `Engine::command`, which clears the inherited environment.
 
 use crate::env::{Env, Mode};
+use crate::network::{self, Range};
 use crate::paths::guest_home;
 use crate::{Error, Result, ui};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -393,6 +395,9 @@ impl<'a> Guest<'a> {
         if let Some(limit) = env.config.pids_limit {
             args.push(format!("--pids-limit={limit}"));
         }
+        if let Some(network) = self.network() {
+            args.push(format!("--network={network}"));
+        }
         if env.config.no_nested_containers {
             args.push("--security-opt".into());
             args.push(match self.engine {
@@ -476,7 +481,7 @@ impl<'a> Guest<'a> {
 
     fn start(&self, prepared: bool) -> Result<()> {
         self.check_mounts()?;
-        let (state, spec) = self.state()?;
+        let (mut state, spec) = self.state()?;
         let wanted = self.spec()?;
         if state != State::Absent && spec != wanted {
             return Err(Error::new(format!(
@@ -485,9 +490,19 @@ impl<'a> Guest<'a> {
                 crate::cli::hint(&self.env.name, "reload")
             )));
         }
+        // This computer has other addresses than when the network was made. Nothing
+        // runs in a stopped guest, so it can be made again without asking.
+        if state == State::Stopped
+            && self.network().is_some()
+            && self.network_routes()?.as_ref() != Some(&self.wanted_routes()?)
+        {
+            self.remove_container()?;
+            state = State::Absent;
+        }
         if state == State::Absent {
             self.ready_image()?;
             self.ready_seccomp()?;
+            self.ready_network()?;
             if !self.volume_present()? {
                 self.checked(
                     &[
@@ -537,7 +552,17 @@ impl<'a> Guest<'a> {
                     crate::cli::hint(&self.env.name, "reload")
                 )));
             }
+            if !self.network_limited()? {
+                self.down()?;
+                return Err(Error::new(format!(
+                    "dungeon {:?} was stopped, because Dungeon could not confirm its network limits. Try {}, or use it without them after {}",
+                    self.env.name,
+                    crate::cli::hint(&self.env.name, "reload"),
+                    crate::cli::hint(&self.env.name, "network --reset")
+                )));
+            }
         }
+        self.remove_networks(self.network().as_deref());
         self.link_projects();
         crate::ssh::install_access(self)
     }
@@ -608,6 +633,143 @@ impl<'a> Guest<'a> {
     pub(crate) fn nesting_blocked(&self) -> bool {
         self.script(TRY_NAMESPACE, &[], None, 30)
             .is_ok_and(|(status, _)| status.success())
+    }
+
+    /// The guest's own network, if its rules need one. Named after the rules, so
+    /// changing them changes the create arguments.
+    fn network(&self) -> Option<String> {
+        let rules = &self.env.config.network;
+        if rules.is_open() {
+            return None;
+        }
+        let text = serde_json::to_vec(rules).expect("rules are plain data");
+        let hash = data_encoding::HEXLOWER.encode(&Sha256::digest(text));
+        Some(format!("dungeon-{}-net-{}", self.env.name, &hash[..8]))
+    }
+
+    /// The routes the rules mean right now, with this computer's current addresses.
+    fn wanted_routes(&self) -> Result<BTreeSet<Range>> {
+        let own = network::own_addresses(&std::fs::read_to_string("/proc/net/fib_trie")?);
+        Ok(self.env.config.network.routes(&own))
+    }
+
+    /// The routes of the guest's network as the engine has it; `None` without one.
+    fn network_routes(&self) -> Result<Option<BTreeSet<Range>>> {
+        let Some(name) = self.network() else {
+            return Ok(None);
+        };
+        let format = format!(
+            "{{{{index .Labels \"{LABEL_ENV}\"}}}}|{{{{range .Routes}}}}{{{{.Destination}}}} {{{{end}}}}"
+        );
+        let (status, out) = self.run(&["network", "inspect", "--format", &format, &name], 30)?;
+        if !status.success() {
+            return Ok(None);
+        }
+        let (owner, routes) = out.trim().split_once('|').unwrap_or_default();
+        if owner != self.env.name {
+            return Err(Error::new(format!(
+                "another network is already named {name} and does not belong to dungeon {:?}. It was left alone",
+                self.env.name
+            )));
+        }
+        let routes: Result<_> = routes.split_whitespace().map(str::parse).collect();
+        Ok(Some(routes?))
+    }
+
+    /// Make the guest's network if its rules need one, replacing an outdated one
+    /// that no container uses.
+    fn ready_network(&self) -> Result<()> {
+        let Some(name) = self.network() else {
+            return Ok(());
+        };
+        let wanted = self.wanted_routes()?;
+        match self.network_routes()? {
+            Some(routes) if routes == wanted => return Ok(()),
+            Some(_) => {
+                self.checked(&["network", "rm", &name], 30, "replace its network")?;
+            }
+            None => {}
+        }
+        let label = format!("{LABEL_ENV}={}", self.env.name);
+        let create = |more: &[String]| {
+            let mut args = vec!["network", "create", "--label", &label];
+            args.extend(more.iter().map(String::as_str));
+            args.push(&name);
+            self.checked(&args, 60, "create a network with limits")
+        };
+        // Routes name the gateway, so Podman first picks a subnet that is free here.
+        create(&[])?;
+        let format = "{{range .Subnets}}{{.Subnet}} {{.Gateway}}{{end}}";
+        let subnet = self.checked(
+            &["network", "inspect", "--format", format, &name],
+            30,
+            "describe the new network",
+        );
+        self.checked(&["network", "rm", &name], 30, "prepare its network")?;
+        let subnet = subnet?;
+        let (subnet, gateway) = subnet.trim().split_once(' ').ok_or_else(|| {
+            Error::new("Podman gave the dungeon's network no subnet, so it cannot be limited")
+        })?;
+        let mut args = vec![
+            format!("--subnet={subnet}"),
+            format!("--gateway={gateway}"),
+            "--opt=no_default_route=1".into(),
+            // Otherwise it could reach containers on Podman's other networks.
+            "--opt=isolate=strict".into(),
+        ];
+        if !self.env.config.network.internet {
+            // Podman's DNS server would pass questions, and data in them, outside.
+            args.push("--disable-dns".into());
+        }
+        args.extend(
+            wanted
+                .iter()
+                .map(|to| format!("--route={},{gateway}", to.cidr())),
+        );
+        create(&args)?;
+        if self.network_routes()?.as_ref() == Some(&wanted) {
+            return Ok(());
+        }
+        self.remove_networks(None);
+        Err(Error::new(
+            "Podman did not make the dungeon's network with the limits asked for",
+        ))
+    }
+
+    /// Whether the running guest has exactly the routes its rules mean, as its
+    /// kernel reports them. True without rules.
+    pub(crate) fn network_limited(&self) -> Result<bool> {
+        if self.network().is_none() {
+            return Ok(true);
+        }
+        let table = self.script("exec /usr/bin/cat /proc/net/route", &[], None, 30);
+        let found = table.ok().and_then(|(_, out)| network::routes_in(&out));
+        Ok(found == Some(self.wanted_routes()?))
+    }
+
+    /// Remove the guest's networks, except `keep`. The engine refuses while a
+    /// container uses one.
+    pub(crate) fn remove_networks(&self, keep: Option<&str>) {
+        if self.engine != Engine::Podman {
+            return;
+        }
+        let filter = format!("label={LABEL_ENV}={}", self.env.name);
+        let list = [
+            "network",
+            "ls",
+            "--filter",
+            &filter,
+            "--format",
+            "{{.Name}}",
+        ];
+        let Ok((_, names)) = self.run(&list, 30) else {
+            return;
+        };
+        for name in names.lines().map(str::trim) {
+            if !name.is_empty() && Some(name) != keep {
+                let _ = self.run(&["network", "rm", name], 30);
+            }
+        }
     }
 
     fn service_file(&self) -> PathBuf {
@@ -689,6 +851,9 @@ impl<'a> Guest<'a> {
         self.create_args()?;
         self.ready_image()?;
         self.ready_seccomp()?;
+        if self.network_routes()?.is_none() {
+            self.ready_network()?;
+        }
         let prepared = self.volume_present()?;
         if prepared {
             self.prepare_home()?;
@@ -1156,6 +1321,7 @@ mod tests {
                 pids_limit: None,
                 git_guard: false,
                 no_nested_containers: false,
+                network: Default::default(),
                 projects: vec![Project {
                     path: "/src/app".into(),
                     name: "app".into(),

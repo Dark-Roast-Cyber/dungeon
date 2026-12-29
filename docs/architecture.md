@@ -128,12 +128,11 @@ service and an SSH tunnel's `cat`, plus the agents `/api/session/active` reports
 
 ## Container options
 
-Security and network create arguments are fixed (see
+Security create arguments are fixed (see
 [container settings](../SECURITY.md#container-settings)). There is no SELinux label
-or network field, and `config.json` and `defaults.json` reject unknown fields.
-Private labeling ([#49](https://github.com/Dark-Roast-Cyber/dungeon/issues/49)) and
-`offline`/`restricted` networking ([#31](https://github.com/Dark-Roast-Cyber/dungeon/issues/31))
-are deferred, not implemented. The optional `pids_limit`, `git_guard` and
+field, and `config.json` and `defaults.json` reject unknown fields.
+Private labeling ([#49](https://github.com/Dark-Roast-Cyber/dungeon/issues/49))
+is deferred, not implemented. The optional `pids_limit`, `git_guard` and
 `no_nested_containers` fields (`init --pids-limit`, `--git-guard`, `--no-nested-containers`)
 only narrow the guest and are off by default. A future option that changes containment must fail closed:
 
@@ -148,6 +147,20 @@ only narrow the guest and are off by default. A future option that changes conta
 - shown in `status` as requested and effective;
 - documented as available only after live validation is recorded in
   [validation](validation.md).
+
+### Network limits
+
+The `network` field ([what it covers](../SECURITY.md#network-limits)) is turned into a list of
+IPv4 routes by `src/network.rs`, which does no I/O. `engine.rs` makes a Podman network
+`dungeon-NAME-net-HASH` with those routes, no default route and `isolate=strict`, without which
+the guest could reach containers on Podman's other networks. HASH covers the rules, so changing them
+changes the create arguments and needs a reload. This computer's addresses are not part of it:
+a laptop changing networks should not ask for a restart. A stopped guest whose network no
+longer fits is made again on the next start, and `status` reports a running one.
+
+Routes are used because Podman keeps them with the network and applies them at each start. A
+firewall in the guest's network namespace would be gone after a restart by the engine, and a proxy
+would need a process of its own.
 
 ## Windows
 

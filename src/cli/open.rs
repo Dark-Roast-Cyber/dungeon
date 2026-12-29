@@ -100,6 +100,7 @@ pub(super) fn new_env(
             pids_limit: None,
             git_guard: false,
             no_nested_containers: false,
+            network: Default::default(),
             projects: vec![],
             opencode_import: vec![],
             opencode_config: Some(ConfigMode::Follow),

@@ -11,6 +11,7 @@ mod status;
 
 use crate::engine::{Engine, EngineChoice, Guest, State};
 use crate::env::{Config, ConfigMode, Defaults, Env, Harness, Mode, SCHEMA};
+use crate::network::{Network, Range};
 use crate::paths::guest_home;
 use crate::{Error, Result, copy, import, ssh, ui};
 use args::*;
@@ -88,6 +89,7 @@ pub(crate) fn run() -> Result<i32> {
             yes,
         } => share(&name, &path, folder.as_deref(), read_only, yes),
         Cmd::Unshare { path } => unshare(&name, &path),
+        Cmd::Network(change) => network(&name, change),
         Cmd::Init {
             engine,
             projects,
@@ -470,6 +472,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         | Cmd::Unshare { .. }
         | Cmd::Help { .. }
         | Cmd::Completion { .. }
+        | Cmd::Network(_)
         | Cmd::Import { .. } => unreachable!(),
     }
 }

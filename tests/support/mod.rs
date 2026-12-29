@@ -31,6 +31,19 @@ case "$1" in
       create) echo "$4" | sed 's/^dev.dungeon.env=//' > "$s/volume" ;;
       rm) rm "$s/volume" ;;
     esac ;;
+  network)
+    for name in "$@"; do :; done
+    case "$2" in
+      create)
+        [ ! -e "$s/net.$name" ] || exit 125
+        printf '%s\n' "$@" > "$s/network-args"
+        echo "$4|$(sed -n 's/^--route=\(.*\),.*/\1/p' "$s/network-args")" | sed 's/^dev.dungeon.env=//' > "$s/net.$name" ;;
+      inspect) [ -e "$s/net.$name" ] || exit 125
+        case "$*" in *Subnets*) echo "10.89.9.0/24 10.89.9.1" ;; *) cat "$s/net.$name" ;; esac ;;
+      ls) for net in "$s"/net.*; do [ ! -e "$net" ] || echo "${net##*/net.}"; done ;;
+      rm) [ ! -e "$s/container" ] || ! grep -qx -- "--network=$name" "$s/create-args" || exit 2
+        rm "$s/net.$name" ;;
+    esac ;;
   container) [ -e "$s/container" ] && cat "$s/container" ;;
   create)
     printf '%s\n' "$@" > "$s/create-args"
@@ -43,6 +56,15 @@ case "$1" in
   exec)
     case "$*" in
       *'echo "self $$"'*) echo "self 90"; cat "$s/sessions" 2>/dev/null || true ;;
+      *"/proc/net/route"*)
+        echo "Iface Destination Gateway Flags RefCnt Use Metric Mask"
+        [ ! -e "$s/network-ignored" ] || echo "eth0 00000000 0109590A 0003 0 0 0 00000000"
+        sed 's/.*|//' "$s/net.$(sed -n 's/^--network=//p' "$s/create-args")" | while IFS=./ read -r a b c d bits; do
+          [ -n "$a" ] || continue
+          mask=$(( bits ? (0xffffffff << (32 - bits)) & 0xffffffff : 0 ))
+          printf 'eth0 %02X%02X%02X%02X 0109590A 0003 0 0 0 %02X%02X%02X%02X\n' "$d" "$c" "$b" "$a" \
+            $((mask & 255)) $((mask >> 8 & 255)) $((mask >> 16 & 255)) $((mask >> 24))
+        done ;;
       *"unshare --user"*) [ ! -e "$s/nesting-works" ] || exit 4 ;;
       *"service stop"*) ;;
       *"service restart"*|*"service start"*) [ ! -e "$s/service-failed" ] ;;
@@ -202,6 +224,15 @@ impl Fixture {
 
     pub fn read(&self, name: &str) -> String {
         fs::read_to_string(self.fake.join(name)).unwrap_or_default()
+    }
+
+    /// The names of the engine's networks.
+    pub fn networks(&self) -> Vec<String> {
+        let files = fs::read_dir(&self.fake).unwrap();
+        files
+            .filter_map(|f| f.unwrap().file_name().into_string().ok())
+            .filter_map(|f| f.strip_prefix("net.").map(String::from))
+            .collect()
     }
 
     pub fn env_dir(&self) -> PathBuf {

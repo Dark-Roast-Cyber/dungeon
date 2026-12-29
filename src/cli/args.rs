@@ -96,6 +96,40 @@ pub(super) struct Limits {
     pub(super) no_nested_containers: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(super) enum Switch {
+    #[value(alias = "true", alias = "yes")]
+    On,
+    #[value(alias = "false", alias = "no")]
+    Off,
+}
+
+// Not a doc comment, as for `Limits`.
+#[derive(clap::Args)]
+pub(super) struct NetworkArgs {
+    /// Servers on this computer. Those listening only on 127.0.0.1 are never reachable
+    #[arg(long, value_enum)]
+    pub(super) localhost: Option<Switch>,
+    /// Other devices near you: private, VPN (Tailscale) and link-local addresses
+    #[arg(long, value_enum)]
+    pub(super) local_network: Option<Switch>,
+    /// Everything else. Agents need it to work and to be installed
+    #[arg(long, value_enum)]
+    pub(super) internet: Option<Switch>,
+    /// Always allow an IPv4 address or range (repeatable)
+    #[arg(long, value_name = "ADDRESS")]
+    pub(super) allow: Vec<Range>,
+    /// Never allow an IPv4 address or range (repeatable)
+    #[arg(long, value_name = "ADDRESS")]
+    pub(super) block: Vec<Range>,
+    /// Take an address or range off both lists (repeatable)
+    #[arg(long, value_name = "ADDRESS")]
+    pub(super) remove: Vec<Range>,
+    /// Start again from no limits, before applying the other options
+    #[arg(long)]
+    pub(super) reset: bool,
+}
+
 #[derive(Subcommand)]
 pub(super) enum Cmd {
     /// Share a folder with the dungeon, read/write unless --read-only
@@ -127,6 +161,17 @@ pub(super) enum Cmd {
         #[arg(add = ArgValueCandidates::new(shared_folders), value_parser = inside::folder_argument)]
         path: String,
     },
+    /// Show or choose what the dungeon can reach on the network
+    #[command(
+        after_help = "Without options it shows the current settings. Changing them restarts the dungeon.\n\
+                      Blocked addresses win over allowed ones, and both win over the three settings.\n\n\
+                      Examples:\n\
+                      \x20 dungeon network --localhost off --local-network off    only the internet\n\
+                      \x20 dungeon network --allow 192.168.1.50                   that computer as well\n\
+                      \x20 dungeon network --block 203.0.113.0/24                 never these\n\
+                      \x20 dungeon network --reset                                no limits"
+    )]
+    Network(NetworkArgs),
     /// Use this dungeon from apps and terminals on this or another computer
     #[command(
         after_help = "Related: `dungeon ssh` opens a shell, `dungeon code` opens VS Code, `dungeon tunnel PORT`\n\

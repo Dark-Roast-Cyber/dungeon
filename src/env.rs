@@ -2,6 +2,7 @@
 //! Nothing here is read from a project checkout.
 
 use crate::engine::Engine;
+use crate::network::Network;
 use crate::paths::{
     check_project_path, free_in_guest, guest_home, host_home, real_folder, root, safe_path_text,
     user_home, write_private,
@@ -144,6 +145,10 @@ pub(crate) struct Config {
     /// need (`init --no-nested-containers`). Off by default: Codex needs them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) no_nested_containers: bool,
+    /// What the dungeon may reach (`dungeon network`). Absent: everything the
+    /// engine's own network does.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub(crate) network: Network,
     #[serde(default)]
     pub(crate) projects: Vec<Project>,
     /// Reviewed top-level OpenCode entries mounted read-only from the private snapshot.
@@ -165,6 +170,10 @@ pub(crate) struct Config {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub(crate) connect_offered: bool,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 impl Config {
@@ -377,6 +386,18 @@ impl Env {
         }
         if let Some(image) = &self.config.image {
             validate_image(image)?;
+        }
+        let network = &self.config.network;
+        if !network.is_open() && self.config.engine != Engine::Podman {
+            return Err(Error::new(
+                "network limits need Podman, and this dungeon uses Docker, which has no way to keep them across restarts",
+            ));
+        }
+        if network.allow.len() + network.block.len() > crate::network::MAX_ENTRIES {
+            return Err(Error::new(format!(
+                "at most {} addresses and ranges can be allowed or blocked. Combine some into larger ranges",
+                crate::network::MAX_ENTRIES
+            )));
         }
         let mut names = std::collections::BTreeSet::new();
         for project in &self.config.projects {
@@ -716,6 +737,7 @@ mod tests {
                 pids_limit: None,
                 git_guard: false,
                 no_nested_containers: false,
+                network: Network::default(),
                 projects,
                 opencode_import: vec![],
                 opencode_config: None,
