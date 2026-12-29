@@ -687,6 +687,12 @@ fn network_limits_that_do_not_hold_stop_the_dungeon() {
     assert!(f.read("container").starts_with("exited|"));
     fs::remove_file(f.fake.join("network-ignored")).unwrap();
 
+    // Neither is it left running when its routes cannot be compared.
+    fs::write(f.fake.join("network-unknown"), "").unwrap();
+    assert!(f.err(&["up"]).contains("could not confirm its network"));
+    assert!(f.read("container").starts_with("exited|"));
+    fs::remove_file(f.fake.join("network-unknown")).unwrap();
+
     // A network that no longer fits is made again with a stopped dungeon.
     let file = format!("net.{}", f.networks()[0]);
     let network = f.read(&file);
@@ -696,6 +702,7 @@ fn network_limits_that_do_not_hold_stop_the_dungeon() {
     // While it runs, status says so.
     fs::write(f.fake.join(&file), "default|8.0.0.0/7\n").unwrap();
     assert!(f.ok(&["status"]).contains("not in effect"));
+    assert!(f.ok(&["status", "-v"]).contains("not in effect"));
 
     // Nothing left to install from: say so before npm tries for minutes.
     f.ok(&["stop"]);
@@ -726,6 +733,31 @@ fn network_limits_are_refused_where_they_cannot_be_kept() {
             .contains("Names such as")
     );
     assert!(f.err(&["network", "--block", "::1"]).contains("IPv4"));
+
+    // Limits for every dungeon stop one that cannot have them from being made.
+    let g = Fixture::new();
+    g.set("[network]\nblock = [\"1.0.0.0/8\"]\n");
+    let said = g.err(&["init", "--engine", "docker", "--ssh-port", "42999"]);
+    assert!(
+        said.contains("need Podman") && said.contains("config edit"),
+        "{said}"
+    );
+    assert!(!g.env_dir().exists());
+
+    // An interrupted attempt leaves a network without limits, which is never used.
+    let g = Fixture::new();
+    g.init();
+    g.ok(&["network", "--internet", "off", "--local-network", "off"]);
+    g.ok(&["network", "--localhost", "off"]);
+    let trial = g.fake.join("net.dungeon-default-net-0-trial");
+    fs::write(&trial, "default|\n").unwrap();
+    g.ok(&["up"]);
+    assert!(!trial.exists());
+    let args = g.read("network-args");
+    assert!(
+        args.contains("--opt=no_default_route=1") && !args.contains("trial"),
+        "{args}"
+    );
 
     // Someone else's network of that name is left alone.
     let f = Fixture::new();
@@ -1991,7 +2023,14 @@ fn share_and_unshare_apply_at_once_unless_work_is_running() {
     fs::create_dir(f.root.join("work/lib/sub")).unwrap();
     let part = f.err(&["unshare", &format!("{lib}/sub")]);
     assert!(part.contains("shared as a whole"), "{part}");
-    f.ok(&["unshare", &lib]);
+    // A restart would apply the waiting change too, so without a terminal it waits.
+    let waits = f.ok(&["unshare", &lib]);
+    assert!(
+        waits.contains("Other changes are waiting") && waits.contains("Not in effect yet"),
+        "{waits}"
+    );
+    assert!(f.read("create-args").contains("dst=/workspace/lib"));
+    f.ok(&["reload", "-y"]);
     let args = f.read("create-args");
     assert!(args.contains("dst=/workspace/app") && !args.contains("dst=/workspace/lib"));
     assert!(Path::new(&lib).is_dir());
@@ -2120,6 +2159,68 @@ fn a_settings_file_that_cannot_be_trusted_stops_commands_but_not_its_editor() {
     fs::remove_file(f.settings()).unwrap();
     std::os::unix::fs::symlink(&target, f.settings()).unwrap();
     assert!(f.err(&["up"]).contains("does not follow links"));
+}
+
+#[test]
+fn no_other_command_applies_looser_limits_unseen() {
+    let f = Fixture::new();
+    f.set("agent = \"claude\"\n[limits]\npids_limit = 4096\n");
+    f.ok(&["-d", "default", "--yes"]);
+    let (app, lib) = (f.work("app"), f.work("lib"));
+    f.set("agent = \"claude\"\n");
+    let limited = || f.read("create-args").contains("--pids-limit=4096");
+    for change in [
+        vec!["share", app.as_str(), "-y"],
+        vec!["unshare", app.as_str()],
+        vec!["network", "--localhost", "off"],
+    ] {
+        let said = f.ok(&change);
+        assert!(limited(), "{change:?}: {said}");
+    }
+    // Opening an agent shows them first; --yes accepts what it shows.
+    let said = f.ok(&["--yes", &lib]);
+    assert!(
+        said.contains("Other changes are waiting") && said.contains("pids-limit"),
+        "{said}"
+    );
+    assert!(!limited() && f.read("create-args").contains("dst=/workspace/lib"));
+}
+
+#[test]
+fn settings_are_checked_and_kept_whatever_way_a_dungeon_is_chosen() {
+    let f = Fixture::new();
+    f.set("[limit]\n");
+    let out = f.run_in(&["list"], "work/app", &[("DUNGEON_ENV", "x")]);
+    assert!(!out.status.success());
+
+    // Not text at all: the editor still has to open it.
+    fs::write(f.settings(), b"agent = \"\xff\"\n").unwrap();
+    assert!(f.err(&["list"]).contains("config.toml"));
+    f.ok(&["config", "edit"]);
+
+    // Commands at the same time do not undo each other's changes.
+    f.set("");
+    let ranges: Vec<String> = (1..9).map(|n| format!("10.0.0.{n}")).collect();
+    std::thread::scope(|scope| {
+        for (n, range) in ranges.iter().enumerate() {
+            let (f, name) = (&f, format!("d{n}"));
+            scope.spawn(move || f.ok(&["-d", &name, "network", "--block", range]));
+        }
+    });
+    let text = fs::read_to_string(f.settings()).unwrap();
+    for range in &ranges {
+        assert!(text.contains(&format!("block = [\"{range}\"]")), "{text}");
+    }
+
+    // An unrelated change leaves an empty list and its explanation alone.
+    let kept = "[dungeon.d0.network]\n# until the printer is approved\nallow = [] # reviewed\n";
+    f.set(kept);
+    f.ok(&["-d", "d0", "network", "--localhost", "off"]);
+    let text = fs::read_to_string(f.settings()).unwrap();
+    assert!(text.starts_with(kept), "{text}");
+    f.ok(&["-d", "d0", "network", "--reset"]);
+    let text = fs::read_to_string(f.settings()).unwrap();
+    assert!(!text.contains("d0"), "{text}");
 }
 
 #[test]

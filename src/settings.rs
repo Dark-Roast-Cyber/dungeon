@@ -4,7 +4,7 @@
 
 use crate::env::{Harness, validate_image, validate_name};
 use crate::network::{MAX_ENTRIES, Network, Range};
-use crate::paths::{root, user_home, write_private};
+use crate::paths::{private_dir, root, user_home, write_private};
 use crate::{Error, Result};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -86,24 +86,51 @@ pub(crate) fn path() -> Result<PathBuf> {
     Ok(root()?.join("config.toml"))
 }
 
-/// The file's text, `None` without one. A link is refused: it may lead into a
-/// shared folder, where an agent could change its own limits.
-fn read() -> Result<Option<String>> {
+/// Whether there is a file. A link is refused: it may lead into a shared folder,
+/// where an agent could change its own limits.
+fn present() -> Result<bool> {
     let path = path()?;
     match path.symlink_metadata() {
-        Err(e) if e.kind() == NotFound => return import_defaults(),
-        Err(e) => return Err(e.into()),
-        Ok(meta) if !meta.is_file() => {
-            return Err(Error::new(format!(
-                "{} is not a regular file. Dungeon does not follow links there, because an agent could change the file one leads to",
-                path.display()
-            )));
-        }
-        Ok(_) => {}
+        Ok(meta) if meta.is_file() => Ok(true),
+        Ok(_) => Err(Error::new(format!(
+            "{} is not a regular file. Dungeon does not follow links there, because an agent could change the file one leads to",
+            path.display()
+        ))),
+        Err(e) if e.kind() == NotFound => Ok(false),
+        Err(e) => Err(e.into()),
     }
+}
+
+fn read() -> Result<Option<String>> {
+    if !present()? {
+        return Ok(None);
+    }
+    let path = path()?;
     fs::read_to_string(&path)
         .map(Some)
         .map_err(|e| Error::new(format!("{}: {e}", path.display())))
+}
+
+/// The file's text, `None` without one, after moving an older file here.
+fn read_or_import() -> Result<Option<String>> {
+    match read()? {
+        None if root()?.join("defaults.json").exists() => {
+            let _lock = lock()?;
+            // Another command may have moved it by now.
+            read()?.map_or_else(import_defaults, |text| Ok(Some(text)))
+        }
+        text => Ok(text),
+    }
+}
+
+/// Held while the file is read, changed and written, so that of two commands
+/// neither undoes the other's change.
+fn lock() -> Result<fs::File> {
+    let root = root()?;
+    private_dir(&root)?;
+    let file = fs::File::create(root.join("config.lock"))?;
+    file.lock()?;
+    Ok(file)
 }
 
 fn parse(text: &str) -> Result<Settings> {
@@ -121,7 +148,7 @@ fn parse(text: &str) -> Result<Settings> {
 
 impl Settings {
     pub(crate) fn load() -> Result<Self> {
-        read()?.map_or_else(|| Ok(Self::default()), |text| parse(&text))
+        read_or_import()?.map_or_else(|| Ok(Self::default()), |text| parse(&text))
     }
 
     fn validate(&self) -> Result<()> {
@@ -149,10 +176,13 @@ impl Settings {
         for name in self.dungeon.keys() {
             validate_name(name)?;
         }
+        let mut folders = BTreeMap::new();
         for key in self.folder.keys() {
-            if !expand(key).is_absolute() {
+            let path = absolute(key)
+                .ok_or_else(|| Error::new(format!("folder {key:?} must start with / or ~/")))?;
+            if let Some(other) = folders.insert(path, key) {
                 return Err(Error::new(format!(
-                    "folder {key:?} must start with / or ~/"
+                    "folders {other:?} and {key:?} are the same. Put their settings together"
                 )));
             }
         }
@@ -170,7 +200,9 @@ impl Settings {
         let closest = dir.and_then(|dir| {
             self.folder
                 .iter()
-                .map(|(key, folder)| (expand(key), folder))
+                .map(|(key, folder)| (real(key), folder))
+                // Of two that lead to one folder, the first, as when saving.
+                .rev()
                 .filter(|(path, _)| dir.starts_with(path))
                 .max_by_key(|(path, _)| path.components().count())
         });
@@ -228,33 +260,43 @@ impl Settings {
     }
 }
 
-/// A `folder` key as a real path, like the ones it is compared with.
-fn expand(key: &str) -> PathBuf {
-    let path = match key.strip_prefix('~') {
-        Some("") => user_home().to_path_buf(),
-        Some(rest) if rest.starts_with('/') => user_home().join(&rest[1..]),
-        _ => PathBuf::from(key),
-    };
+/// The path a `folder` key means. Only its text counts here, so what is in a shared
+/// folder cannot make the file invalid.
+fn absolute(key: &str) -> Option<PathBuf> {
+    match key.strip_prefix('~') {
+        Some("") => Some(user_home().to_path_buf()),
+        Some(rest) => Some(user_home().join(rest.strip_prefix('/')?)),
+        None => key.starts_with('/').then(|| PathBuf::from(key)),
+    }
+}
+
+/// The same without links, like the folders it is compared with.
+fn real(key: &str) -> PathBuf {
+    let path = absolute(key).unwrap_or_default();
     path.canonicalize().unwrap_or(path)
 }
 
-/// Write the file with every setting explained, if there is none.
+/// Write the file with every setting explained, if there is none. One that is
+/// there may be unreadable: its editor is how to correct that.
 pub(crate) fn ensure_file() -> Result<PathBuf> {
-    if read()?.is_none() {
-        write_private(&path()?, TEMPLATE.as_bytes())?;
+    if !present()? && read_or_import()?.is_none() {
+        let _lock = lock()?;
+        if !present()? {
+            write_private(&path()?, TEMPLATE.as_bytes())?;
+        }
     }
     path()
 }
 
 pub(crate) fn set_agent(agent: Harness) -> Result<()> {
-    edit(|doc| {
+    edit(|_, doc| {
         fill_in(doc, "agent");
         set(doc.as_table_mut(), "agent", Some(agent.command().into()))
     })
 }
 
 pub(crate) fn set_default_dungeon(name: &str) -> Result<()> {
-    edit(|doc| {
+    edit(|_, doc| {
         fill_in(doc, "default_dungeon");
         set(doc.as_table_mut(), "default_dungeon", Some(name.into()))
     })
@@ -262,37 +304,43 @@ pub(crate) fn set_default_dungeon(name: &str) -> Result<()> {
 
 /// Make `name` the dungeon for `dir`, under the key that already means it.
 pub(crate) fn set_folder_dungeon(dir: &Path, name: &str) -> Result<()> {
-    let known = Settings::load()?
-        .folder
-        .into_keys()
-        .find(|key| expand(key) == dir);
-    let key = match (known, dir.strip_prefix(user_home())) {
-        (Some(key), _) => key,
-        (None, Ok(rest)) => format!("~/{}", rest.display()),
-        (None, Err(_)) => dir.display().to_string(),
-    };
-    edit(|doc| {
-        set(
-            section(doc, &["folder", &key])?,
-            "dungeon",
-            Some(name.into()),
-        )
+    edit(|settings, doc| {
+        let known = settings.folder.keys().find(|key| real(key) == dir);
+        let key = match (known, dir.strip_prefix(user_home())) {
+            (Some(key), _) => key.clone(),
+            (None, Ok(rest)) => format!("~/{}", rest.display()),
+            (None, Err(_)) => dir.display().to_string(),
+        };
+        let table = section(doc, &["folder", &key])?;
+        set(table, "dungeon", Some(name.into()))
     })
 }
 
-/// Replace what one dungeon does differently on the network.
-pub(crate) fn set_network(name: &str, choice: &NetworkChoice) -> Result<()> {
-    edit(|doc| {
+/// Change what one dungeon does differently on the network. `change` gets the
+/// settings as they are now and may refuse.
+pub(crate) fn set_network(
+    name: &str,
+    change: impl FnOnce(&Settings) -> Result<NetworkChoice>,
+) -> Result<()> {
+    edit(|settings, doc| {
+        let own = settings.dungeon.get(name).map(|own| own.network.clone());
+        let choice = change(settings)?;
+        if choice == own.unwrap_or_default() {
+            return Ok(());
+        }
         let table = section(doc, &["dungeon", name, "network"])?;
-        set(table, "localhost", choice.localhost.map(Value::from))?;
-        set(
-            table,
-            "local_network",
-            choice.local_network.map(Value::from),
-        )?;
-        set(table, "internet", choice.internet.map(Value::from))?;
+        for (key, value) in [
+            ("localhost", choice.localhost),
+            ("local_network", choice.local_network),
+            ("internet", choice.internet),
+        ] {
+            set(table, key, value.map(Value::from))?;
+        }
         set_list(table, "allow", &choice.allow)?;
         set_list(table, "block", &choice.block)?;
+        if choice == NetworkChoice::default() {
+            section(doc, &["dungeon", name])?.remove("network");
+        }
         prune(doc, name);
         Ok(())
     })
@@ -303,7 +351,7 @@ pub(crate) fn add_limits(name: &str, choice: &LimitsChoice) -> Result<()> {
     if *choice == LimitsChoice::default() {
         return Ok(());
     }
-    edit(|doc| {
+    edit(|_, doc| {
         let table = section(doc, &["dungeon", name, "limits"])?;
         let pids = choice.pids_limit.map(|n| Value::from(i64::from(n)));
         for (key, value) in [
@@ -325,48 +373,44 @@ pub(crate) fn add_limits(name: &str, choice: &LimitsChoice) -> Result<()> {
 /// Drop everything about a deleted dungeon, so plain `dungeon` does not make it
 /// again. True when something changed.
 pub(crate) fn forget(name: &str) -> Result<bool> {
-    let settings = Settings::load()?;
-    let named = |dungeon: &Option<String>| dungeon.as_deref() == Some(name);
-    let folders: Vec<&String> = settings
-        .folder
-        .iter()
-        .filter(|(_, folder)| named(&folder.dungeon))
-        .map(|(key, _)| key)
-        .collect();
-    let default = named(&settings.default_dungeon);
-    if folders.is_empty() && !default && !settings.dungeon.contains_key(name) {
-        return Ok(false);
-    }
-    edit(|doc| {
-        if default {
+    let mut found = false;
+    edit(|settings, doc| {
+        let named = |dungeon: &Option<String>| dungeon.as_deref() == Some(name);
+        if named(&settings.default_dungeon) {
             doc.remove("default_dungeon");
+            found = true;
         }
-        if let Some(dungeons) = doc.get_mut("dungeon").and_then(Item::as_table_like_mut) {
-            dungeons.remove(name);
+        if settings.dungeon.contains_key(name) {
+            section(doc, &["dungeon"])?.remove(name);
+            remove_if_empty(doc.as_table_mut(), "dungeon");
+            found = true;
         }
-        for key in folders {
+        for (key, _) in settings.folder.iter().filter(|(_, f)| named(&f.dungeon)) {
             section(doc, &["folder", key])?.remove("dungeon");
-            if section(doc, &["folder", key])?.is_empty() {
-                section(doc, &["folder"])?.remove(key);
-            }
-        }
-        for part in ["dungeon", "folder"] {
-            remove_if_empty(doc.as_table_mut(), part);
+            remove_if_empty(section(doc, &["folder"])?, key);
+            remove_if_empty(doc.as_table_mut(), "folder");
+            found = true;
         }
         Ok(())
     })?;
-    Ok(true)
+    Ok(found)
 }
 
-/// Change the file, or a new one, and save it only if it still makes sense.
-fn edit(change: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Result<()> {
-    let text = read()?.unwrap_or_else(|| TEMPLATE.into());
-    parse(&text)?;
-    let mut doc: DocumentMut = text.parse().map_err(|e| Error::new(format!("{e}")))?;
-    change(&mut doc)?;
-    let text = doc.to_string();
-    parse(&text)?;
-    write_private(&path()?, text.as_bytes())
+/// Change the file, or a new one. It is saved only if that changes anything and
+/// the result still makes sense.
+fn edit(change: impl FnOnce(&Settings, &mut DocumentMut) -> Result<()>) -> Result<()> {
+    read_or_import()?;
+    let _lock = lock()?;
+    let old = read()?.unwrap_or_else(|| TEMPLATE.into());
+    let settings = parse(&old)?;
+    let mut doc: DocumentMut = old.parse().map_err(|e| Error::new(format!("{e}")))?;
+    change(&settings, &mut doc)?;
+    let new = doc.to_string();
+    if new == old {
+        return Ok(());
+    }
+    parse(&new)?;
+    write_private(&path()?, new.as_bytes())
 }
 
 /// Turn the template's `# key = "example"` into a setting, so a new value takes its
@@ -450,8 +494,13 @@ fn set(table: &mut dyn TableLike, key: &str, value: Option<Value>) -> Result<()>
 
 /// Add and remove entries one by one, so comments beside the others stay.
 fn set_list(table: &mut dyn TableLike, key: &str, wanted: &[Range]) -> Result<()> {
+    let empty = |item: &Item| item.as_array().is_some_and(|list| list.is_empty());
     if wanted.is_empty() {
-        return set(table, key, None);
+        // One written as `[]` may have a comment that says why.
+        if !table.get(key).is_some_and(empty) {
+            table.remove(key);
+        }
+        return Ok(());
     }
     if !table.contains_key(key) {
         set(table, key, Some(Array::new().into()))?;
@@ -674,6 +723,10 @@ mod tests {
             "[dungeon.Bad_Name.network]\ninternet = false",
             "[dungeon.work]\ninternet = false",
             "[folder.\"src/app\"]\nagent = \"claude\"",
+            // There from anywhere, so only the text can tell.
+            "[folder.\".\"]\nagent = \"claude\"",
+            "[folder.\"~other/app\"]\nagent = \"claude\"",
+            "[folder.\"/src/app\"]\n[folder.\"/src/app/\"]",
             "agent = \"vim\"",
         ] {
             assert!(parse(bad).is_err(), "{bad}");

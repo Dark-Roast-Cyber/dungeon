@@ -22,20 +22,15 @@ pub(super) fn network(name: &str, change: NetworkArgs) -> Result<i32> {
     } else {
         new_env(name, None, settings.image.clone(), None)?
     };
-    let own = settings
-        .dungeon
-        .get(name)
-        .map(|own| own.network.clone())
-        .unwrap_or_default();
-    let new = apply(&own, &settings.network, &change)?;
-    let before = std::mem::replace(
-        &mut env.network,
-        settings.with_network(name, &new).network(name),
-    );
-    env.check_network()?;
-    if new != own {
-        settings::set_network(name, &new)?;
-    }
+    let drifted = drifted(&env)?;
+    let before = env.network.clone();
+    settings::set_network(name, |settings| {
+        let own = settings.dungeon.get(name).map(|own| own.network.clone());
+        let new = apply(&own.unwrap_or_default(), &settings.network, &change)?;
+        env.network = settings.with_network(name, &new).network(name);
+        env.check_network()?;
+        Ok(new)
+    })?;
     if existed && env.network == before {
         ui::ok(&format!("It can already reach {}.", before.describe()));
         note_unapplied(&env)?;
@@ -52,7 +47,7 @@ pub(super) fn network(name: &str, change: NetworkArgs) -> Result<i32> {
         created(&env);
     }
     let done = format!("Dungeon {name:?} can reach {}.", env.network.describe());
-    apply_sharing(&env, &done)?;
+    apply_sharing(&env, drifted, &done)?;
     Ok(0)
 }
 

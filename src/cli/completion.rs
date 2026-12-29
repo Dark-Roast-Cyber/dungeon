@@ -181,7 +181,7 @@ pub(super) fn projects_here(copies: bool) -> Vec<crate::env::Project> {
         .find(|pair| ["-d", "-e", "--dungeon", "--env"].contains(&pair[0].as_str()))
         .map(|pair| pair[1].clone());
     let env = typed
-        .map_or_else(|| implicit_name(None), Ok)
+        .map_or_else(|| Ok(implicit_name(&Settings::load()?, None)), Ok)
         .and_then(|name| Env::load(&name));
     let projects = env.map(|env| env.config.projects).unwrap_or_default();
     projects

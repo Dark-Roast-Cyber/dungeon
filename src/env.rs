@@ -282,13 +282,18 @@ impl Env {
         if self.network.is_open() || self.config.engine == Engine::Podman {
             return Ok(());
         }
-        Err(Error::new(format!(
-            "network limits need Podman, and dungeon {:?} uses Docker, which has no way to keep them across restarts. Lift them for this dungeon with {}",
-            self.name,
+        // The command cannot take an address off the list for every dungeon.
+        let lift = if self.network.block.is_empty() && self.dir.exists() {
             crate::cli::hint(
                 &self.name,
-                "network --localhost on --local-network on --internet on"
+                "network --localhost on --local-network on --internet on",
             )
+        } else {
+            "`dungeon config edit`".into()
+        };
+        Err(Error::new(format!(
+            "network limits need Podman, and dungeon {:?} uses Docker, which has no way to keep them across restarts. Lift them for this dungeon with {lift}",
+            self.name
         )))
     }
 

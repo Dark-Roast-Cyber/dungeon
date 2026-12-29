@@ -57,6 +57,7 @@ case "$1" in
     case "$*" in
       *'echo "self $$"'*) echo "self 90"; cat "$s/sessions" 2>/dev/null || true ;;
       *"/proc/net/route"*)
+        [ ! -e "$s/network-unknown" ] || exit 1
         echo "Iface Destination Gateway Flags RefCnt Use Metric Mask"
         [ ! -e "$s/network-ignored" ] || echo "eth0 00000000 0109590A 0003 0 0 0 00000000"
         sed 's/.*|//' "$s/net.$(sed -n 's/^--network=//p' "$s/create-args")" | while IFS=./ read -r a b c d bits; do

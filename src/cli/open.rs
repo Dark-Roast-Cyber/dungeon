@@ -8,16 +8,10 @@ pub(super) fn apply_import(env: &Env, yes: bool) -> Result<()> {
     use std::io::IsTerminal;
     let guest = Guest::new(env);
     let recreate = ui::command(&hint(&env.name, "reload"));
-    if guest.state()?.0 == State::Absent {
+    let (state, spec) = guest.state()?;
+    if state == State::Absent {
         eprintln!("The dungeon uses them when it starts.");
-    } else if !yes
-        && std::io::stdin().is_terminal()
-        && approve_stop(
-            false,
-            &guest.sessions()?,
-            "Type yes to restart the dungeon now: ",
-        )?
-    {
+    } else if !yes && std::io::stdin().is_terminal() && approve_drift(&guest, &spec, false)? {
         guest.replace()?;
         ui::ok(&format!(
             "Restarted dungeon {:?}. Reconnect any open apps.",
@@ -172,6 +166,7 @@ pub(super) fn create(
         None => Settings::load()?.image,
     };
     let mut env = new_env(name, engine, image, ssh_port)?;
+    env.check_network()?;
     for path in &projects {
         env.add_project(path, None, Mode::Live)?;
     }
@@ -239,6 +234,12 @@ pub(super) fn open(
         Env::load(name)?
     } else {
         new_env(name, None, chosen.image.clone(), None)?
+    };
+    let drifted = if existed {
+        drifted(&env)?
+    } else {
+        env.check_network()?;
+        false
     };
     if let Some(image) = chosen.image.as_ref().filter(|_| existed)
         && env.config.image.as_ref() != Some(image)
@@ -380,8 +381,16 @@ pub(super) fn open(
 
     let guest = Guest::new(&env);
     let mut keep = false;
-    if state != State::Absent && !approved {
-        if recreate {
+    if state != State::Absent && drifted && approved {
+        ui::warn("Other changes are waiting for a restart too.");
+        if !approve_drift(&guest, &spec, yes)? {
+            return Err(Error::new(format!(
+                "the folder is not in the dungeon until it restarts. Restart it with {}",
+                hint(name, "reload")
+            )));
+        }
+    } else if state != State::Absent && !approved {
+        if recreate && !drifted {
             // The new OpenCode snapshot was approved; stopping work was not.
             recreate = approve_stop(
                 true,

@@ -219,6 +219,28 @@ pub(super) fn list() -> Result<i32> {
     Ok(0)
 }
 
+/// What limits the dungeon, and whether the running guest really has it.
+fn limits(guest: &Guest<'_>, running: bool) -> Result<Vec<(&'static str, String)>> {
+    let env = guest.env;
+    let mut rows = vec![];
+    if !env.network.is_open() {
+        let mut text = env.network.describe();
+        if running && !guest.network_limited()? {
+            let fix = hint(&env.name, "reload");
+            text.push_str(&format!(" (not in effect; fix it with {fix})"));
+        }
+        rows.push(("Network", text));
+    }
+    if env.limits.no_nested_containers {
+        let mut text = String::from("no containers or sandboxes of its own");
+        if running && !guest.nesting_blocked() {
+            text.push_str(" (not in effect)");
+        }
+        rows.push(("Limits", text));
+    }
+    Ok(rows)
+}
+
 /// One line per fact, then the one next step that matters most.
 pub(super) fn status(guest: &Guest<'_>) -> Result<i32> {
     let env = guest.env;
@@ -256,34 +278,8 @@ pub(super) fn status(guest: &Guest<'_>) -> Result<i32> {
     if env.config.projects.is_empty() {
         row("Shares", "nothing");
     }
-    let rules = &env.network;
-    if !rules.is_open() {
-        let missing = running && !guest.network_limited()?;
-        row(
-            "Network",
-            &format!(
-                "{}{}",
-                rules.describe(),
-                if missing {
-                    format!(
-                        " (not in effect; fix it with {})",
-                        hint(&env.name, "reload")
-                    )
-                } else {
-                    String::new()
-                }
-            ),
-        );
-    }
-    if env.limits.no_nested_containers {
-        let missing = running && !guest.nesting_blocked();
-        row(
-            "Limits",
-            &format!(
-                "no containers or sandboxes of its own{}",
-                if missing { " (not in effect)" } else { "" }
-            ),
-        );
+    for (label, text) in limits(guest, running)? {
+        row(label, &text);
     }
     let mut sign_in = None;
     let mut reachable = true;
@@ -538,6 +534,9 @@ pub(super) fn status_details(guest: &Guest<'_>) -> Result<i32> {
             env.guest_path(project),
             project.mode.describe()
         );
+    }
+    for (label, text) in limits(guest, state == State::Running)? {
+        println!("{label:<12} {text}");
     }
     let imported = if env.config.opencode_import.is_empty() {
         "nothing copied in".to_string()

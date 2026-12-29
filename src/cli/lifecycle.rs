@@ -200,11 +200,18 @@ pub(super) fn restart(guest: &Guest<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Say so when the container still has older settings than the saved ones.
-pub(super) fn note_unapplied(env: &Env) -> Result<()> {
+/// Whether the container still has other settings than the saved ones. Asked before
+/// a command changes some itself, so that its restart does not apply others unseen.
+/// Settings that cannot be used now, such as for a folder being unshared, count.
+pub(super) fn drifted(env: &Env) -> Result<bool> {
     let guest = Guest::new(env);
     let (state, spec) = guest.state()?;
-    if state != State::Absent && spec != guest.spec()? {
+    Ok(state != State::Absent && guest.spec().map_or(true, |wanted| wanted != spec))
+}
+
+/// Say so when the container still has older settings than the saved ones.
+pub(super) fn note_unapplied(env: &Env) -> Result<()> {
+    if drifted(env)? {
         ui::note(&format!(
             "the running dungeon does not have all saved changes yet. Apply them with {}.",
             hint(&env.name, "reload")

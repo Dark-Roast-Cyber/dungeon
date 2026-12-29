@@ -56,7 +56,8 @@ pub(crate) fn run() -> Result<i32> {
     {
         return edit_settings();
     }
-    let implicit = implicit_name(cli.path.as_deref())?;
+    // Before anything else, so that a mistake in it stops every other command.
+    let implicit = implicit_name(&Settings::load()?, cli.path.as_deref());
     let _ = NAMED.set(cli.dungeon.is_some());
     let name = cli.dungeon.unwrap_or_else(|| implicit.clone());
     let _ = IMPLICIT.set(implicit);
@@ -233,9 +234,9 @@ static NAMED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 /// Without `-d`: `DUNGEON_ENV`, then the one `config.toml` names for
 /// PATH or the working directory, then the only dungeon there is, then
 /// `default`. Project files are not read.
-fn implicit_name(path: Option<&Path>) -> Result<String> {
+fn implicit_name(settings: &Settings, path: Option<&Path>) -> String {
     if let Ok(name) = std::env::var("DUNGEON_ENV") {
-        return Ok(name);
+        return name;
     }
     let dir = match path {
         Some(path) => std::fs::canonicalize(path).ok(),
@@ -243,9 +244,7 @@ fn implicit_name(path: Option<&Path>) -> Result<String> {
             .ok()
             .and_then(|p| std::fs::canonicalize(p).ok()),
     };
-    Ok(fallback_name(
-        Settings::load()?.at(dir.as_deref()).dungeon.as_deref(),
-    ))
+    fallback_name(settings.at(dir.as_deref()).dungeon.as_deref())
 }
 
 fn fallback_name(chosen: Option<&str>) -> String {

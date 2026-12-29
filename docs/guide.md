@@ -370,7 +370,8 @@ agent = "claude"
 - **Limits belong to dungeons.** Folders in one dungeon share its limits. A project that needs
   its own gets its own dungeon.
 - **Nothing changes by itself.** A dungeon that exists keeps its limits until you run
-  `dungeon reload`. `dungeon status` shows what would change, and `dungeon network` where each
+  `dungeon reload`. If another command, such as `share`, needs a restart, it shows these changes
+  too and asks. `dungeon status` shows what would change, and `dungeon network` where each
   network setting comes from.
 - **Mistakes stop Dungeon.** A misspelled setting is an error, not ignored. Only
   `dungeon config edit` works until it is corrected.

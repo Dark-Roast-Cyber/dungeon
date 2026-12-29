@@ -4,7 +4,8 @@ use super::*;
 
 /// Apply approved sharing now. Running work is stopped only after a typed `yes`;
 /// otherwise the change waits for the next `reload`. `done` is said only once true.
-pub(super) fn apply_sharing(env: &Env, done: &str) -> Result<()> {
+/// If the dungeon had `drifted` before, the other changes are shown and asked about.
+pub(super) fn apply_sharing(env: &Env, drifted: bool, done: &str) -> Result<()> {
     let pending = || {
         ui::warn(&format!(
             "Not in effect yet: the dungeon keeps its old access until it restarts. Restart it with {}.",
@@ -12,21 +13,24 @@ pub(super) fn apply_sharing(env: &Env, done: &str) -> Result<()> {
         ));
     };
     let guest = Guest::new(env);
-    if guest.state()?.0 == State::Absent {
+    let (state, spec) = guest.state()?;
+    if state == State::Absent {
         ui::ok(done);
         ui::note(&format!("start the dungeon with {}.", hint(&env.name, "")));
         return Ok(());
     }
-    let sessions = guest.sessions()?;
-    let now = if sessions.is_empty() {
-        true
+    let now = if drifted {
+        ui::warn("Other changes are waiting for a restart too.");
+        approve_drift(&guest, &spec, false)?
     } else {
-        interactive()
-            && approve_stop(
-                true,
-                &sessions,
-                "Type yes to stop this work and restart the dungeon: ",
-            )?
+        let sessions = guest.sessions()?;
+        sessions.is_empty()
+            || interactive()
+                && approve_stop(
+                    true,
+                    &sessions,
+                    "Type yes to stop this work and restart the dungeon: ",
+                )?
     };
     if now {
         restart(&guest).inspect_err(|_| pending())?;
@@ -57,6 +61,8 @@ pub(super) fn share(
         let image = Settings::load()?.at(Some(&path)).image;
         new_env(name, None, image, None)?
     };
+    env.check_network()?;
+    let drifted = drifted(&env)?;
     let shown = crate::paths::tilde(&path);
     if env.shared_mode(&path) == Some(mode) {
         ui::ok(&format!(
@@ -89,7 +95,11 @@ pub(super) fn share(
     if !existed {
         created(&env);
     }
-    apply_sharing(&env, &format!("Shared {shown} ({}).", mode.access()))?;
+    apply_sharing(
+        &env,
+        drifted,
+        &format!("Shared {shown} ({}).", mode.access()),
+    )?;
     Ok(0)
 }
 
@@ -123,13 +133,14 @@ pub(super) fn unshare(name: &str, target: &str) -> Result<i32> {
             hint(name, &format!("discard {}", found.name))
         )));
     }
+    let drifted = drifted(&env)?;
     let removed = env.config.projects.remove(index);
     env.save()?;
     let done = format!(
         "Stopped sharing {}. Your files stay as they are.",
         crate::paths::tilde(&removed.path)
     );
-    apply_sharing(&env, &done)?;
+    apply_sharing(&env, drifted, &done)?;
     Ok(0)
 }
 
