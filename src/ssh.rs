@@ -1,5 +1,6 @@
 //! Loopback, key-only SSH: one private client key per environment, a pinned
-//! guest host key, and a private ssh_config. Host `~/.ssh` is never modified.
+//! guest host key, and a private ssh_config. In the host's `~/.ssh` only `authorized_keys`
+//! is ever changed, when another computer is connected (`let_through`).
 
 use crate::engine::{Guest, capture, exit_code};
 use crate::env::Env;
@@ -24,9 +25,13 @@ pub(crate) fn alias(env: &Env) -> String {
 /// The SSH name that says which computer too: `dungeon-NAME.COMPUTER`. A dungeon's name
 /// has no dots, so the two parts cannot be confused.
 pub(crate) fn name(env: &Env) -> String {
+    name_of(&env.name)
+}
+
+pub(crate) fn name_of(dungeon: &str) -> String {
     match computer() {
-        Some(computer) => format!("{}.{computer}", alias(env)),
-        None => alias(env),
+        Some(computer) => format!("dungeon-{dungeon}.{computer}"),
+        None => format!("dungeon-{dungeon}"),
     }
 }
 
@@ -266,6 +271,47 @@ pub(crate) fn authorize(env: &Env, key: &PublicKey) -> Result<bool> {
     keys.push('\n');
     write_private(&env.dir.join("extra_keys"), keys.as_bytes())?;
     Ok(true)
+}
+
+/// Forget one additional key; false if it was not there.
+pub(crate) fn forget(env: &Env, key: &PublicKey) -> Result<bool> {
+    let keys = extra_keys(env)?;
+    let kept: String = keys
+        .split_inclusive('\n')
+        .filter(|line| line.trim_end() != key.line)
+        .collect();
+    write_private(&env.dir.join("extra_keys"), kept.as_bytes())?;
+    Ok(kept.len() != keys.len())
+}
+
+/// Change this user's `authorized_keys`; `None` from `change` leaves it alone.
+fn edit_logins(change: impl FnOnce(&str) -> Result<Option<String>>) -> Result<()> {
+    let file = crate::paths::home()?.join(".ssh/authorized_keys");
+    // It may be a link into someone's dotfiles, which has to stay one.
+    let file = std::fs::canonicalize(&file).unwrap_or(file);
+    let text = match std::fs::read_to_string(&file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        result => result?,
+    };
+    match change(&text)? {
+        Some(text) => write_private(&file, text.as_bytes()),
+        None => Ok(()),
+    }
+}
+
+/// Let `key` through this computer's own SSH server, to this dungeon only.
+pub(crate) fn let_through(env: &Env, key: &PublicKey) -> Result<()> {
+    edit_logins(|text| crate::access::add(text, &key.line, &env.name, env.config.ssh_port))
+}
+
+/// Undo `let_through` for one key, or for all of this dungeon's.
+pub(crate) fn shut_out(env: &Env, key: Option<&PublicKey>) -> Result<()> {
+    edit_logins(|text| {
+        Ok(match key {
+            Some(key) => crate::access::remove_key(text, &key.line),
+            None => crate::access::remove_dungeon(text, &env.name, env.config.ssh_port),
+        })
+    })
 }
 
 const HAS_KEY: &str = r#"grep -qxF -- "$1" "$HOME/.dungeon/authorized_keys""#;

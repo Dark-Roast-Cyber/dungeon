@@ -111,22 +111,36 @@ On another computer (macOS, Linux, or Git Bash on Windows), the line fetches a s
 script from this host over SSH and runs it. To read the script first, run
 `dungeon connect remote --script` here. The script:
 
-1. sends that computer's Ed25519 public key to the dungeon through this host's
-   SSH server, creating a key there first if it has none,
-2. checks that the computer can log in to this host without a password, which desktop
-   apps need. If not, it offers to add the key to your account here with `ssh-copy-id`.
-   That key then opens your whole account on this host, not only the dungeon,
-3. writes `dungeon-NAME.COMPUTER.conf` and `.known_hosts` in its `~/.ssh` and
-   adds one `Include` line to `~/.ssh/config`.
+1. makes an SSH key there for this dungeon only, `~/.ssh/dungeon-NAME.COMPUTER.key`. It
+   has no passphrase, because desktop apps cannot type one,
+2. sends the public half here with your normal login. The dungeon accepts it, and one line
+   in `~/.ssh/authorized_keys` lets it through this host's SSH server to that dungeon. The
+   key cannot open a shell, run commands, copy files or reach anything else on this host,
+3. writes `dungeon-NAME.COMPUTER.conf` and `.known_hosts` in its `~/.ssh`, adds one
+   `Include` line to `~/.ssh/config` and tests the login,
+4. offers to set up the desktop apps it finds, and changes nothing unless you type `yes`:
+
+   | App | What it does |
+   | --- | --- |
+   | Claude Desktop | Adds the connection to `~/.claude/settings.json`, after saving a copy as `settings.json.before-dungeon` |
+   | VS Code | Installs the Remote - SSH extension if it is missing |
+   | OpenCode Desktop | Copies the name, for you to paste under **Add SSH server** |
+   | ChatGPT Desktop | Nothing: it lists the name under **Settings > Connections**, where you turn it on |
 
 If that computer already uses the name for a dungeon elsewhere, it stops and says so.
 On the dungeon's own computer the short `dungeon-NAME` works as well.
 
 It tries this host's DNS name first, if it has one that resolves back to it, and
 then its IP address. The dungeon's own SSH port stays on host loopback. Running it again is safe,
-and refreshes the port and host key. To undo it, delete the two files there and run
-`dungeon -d NAME key --clear-extra` here, which revokes every added key. If you let it
-add the key to your account, also remove that line from `~/.ssh/authorized_keys` here.
+and refreshes the port and host key.
+
+To disconnect a computer, run `dungeon -d NAME connect remote --undo` here and paste its
+line there. It revokes the key and removes what was set up. `key --clear-extra` and
+`destroy` here also revoke the keys of all connected computers.
+
+Computers connected before this version used their own SSH key, which may open your whole
+account here. Paste the new line on them, then run `key --clear-extra` here, paste the line
+once more, and remove their old lines from `~/.ssh/authorized_keys` if you added any.
 
 Connecting starts the dungeon if needed. It never shares folders or signs in to a
 provider. If the dungeon does not exist, `dungeon connect` on a terminal offers to create
@@ -329,9 +343,9 @@ What differs from Linux:
   line to `.ssh\config`. There is nothing to paste.
 - **From another computer.** `dungeon connect remote` works as on Linux and goes through
   Windows' own SSH server, which you turn on under **Settings > System > Optional
-  features > OpenSSH Server**. Keep Dungeon in a folder without spaces in its path. If you
-  allow it, the other computer's key is added to your Windows account; for administrators
-  Windows keeps those keys in `C:\ProgramData\ssh\administrators_authorized_keys`.
+  features > OpenSSH Server**. Keep Dungeon in a folder without spaces in its path. The
+  other computer logs in twice, once for the dungeon and once to let its key through your
+  Windows account to that dungeon; for administrators Windows keeps those keys in `C:\ProgramData\ssh\administrators_authorized_keys`.
 - **Tab completion.** `dungeon completion install` prints two lines to run in PowerShell.
 
 To remove everything, including all dungeons and any code kept in that distribution:

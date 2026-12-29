@@ -40,8 +40,8 @@ pub(crate) const DISTRO: &str = "dungeon";
 /// First argument of the Linux program when `dungeon.exe` starts it.
 pub(crate) const FLAG: &str = "--from-windows";
 
-/// Option of `dungeon.exe` with which `connect remote` lets another computer's key log
-/// in to this Windows account.
+/// Option of `dungeon.exe` with which `connect remote` lets another computer's key pass
+/// through this Windows account: NAME PORT of the dungeon, or --remove.
 pub(crate) const ALLOW_LOGIN: &str = "--allow-login";
 
 /// Facts about the Windows computer, among `Request::vars`.

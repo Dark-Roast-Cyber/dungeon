@@ -368,20 +368,39 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         Cmd::Key {
             rotate,
             add,
+            via_host,
+            remove,
             clear_extra,
         } => {
+            if let Some(file) = remove {
+                let key = named_key(&file)?;
+                let known = ssh::forget(env, &key)?;
+                ssh::shut_out(env, Some(&key))?;
+                if known {
+                    refresh_access(&guest, None)?;
+                } else {
+                    eprintln!("Key {} was not allowed.", key.fingerprint);
+                }
+                return Ok(0);
+            }
             if let Some(Some(file)) = &add
                 && file == Path::new("-")
             {
                 let key = ssh::read_public_key_stdin()?;
                 ssh::ensure_key(env)?;
                 ssh::authorize(env, &key)?;
+                if via_host {
+                    ssh::let_through(env, &key)?;
+                }
                 refresh_access(&guest, Some(&key))?;
                 return Ok(0);
             }
             if let Some(file) = add {
                 let print_own = file.is_some();
                 let key = personal_key(env, file)?;
+                if via_host {
+                    ssh::let_through(env, &key)?;
+                }
                 return add_personal_key(&guest, &key, print_own);
             }
             if rotate {
@@ -391,6 +410,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             }
             if clear_extra {
                 crate::paths::write_private(&env.dir.join("extra_keys"), b"")?;
+                ssh::shut_out(env, None)?;
             }
             if rotate || clear_extra {
                 refresh_access(&guest, None)?;

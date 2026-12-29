@@ -1430,7 +1430,10 @@ fn connecting_starts_only_dungeons_that_exist_and_prints_what_to_paste() {
             "{} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQ9",
             ssh_name("work")
         )));
-        assert!(script.contains(" -d work key --add -\""), "{script}");
+        assert!(
+            script.contains(" -d work key --add - --via-host\""),
+            "{script}"
+        );
         let line = script.lines().find(|l| l.starts_with("for target in "));
         line.unwrap().to_string()
     };
@@ -1493,9 +1496,50 @@ fn connecting_starts_only_dungeons_that_exist_and_prints_what_to_paste() {
         "{local}"
     );
     assert!(
-        local.contains(&format!("$(ssh -n {} whoami)", ssh_name("work"))),
+        local.contains(&format!(
+            "$(ssh -n -o BatchMode=yes {} whoami)",
+            ssh_name("work")
+        )),
         "{local}"
     );
+}
+
+#[test]
+fn a_connected_computer_passes_through_to_one_dungeon_until_revoked() {
+    let f = Fixture::new();
+    f.init();
+    let logins = f.home.join(".ssh/authorized_keys");
+    fs::create_dir_all(f.home.join(".ssh")).unwrap();
+    fs::write(&logins, "ssh-rsa AAAAmine me").unwrap();
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g";
+    let file = f.home.join("laptop.pub");
+    fs::write(&file, format!("{key} laptop\n")).unwrap();
+    let file = file.to_str().unwrap();
+    let extra = || fs::read_to_string(f.env_dir().join("extra_keys")).unwrap();
+    let read = || fs::read_to_string(&logins).unwrap();
+
+    assert!(f.err(&["key", "--via-host"]).contains("--add"));
+    f.ok(&["key", "--add", file]);
+    assert_eq!(read(), "ssh-rsa AAAAmine me", "only with --via-host");
+    let ways: [&[&str]; 3] = [
+        &["key", "--remove", file],
+        &["key", "--clear-extra"],
+        &["destroy", "--yes"],
+    ];
+    for way in ways {
+        f.ok(&["key", "--add", file, "--via-host"]);
+        f.ok(&["key", "--add", file, "--via-host"]);
+        let text = read();
+        assert_eq!(text.lines().count(), 2, "{text}");
+        assert!(text.contains("permitopen=\"127.0.0.1:42999\""), "{text}");
+        assert!(extra().contains(key));
+        f.ok(way);
+        assert_eq!(read(), "ssh-rsa AAAAmine me\n", "{way:?}");
+        assert!(way[0] == "destroy" || !extra().contains(key));
+    }
+    // The other computer can still be cleaned up, without asking this one for anything.
+    let script = f.ok(&["connect", "remote", "--undo"]);
+    assert!(script.contains("claude remove") && !script.contains("--remove -"));
 }
 
 #[test]

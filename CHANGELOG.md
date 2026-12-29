@@ -22,9 +22,13 @@
   again for the new name. The prompt shows it after the next `dungeon reload`.
 - `connect remote` prints one line to paste instead of a long block. The line fetches the
   setup script over SSH and runs it; `connect remote --script` shows the script.
-- The `connect remote` command checks that this host accepts the other computer's key
-  without a password, and offers to set that up. Before, it could say `Connected` while
-  desktop apps could not connect.
+- Each connected computer gets an SSH key of its own for each dungeon. On this host that key
+  only passes through to the dungeon; before, desktop apps needed a key that opened your whole
+  account. To move a connected computer over, see the
+  [guide](docs/guide.md#connect-apps-and-other-computers).
+- Connecting offers to set up Claude Desktop, VS Code and OpenCode Desktop on that computer.
+  `connect remote --undo` and `connect local --undo` disconnect it again, and
+  `key --remove FILE.pub` revokes one key.
 - `config boot` now works with Podman before 5.8, whose restart service skips dungeons.
 - Clearer messages for a cancelled sign-in, an agent that is not installed, a folder that
   does not exist, and a key that is not Ed25519.

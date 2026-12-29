@@ -323,6 +323,18 @@ pub(super) enum Cmd {
             conflicts_with_all = ["rotate", "clear_extra"]
         )]
         add: Option<Option<PathBuf>>,
+        /// With --add: also let the key through this computer's SSH server, to this
+        /// dungeon only. `connect remote` uses this
+        #[arg(long, requires = "add")]
+        via_host: bool,
+        /// Revoke one additional key; `-` reads it from standard input
+        #[arg(
+            long,
+            value_name = "FILE.pub",
+            value_parser = path_argument(),
+            conflicts_with_all = ["rotate", "add", "clear_extra"]
+        )]
+        remove: Option<PathBuf>,
         /// Revoke all additional keys, keeping Dungeon's key
         #[arg(long, conflicts_with = "rotate")]
         clear_extra: bool,
@@ -404,10 +416,17 @@ pub(super) enum ConnectCmd {
         /// Print the setup script itself, which that line fetches and runs
         #[arg(long)]
         script: bool,
+        /// Instead, disconnect a computer: revoke its key and remove what was set up
+        #[arg(long)]
+        undo: bool,
     },
     /// This computer: print one command that sets up SSH here and shows how to open
     /// each agent
-    Local,
+    Local {
+        /// Instead, remove this dungeon from the apps that were set up
+        #[arg(long)]
+        undo: bool,
+    },
 }
 
 #[derive(Subcommand)]

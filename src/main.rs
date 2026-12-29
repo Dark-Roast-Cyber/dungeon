@@ -1,5 +1,5 @@
 //! Entry point, shared error type and print macros. Linux and macOS build everything;
-//! Windows builds only `windows/`.
+//! Windows builds only `windows/` and `access.rs`.
 
 use std::io::Write;
 
@@ -28,7 +28,8 @@ macro_rules! eprintln {
     ($($arg:tt)*) => { crate::print_to(std::io::stderr(), format_args!("{}\n", format_args!($($arg)*))) };
 }
 
-// `dungeon.exe` is only `windows/`; the rest needs Linux (or builds on macOS).
+// `dungeon.exe` is only `windows/` and `access.rs`; the rest needs Linux (or builds on macOS).
+mod access;
 #[cfg(unix)]
 mod boot;
 #[cfg(unix)]

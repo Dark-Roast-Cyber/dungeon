@@ -498,6 +498,7 @@ pub(super) fn destroy(guest: &Guest<'_>, yes: bool) -> Result<i32> {
     }
     guest.remove_container()?;
     guest.remove_volume()?;
+    ssh::shut_out(env, None)?;
     std::fs::remove_dir_all(&env.dir)?;
     crate::windows::ssh::refresh();
     ui::ok(&format!("Deleted dungeon {:?}.", env.name));

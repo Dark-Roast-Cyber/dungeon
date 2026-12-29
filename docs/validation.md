@@ -41,11 +41,12 @@ does not apply.
 ### Reaching a dungeon from another computer
 
 `connect remote`, pasted there, followed by that system's own `ssh`. Since 2026-12-28 it
-prints one line that fetches the script; only the row that says so used that line.
+prints one line that fetches the script, and since 2026-12-29 each computer gets its own key;
+only the Linux row has tried both.
 
 | From | To a Linux host | To a Windows host |
 | --- | --- | --- |
-| Linux | 2026-12-28, a container without an SSH key, twice, with the one line; 2026-12-26, a host with passwords | 2026-12-27, a container |
+| Linux | 2026-12-29, a container, twice, with the one line, its own key and `--undo` | 2026-12-27, a container |
 | macOS 27.2 | 2026-12-26 | No |
 | Windows 11, Git Bash | 2026-12-26 | No |
 
@@ -55,7 +56,7 @@ prints one line that fetches the script; only the row that says so used that lin
 | --- | --- |
 | OpenCode in a terminal | Works, 2026-12-28 |
 | Claude Code and Codex in a terminal | Open to their sign-in screens, 2026-12-22 |
-| OpenCode Desktop, Claude Desktop, ChatGPT Desktop, VS Code | Not tried. Only their SSH connection was |
+| OpenCode Desktop, Claude Desktop, ChatGPT Desktop, VS Code | Not tried. Only their SSH connection was, and editing a copy of Claude's settings on macOS |
 
 ## Not tried anywhere
 

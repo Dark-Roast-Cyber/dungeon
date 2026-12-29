@@ -135,7 +135,7 @@ fn connect_sets_up_ssh_for_windows_programs_and_keeps_it_current() {
     for part in [
         "for target in me@192.0.2.7; do",
         r#""C:\apps\dungeon.exe -d default key --add -""#,
-        r#"ssh "$jump" "C:\apps\dungeon.exe --allow-login""#,
+        r#"ssh "$jump" "C:\apps\dungeon.exe --allow-login default "#,
     ] {
         assert!(script.contains(part), "{part}: {script}");
     }

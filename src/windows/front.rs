@@ -75,11 +75,22 @@ pub(crate) fn run() -> Result<i32> {
         front.keep_awake()?;
         return Ok(0);
     }
-    if args == [ALLOW_LOGIN] {
+    if let [flag, to @ ..] = &args[..]
+        && flag == ALLOW_LOGIN
+    {
+        let to = match to {
+            [name, port] => Some((
+                name.as_str(),
+                port.parse().map_err(|_| Error::new("no port"))?,
+            )),
+            [remove] if remove == "--remove" => None,
+            _ => return Err(Error::new("expected NAME PORT or --remove")),
+        };
         let data = folder("ProgramData")?.join("ssh");
         let mut key = String::new();
         std::io::stdin().read_line(&mut key)?;
-        return super::allow_login::allow_login(&key, &system, &data, &folder("USERPROFILE")?);
+        let home = folder("USERPROFILE")?;
+        return super::allow_login::allow_login(&key, to, &system, &data, &home);
     }
     if std::env::var_os(COMPLETE).is_some() {
         // Pressing Tab must not set anything up.

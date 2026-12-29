@@ -5,11 +5,18 @@ use super::*;
 /// The menu, in order: where the apps run, its label, and answers besides the number.
 const PLACES: [(ConnectCmd, &str, &[&str]); 2] = [
     (
-        ConnectCmd::Remote { script: false },
+        ConnectCmd::Remote {
+            script: false,
+            undo: false,
+        },
         "Another computer",
         &["remote", "another"],
     ),
-    (ConnectCmd::Local, "This computer", &["local", "this"]),
+    (
+        ConnectCmd::Local { undo: false },
+        "This computer",
+        &["local", "this"],
+    ),
 ];
 
 fn show_places() -> [&'static [&'static str]; 2] {
@@ -57,6 +64,13 @@ pub(super) fn choose_public_key(name: &str, authorized: &str) -> Result<ssh::Pub
 pub(super) fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
     use std::io::IsTerminal;
     let existed = exists(name)?;
+    match to {
+        Some(ConnectCmd::Remote { undo: true, script }) => {
+            return disconnect(name, existed, true, script);
+        }
+        Some(ConnectCmd::Local { undo: true }) => return disconnect(name, existed, false, true),
+        _ => {}
+    }
     let terminal = std::io::stdin().is_terminal();
     if !existed && (to.is_some() || !terminal) {
         return Err(Error::new(format!(
@@ -101,13 +115,24 @@ pub(super) fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
 
 fn set_up(guest: &Guest<'_>, to: ConnectCmd, folder: &str) -> Result<i32> {
     match to {
-        ConnectCmd::Local if crate::windows::home().is_some() => connect_windows(guest.env, folder),
-        ConnectCmd::Local => connect_computer(guest, false, folder),
-        ConnectCmd::Remote { script: false } => connect_computer(guest, true, folder),
-        ConnectCmd::Remote { script: true } => {
+        ConnectCmd::Local { .. } if crate::windows::home().is_some() => {
+            connect_windows(guest.env, folder)
+        }
+        ConnectCmd::Local { .. } => connect_computer(guest, false, folder),
+        ConnectCmd::Remote { script: false, .. } => connect_computer(guest, true, folder),
+        ConnectCmd::Remote { script: true, .. } => {
             println!("{}", crate::remote::remote_script(guest.env, folder)?);
             Ok(0)
         }
+    }
+}
+
+/// The key in a file, or from standard input for `-`.
+pub(super) fn named_key(file: &Path) -> Result<ssh::PublicKey> {
+    if file == Path::new("-") {
+        ssh::read_public_key_stdin()
+    } else {
+        ssh::read_public_key(file)
     }
 }
 
@@ -232,7 +257,7 @@ pub(super) fn connect_computer(guest: &Guest<'_>, remote: bool, folder: &str) ->
     use std::io::Write;
     let env = guest.env;
     let (command, by_address) = if remote {
-        crate::remote::remote_lines(env)?
+        crate::remote::remote_lines(env, false)?
     } else {
         (crate::remote::local_command(env, folder)?, None)
     };
@@ -270,6 +295,30 @@ pub(super) fn connect_computer(guest: &Guest<'_>, remote: bool, folder: &str) ->
             "the terminal commands it shows need a newer version of this dungeon. Run {} once.",
             ui::command(&hint(&env.name, "reload"))
         ));
+    }
+    Ok(0)
+}
+
+/// Print what to paste to undo `connect`. It neither needs nor starts the dungeon, but a
+/// deleted one can no longer say how to reach this computer, so its script is printed.
+fn disconnect(name: &str, exists: bool, remote: bool, script: bool) -> Result<i32> {
+    let env = if exists { Some(Env::load(name)?) } else { None };
+    match &env {
+        Some(env) if remote && !script => {
+            ui::section("Paste this line");
+            eprintln!(
+                "Run it in a terminal on the computer to disconnect (on Windows, Git Bash).\n"
+            );
+            let (line, by_address) = crate::remote::remote_lines(env, true)?;
+            println!("{line}");
+            if let Some(line) = by_address {
+                eprintln!("\nIf that computer does not find the name, use the address:\n\n{line}");
+            }
+        }
+        env => println!(
+            "{}",
+            crate::remote::undo_script(name, remote, env.as_ref())?
+        ),
     }
     Ok(0)
 }

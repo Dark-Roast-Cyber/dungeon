@@ -7,6 +7,7 @@ on:
   pull_request:
     paths:
       - "src/windows/**"
+      - "src/access.rs"
       - ".github/workflows/windows-live.yml"
 
 permissions:
