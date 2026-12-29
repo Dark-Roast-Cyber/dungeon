@@ -552,7 +552,8 @@ impl<'a> Guest<'a> {
                     crate::cli::hint(&self.env.name, "reload")
                 )));
             }
-            if !self.network_limited()? {
+            // Not knowing is no better than not being limited.
+            if !self.network_limited().unwrap_or(false) {
                 self.down()?;
                 return Err(Error::new(format!(
                     "dungeon {:?} was stopped, because Dungeon could not confirm its network limits. Try {}, or use it without them after {}",
@@ -691,21 +692,24 @@ impl<'a> Guest<'a> {
             None => {}
         }
         let label = format!("{LABEL_ENV}={}", self.env.name);
-        let create = |more: &[String]| {
+        // Has no limits yet, so it never gets the name a container would use.
+        let trial = format!("{name}-trial");
+        self.remove_networks(None);
+        let create = |name: &str, more: &[String]| {
             let mut args = vec!["network", "create", "--label", &label];
             args.extend(more.iter().map(String::as_str));
-            args.push(&name);
+            args.push(name);
             self.checked(&args, 60, "create a network with limits")
         };
         // Routes name the gateway, so Podman first picks a subnet that is free here.
-        create(&[])?;
+        create(&trial, &[])?;
         let format = "{{range .Subnets}}{{.Subnet}} {{.Gateway}}{{end}}";
         let subnet = self.checked(
-            &["network", "inspect", "--format", format, &name],
+            &["network", "inspect", "--format", format, &trial],
             30,
             "describe the new network",
         );
-        self.checked(&["network", "rm", &name], 30, "prepare its network")?;
+        self.checked(&["network", "rm", &trial], 30, "prepare its network")?;
         let subnet = subnet?;
         let (subnet, gateway) = subnet.trim().split_once(' ').ok_or_else(|| {
             Error::new("Podman gave the dungeon's network no subnet, so it cannot be limited")
@@ -726,7 +730,7 @@ impl<'a> Guest<'a> {
                 .iter()
                 .map(|to| format!("--route={},{gateway}", to.cidr())),
         );
-        create(&args)?;
+        create(&name, &args)?;
         if self.network_routes()?.as_ref() == Some(&wanted) {
             return Ok(());
         }

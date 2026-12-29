@@ -675,6 +675,12 @@ fn network_limits_that_do_not_hold_stop_the_dungeon() {
     assert!(f.read("container").starts_with("exited|"));
     fs::remove_file(f.fake.join("network-ignored")).unwrap();
 
+    // Neither is it left running when its routes cannot be compared.
+    fs::write(f.fake.join("network-unknown"), "").unwrap();
+    assert!(f.err(&["up"]).contains("could not confirm its network"));
+    assert!(f.read("container").starts_with("exited|"));
+    fs::remove_file(f.fake.join("network-unknown")).unwrap();
+
     // A network that no longer fits is made again with a stopped dungeon.
     let file = format!("net.{}", f.networks()[0]);
     let network = f.read(&file);
@@ -713,6 +719,21 @@ fn network_limits_are_refused_where_they_cannot_be_kept() {
             .contains("Names such as")
     );
     assert!(f.err(&["network", "--block", "::1"]).contains("IPv4"));
+
+    // An interrupted attempt leaves a network without limits, which is never used.
+    let g = Fixture::new();
+    g.init();
+    g.ok(&["network", "--internet", "off", "--local-network", "off"]);
+    g.ok(&["network", "--localhost", "off"]);
+    let trial = g.fake.join("net.dungeon-default-net-0-trial");
+    fs::write(&trial, "default|\n").unwrap();
+    g.ok(&["up"]);
+    assert!(!trial.exists());
+    let args = g.read("network-args");
+    assert!(
+        args.contains("--opt=no_default_route=1") && !args.contains("trial"),
+        "{args}"
+    );
 
     // Someone else's network of that name is left alone.
     let f = Fixture::new();
