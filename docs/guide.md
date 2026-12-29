@@ -127,6 +127,13 @@ script from this host over SSH and runs it. To read the script first, run
    | OpenCode Desktop | Copies the name, for you to paste under **Add SSH server** |
    | ChatGPT Desktop | Nothing: it lists the name under **Settings > Connections**, where you turn it on |
 
+The offer lists only apps that are installed and still need something. To add one later:
+
+1. Install [Claude Desktop](https://claude.com/download) or
+   [VS Code](https://code.visualstudio.com/download). Open Claude once. For VS Code, check
+   that `code --version` works in a terminal.
+2. Paste the same line again and type `yes`.
+
 If that computer already uses the name for a dungeon elsewhere, it stops and says so.
 On the dungeon's own computer the short `dungeon-NAME` works as well.
 
