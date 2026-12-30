@@ -33,6 +33,8 @@ fn similar_command(word: &str) -> Option<String> {
         .map(|name| {
             let typos = if word.len() > 1 && name.starts_with(word) {
                 0
+            } else if swapped(word, name) {
+                1
             } else {
                 edits(word, name)
             };
@@ -42,6 +44,16 @@ fn similar_command(word: &str) -> Option<String> {
         .filter(|(typos, name)| *typos <= name.len() / 3)
         .min_by_key(|(typos, _)| *typos)
         .map(|(_, name)| name.to_string())
+}
+
+/// Whether the words differ only by two neighbours that changed places.
+fn swapped(a: &str, b: &str) -> bool {
+    let a: Vec<char> = a.chars().collect();
+    (1..a.len()).any(|i| {
+        let mut a = a.clone();
+        a.swap(i - 1, i);
+        a.into_iter().eq(b.chars())
+    })
 }
 
 /// Insertions, deletions and replacements between two words.

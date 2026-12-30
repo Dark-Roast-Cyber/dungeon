@@ -48,14 +48,6 @@ impl Mode {
             Mode::Copy => "private copy",
         }
     }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Mode::Live => "live",
-            Mode::Readonly => "readonly",
-            Mode::Copy => "copy",
-        }
-    }
 }
 
 #[derive(
@@ -314,7 +306,8 @@ impl Env {
         let dir = identity(&Self::dir_for(name)?);
         let config = Self::read(name)?.ok_or_else(|| {
             Error::new(format!(
-                "dungeon {name:?} does not exist. Create it with `dungeon -d {name}`, or see `dungeon list`"
+                "dungeon {name:?} does not exist. Create it with {}, or see `dungeon list`",
+                crate::cli::hint(name, "")
             ))
         })?;
         let mut env = Self::new(name, config)?;
@@ -685,22 +678,39 @@ impl Env {
         Ok(self.config.projects.last().expect("pushed"))
     }
 
-    /// Find a project by guest name, or by host path when that is unambiguous.
-    pub(crate) fn find_project(&self, target: &str) -> Result<usize> {
+    fn names(&self, projects: impl Iterator<Item = usize>) -> String {
+        let names: Vec<&str> = projects
+            .map(|i| self.config.projects[i].name.as_str())
+            .collect();
+        names.join(", ")
+    }
+
+    /// Find a project by guest name, or by host path. When a folder is both shared and
+    /// copied, `copy` says which one the command is about.
+    pub(crate) fn find_project(&self, target: &str, copy: bool) -> Result<usize> {
         if let Some(index) = self.config.projects.iter().position(|p| p.name == target) {
             return Ok(index);
         }
         let canonical = fs::canonicalize(target).unwrap_or_else(|_| PathBuf::from(target));
-        let matches: Vec<usize> = (0..self.config.projects.len())
+        let mut matches: Vec<usize> = (0..self.config.projects.len())
             .filter(|&i| self.config.projects[i].path == canonical)
             .collect();
+        let meant = |&i: &usize| (self.config.projects[i].mode == Mode::Copy) == copy;
+        if matches.iter().any(meant) {
+            matches.retain(meant);
+        }
         match matches.as_slice() {
             [index] => Ok(*index),
+            [] if self.config.projects.is_empty() => {
+                Err(Error::new("this dungeon has no shared folders"))
+            }
             [] => Err(Error::new(format!(
-                "{target:?} is not shared with this dungeon"
+                "{target:?} is not shared with this dungeon. It has: {}",
+                self.names(0..self.config.projects.len())
             ))),
-            _ => Err(Error::new(format!(
-                "{target:?} matches several shared folders or copies. Use its name from `dungeon list`"
+            several => Err(Error::new(format!(
+                "{target:?} is shared more than once. Use one of these names: {}",
+                self.names(several.iter().copied())
             ))),
         }
     }
