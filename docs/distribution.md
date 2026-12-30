@@ -10,10 +10,12 @@ that binary and must not reimplement configuration, lifecycle or SSH behavior.
   macOS (arm64, x64) and Windows x64 archives and a separate `SHA256SUMS`. Each
   Unix tar holds `dungeon`, `README.md` and `LICENSE`. The Windows zip also
   holds `dungeon-linux`, which `dungeon.exe` runs in WSL; 0.4.0 predates that and does
-  not work on Windows. Follow the [install instructions](../README.md#install) to verify
-  the checksum and avoid reusing a source install's `dungeon.source` receipt.
-  Without that receipt, `dungeon update self` refuses to rebuild the CLI.
-  Upgrade by installing a newer archive.
+  not work on Windows. After 0.4.1 the Linux program is static and runs on any distribution.
+- **Install script:** `scripts/install.sh` installs or upgrades the Linux archive in
+  `~/.local/bin`. It checks the archive against `SHA256SUMS`, which catches a bad download but not
+  a compromised release, and runs the program once before replacing the old one. It changes
+  nothing else and leaves source installs alone. Releases after 0.4.1 also carry a copy.
+  To switch from source to releases, remove `~/.local/bin/dungeon.source` first.
 - **Source:** `scripts/install-local.sh` builds with `cargo build --release --locked`
   and installs `dungeon` into `~/.local/bin`. It refuses to replace a different
   binary without `--replace`. It records the trusted checkout path next to the

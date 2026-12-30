@@ -53,6 +53,18 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
       - run: cargo build --release --locked
+        if: runner.os != 'Linux'
+      # One program for every distribution, old and new: it needs no system libraries.
+      - name: Build the Linux program
+        if: runner.os == 'Linux'
+        run: |
+          set -eu
+          target=x86_64-unknown-linux-musl
+          rustup target add "$target"
+          cargo build --release --locked --target "$target"
+          mkdir -p target/release
+          cp "target/$target/release/dungeon" target/release/dungeon
+          ! readelf -lW target/release/dungeon | grep INTERP
       - run: target/release/dungeon --version
         if: runner.os != 'Windows'
       - run: target\release\dungeon.exe --version
@@ -124,7 +136,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh release create "$GITHUB_REF_NAME" dist/* \
+          gh release create "$GITHUB_REF_NAME" dist/* scripts/install.sh \
             --verify-tag \
             --prerelease \
             --notes-file release-notes.md \

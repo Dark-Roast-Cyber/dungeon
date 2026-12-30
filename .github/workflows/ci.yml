@@ -24,6 +24,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - run: shellcheck --severity=warning scripts/*.sh
       - name: Optional terminal interface (tui)
         working-directory: tui
         run: |
@@ -104,6 +105,18 @@ jobs:
       - run: cargo clippy --locked -- -D warnings
         if: runner.os == 'Windows'
       - run: cargo build --release --locked
+        if: runner.os != 'Linux'
+      # One program for every distribution, old and new: it needs no system libraries.
+      - name: Build the Linux program
+        if: runner.os == 'Linux'
+        run: |
+          set -eu
+          target=x86_64-unknown-linux-musl
+          rustup target add "$target"
+          cargo build --release --locked --target "$target"
+          mkdir -p target/release
+          cp "target/$target/release/dungeon" target/release/dungeon
+          ! readelf -lW target/release/dungeon | grep INTERP
       - run: target/release/dungeon --version
         if: runner.os != 'Windows'
       - run: target\release\dungeon.exe --version
