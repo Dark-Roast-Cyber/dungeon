@@ -64,6 +64,36 @@ its own sandbox off, for example with `codex --sandbox danger-full-access`; the 
 is then all that contains it. Podman or Docker inside the dungeon stops working too. Docker dungeons have
 this limit anyway. See [what it does](../SECURITY.md#nested-containers).
 
+## Limit the network
+
+A dungeon can reach what your computer can: the internet, your local network and servers on
+this computer. With Podman you can turn each off:
+
+```sh
+dungeon network                                        # show the settings
+dungeon network --localhost off --local-network off    # only the internet
+dungeon network --allow 192.168.1.50                   # but this one, always
+dungeon network --block 203.0.113.0/24                 # and these never
+dungeon network --remove 192.168.1.50                  # take it off its list
+dungeon network --reset                                # no limits
+```
+
+A change restarts the dungeon. If work is running, Dungeon asks first or waits for the next
+`dungeon reload`. `dungeon status` shows the limits. To limit a dungeon before it first starts, run
+`dungeon -d NAME network ...` with a new name.
+
+- **localhost** means servers on this computer, at `host.containers.internal` in the dungeon. A
+  server must listen on more than `127.0.0.1`: for Ollama, set `OLLAMA_HOST=0.0.0.0`, which
+  also opens it to your local network unless a firewall stops that.
+- **internet off** also stops agents from being installed, updated, signed in and, unless their
+  model runs somewhere the dungeon can reach, from working. Names such as `example.com` stop working
+  unless you allow a DNS server's address.
+- Lists take IPv4 addresses and ranges, not names. A dungeon with limits has no IPv6.
+- Connecting to the dungeon, with `ssh`, `connect` or `tunnel`, works whatever the limits.
+
+The settings are in `config.json` as `"network": {"localhost": false, "allow": ["192.168.1.50"]}`.
+Docker dungeons cannot be limited. See [what this does not stop](../SECURITY.md#network-limits).
+
 ## Safe mode
 
 ```sh

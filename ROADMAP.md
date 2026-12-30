@@ -36,11 +36,10 @@ for host port conflicts ([#61](https://github.com/Dark-Roast-Cyber/dungeon/issue
    The controls guide and SELinux troubleshooting are in [SECURITY.md](SECURITY.md#container-settings).
    Revisit private labels for Dungeon-owned storage only after verifying
    persistence and engine support without changing host project labels.
-5. **Egress modes ([#31](https://github.com/Dark-Roast-Cyber/dungeon/issues/31), deferred).**
-   Open outbound stays the explicit default. `offline` waits until it fits
-   key-only loopback SSH and the setup, login and update lifecycle; `restricted`
-   waits for an enforceable engine contract without a proxy or policy language.
-   Both follow the [fail-closed option rules](docs/architecture.md#container-options).
+5. **Network limits ([#31](https://github.com/Dark-Roast-Cyber/dungeon/issues/31)).**
+   `dungeon network` limits addresses with Podman; open outbound stays the default. Open:
+   Docker, defaults for new dungeons in `defaults.json`, and a check on Windows. Limits by site
+   name would need a proxy and are not planned.
 6. **Claude Code / Codex static imports.** Only after a per-harness audit of
    native write paths and a review against the [security boundary](SECURITY.md).
 

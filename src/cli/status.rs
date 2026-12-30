@@ -256,6 +256,25 @@ pub(super) fn status(guest: &Guest<'_>) -> Result<i32> {
     if env.config.projects.is_empty() {
         row("Shares", "nothing");
     }
+    let rules = &env.config.network;
+    if !rules.is_open() {
+        let missing = running && !guest.network_limited()?;
+        row(
+            "Network",
+            &format!(
+                "{}{}",
+                rules.describe(),
+                if missing {
+                    format!(
+                        " (not in effect; fix it with {})",
+                        hint(&env.name, "reload")
+                    )
+                } else {
+                    String::new()
+                }
+            ),
+        );
+    }
     if env.config.no_nested_containers {
         let missing = running && !guest.nesting_blocked();
         row(

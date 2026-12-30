@@ -7,7 +7,7 @@ use super::*;
 pub(super) fn apply_sharing(env: &Env, done: &str) -> Result<()> {
     let pending = || {
         ui::warn(&format!(
-            "Not in effect yet: until it restarts, the dungeon can reach the same folders as before. Restart it with {}.",
+            "Not in effect yet: the dungeon keeps its old access until it restarts. Restart it with {}.",
             hint(&env.name, "reload")
         ));
     };
@@ -39,6 +39,100 @@ pub(super) fn apply_sharing(env: &Env, done: &str) -> Result<()> {
         pending();
     }
     Ok(())
+}
+
+/// `dungeon network`: show the rules, or change and apply them. The options say
+/// exactly what changes, so only stopping work is asked about.
+pub(super) fn network(name: &str, change: NetworkArgs) -> Result<i32> {
+    let NetworkArgs {
+        localhost,
+        local_network,
+        internet,
+        allow,
+        block,
+        remove,
+        reset,
+    } = change;
+    let asked = reset
+        || [localhost, local_network, internet]
+            .iter()
+            .any(Option::is_some)
+        || [&allow, &block, &remove]
+            .iter()
+            .any(|list| !list.is_empty());
+    let mut env = if exists(name)? || !asked {
+        Env::load(name)?
+    } else {
+        new_env(name, None, Defaults::load()?.image, None)?
+    };
+    if !asked {
+        let rules = &env.config.network;
+        for (label, on) in [
+            ("localhost", rules.localhost),
+            ("local-network", rules.local_network),
+            ("internet", rules.internet),
+        ] {
+            println!("{label:<14} {}", if on { "on" } else { "off" });
+        }
+        for (label, list) in [("allow", &rules.allow), ("block", &rules.block)] {
+            for range in list {
+                println!("{label:<14} {range}");
+            }
+        }
+        println!("It can reach {}.", rules.describe());
+        note_unapplied(&env)?;
+        return Ok(0);
+    }
+    let mut rules = if reset {
+        Network::default()
+    } else {
+        env.config.network.clone()
+    };
+    for (setting, switch) in [
+        (&mut rules.localhost, localhost),
+        (&mut rules.local_network, local_network),
+        (&mut rules.internet, internet),
+    ] {
+        if let Some(switch) = switch {
+            *setting = switch == Switch::On;
+        }
+    }
+    // An address is on one list only: the one it was put on last.
+    let without = |list: &mut Vec<Range>, gone: &[Range]| list.retain(|r| !gone.contains(r));
+    for list in [&mut rules.allow, &mut rules.block] {
+        without(list, &remove);
+        without(list, &allow);
+        without(list, &block);
+    }
+    rules.allow.extend(allow);
+    rules.block.extend(block);
+    for list in [&mut rules.allow, &mut rules.block] {
+        list.sort();
+        list.dedup();
+    }
+    if exists(name)? && rules == env.config.network {
+        ui::ok(&format!("It can already reach {}.", rules.describe()));
+        note_unapplied(&env)?;
+        return Ok(0);
+    }
+    if !rules.internet {
+        ui::warn(
+            "Agents need the internet to work, unless their model runs somewhere the dungeon can reach.",
+        );
+    }
+    env.config.network = rules;
+    let existed = exists(name)?;
+    env.save()?;
+    if !existed {
+        ssh::ensure_key(&env)?;
+        created(&env);
+    }
+    let done = format!(
+        "Dungeon {name:?} can reach {}.",
+        env.config.network.describe()
+    );
+    apply_sharing(&env, &done)?;
+    Ok(0)
 }
 
 pub(super) fn share(

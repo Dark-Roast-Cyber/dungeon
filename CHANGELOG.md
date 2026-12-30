@@ -38,6 +38,9 @@
 - `dungeon init --git-guard` (off by default) keeps `.git/config`, `.git/config.worktree`
   and `.git/hooks` of shared repositories read-only in the dungeon, so agents cannot plant
   commands that host Git runs. Commit, branch, merge, rebase, fetch, pull and push still work.
+- `dungeon network` (Podman only) limits what a dungeon can reach: `--localhost`,
+  `--local-network` and `--internet` turn on or off, and `--allow` and `--block` take addresses and
+  ranges. Everything stays allowed by default. See the [guide](docs/guide.md#limit-the-network).
 - `dungeon init --no-nested-containers` (off by default) keeps programs in the dungeon from
   making containers or sandboxes of their own, which exposes less of your kernel. Codex's own
   sandbox does not work with it. See the [guide](docs/guide.md#exposing-less-of-your-computers-kernel).

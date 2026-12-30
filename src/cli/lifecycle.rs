@@ -403,6 +403,10 @@ pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec
             if gone(Path::new(source)) && !guarded(source, old, new).is_some_and(gone) {
                 lines.push(phrase(source, None));
             }
+        } else if arg.starts_with("--network=") {
+            if env.config.network.is_open() {
+                lines.push(format!("It can reach {}", env.config.network.describe()));
+            }
         } else if nesting(arg) {
             lines.push("Dungeon no longer keeps programs in the dungeon from making containers and sandboxes".into());
         } else if !["type=volume,", "127.0.0.1:"]
@@ -439,6 +443,8 @@ pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec
                 "`~` in the dungeon becomes {}. It still sees only the folders you share",
                 guest_home()
             )
+        } else if arg.starts_with("--network=") {
+            format!("It can reach {}", env.config.network.describe())
         } else if nesting(arg) {
             "Programs in the dungeon cannot make containers or sandboxes, so Codex's own sandbox does not work".into()
         } else if arg.starts_with("127.0.0.1:") {
@@ -479,6 +485,13 @@ pub(super) fn ensure_installed(guest: &Guest<'_>, wanted: &[Harness]) -> Result<
 }
 
 pub(super) fn install(guest: &Guest<'_>, harnesses: &[Harness]) -> Result<i32> {
+    // npm would keep trying for minutes.
+    if guest.env.config.network.is_closed() {
+        return Err(Error::new(format!(
+            "agents are installed from the internet, which this dungeon cannot reach. Allow it with {}, install them, then turn it off again",
+            hint(&guest.env.name, "network --internet on")
+        )));
+    }
     let mut argv: Vec<String> = ["npm", "install", "--global", "--no-fund", "--no-audit"]
         .iter()
         .map(|s| s.to_string())
@@ -512,6 +525,7 @@ pub(super) fn destroy(guest: &Guest<'_>, yes: bool) -> Result<i32> {
         return Err(Error::new("cancelled; nothing changed"));
     }
     guest.remove_container()?;
+    guest.remove_networks(None);
     guest.remove_volume()?;
     ssh::shut_out(env, None)?;
     std::fs::remove_dir_all(&env.dir)?;
