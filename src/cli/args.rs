@@ -252,7 +252,7 @@ pub(super) enum Cmd {
         /// Copy (default: the copy of this folder, or the only copy)
         #[arg(add = ArgValueCandidates::new(copies))]
         project: Option<String>,
-        /// Write without prompting
+        /// Write the changed files without prompting; commits stay in the copy
         #[arg(short = 'y', long)]
         yes: bool,
     },
