@@ -11,18 +11,18 @@ dungeon share ~/notes   # Share another folder with it
 dungeon -d work         # Use a separate home, login, and SSH key
 ```
 
-**[Linux preview](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.0)** · [Security boundary](SECURITY.md) · [Documentation](docs/README.md) · [Agent Archaeology](https://agentarchaeology.ai/)
+**[Linux preview](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.1)** · [Security boundary](SECURITY.md) · [Documentation](docs/README.md) · [Agent Archaeology](https://agentarchaeology.ai/)
 
 ## Install
 
-Dungeon 0.4.0 is a [Linux engineering preview](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.0)
+Dungeon 0.4.1 is a [Linux engineering preview](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.1)
 (a GitHub prerelease). Dungeons need a Linux host with:
 
 - your normal, non-root user;
 - **rootless Podman** (preferred) or **Docker CE**; and
 - an OpenSSH client (`ssh`, `ssh-keygen`).
 
-Windows support is new and not yet released; see [Windows](docs/guide.md#windows).
+Windows 11 support is new; see [Windows](docs/guide.md#windows).
 macOS is not supported; CI only builds that binary and checks its version. The Linux x64 archive requires glibc 2.39 or
 newer. On older systems, use the source build below.
 
@@ -33,7 +33,7 @@ extracts only `dungeon` and never replaces an existing file.
 ```sh
 (
   set -eu
-  v=0.4.0 bin="$HOME/.local/bin"
+  v=0.4.1 bin="$HOME/.local/bin"
   a="dungeon-$v-linux-x64.tar.gz"
   base="https://github.com/Dark-Roast-Cyber/dungeon/releases/download/v$v"
   if [ -e "$bin/dungeon.source" ] || [ -L "$bin/dungeon.source" ]; then

@@ -2804,4 +2804,8 @@ fn an_upgrade_removes_the_image_it_replaced() {
     let calls = f.take_calls();
     let at = |verb: &str| calls.lines().position(|l| l.starts_with(verb)).unwrap();
     assert!(at("rm ") < at("image prune"), "{calls}");
+    // Dungeon 0.4.0 kept no record.
+    fs::remove_file(&made).unwrap();
+    f.ok(&["reload"]);
+    assert!(f.take_calls().contains("image prune"));
 }

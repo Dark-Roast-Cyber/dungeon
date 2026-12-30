@@ -217,8 +217,9 @@ the guest replaced with a symlink is not treated as a deletion. Each file is
 written through a temporary file whose hash must match the reviewed one, and
 host directories are opened without following symlinks. A file that changed
 on the host since the copy is reported as a conflict and left alone. The
-listing shows names, not contents; applied files can contain anything the
-agent wrote, including build scripts that later run on the host. The
+listing shows names and `dungeon diff` shows contents. Applied files can
+contain anything the agent wrote, including build scripts that later run on
+the host. The
 copy directory is guest-writable inside Dungeon's private directory; Dungeon only
 mounts it and deletes it (`discard`, `destroy`) without
 following guest-created symlinks.

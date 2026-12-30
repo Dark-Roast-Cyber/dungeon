@@ -114,7 +114,7 @@ Only files changed in the copy are written. A file changed on both sides is a
 conflict and is left alone. `.git`, credential-like names and symlinks are
 never copied back, so commits made there stay in the copy; commit on the host after
 applying. `diff`, `apply` and `discard` take a copy name when a dungeon has
-more than one. Copies made before this release have no recorded starting point and
+more than one. Copies made before 0.4.1 have no recorded starting point and
 cannot be applied.
 
 ## Close the terminal and come back

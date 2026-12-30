@@ -21,6 +21,7 @@ does not apply.
 | Safe mode: `diff`, `apply`, conflicts, `discard` | 2026-12-27 | 2026-12-27, making the copy | No |
 | `share`, `unshare`, `reload`, also with work running | 2026-12-27 | 2026-12-27, `reload` only | 2026-12-23, `share` only |
 | `update` | 2026-12-27 | No | No |
+| Upgrade a dungeon made with 0.4.0: files, SSH, settings kept, old image removed | 2026-12-30 | No | – |
 | `stop`, then `ssh` starts it again | 2026-12-28 | No | No |
 | SSH with Dungeon's key, key rotation | 2026-12-27 | 2026-12-27 | 2026-12-23, no rotation |
 | Your own SSH key: add, use, revoke | 2026-12-27 | No | No |
