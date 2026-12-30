@@ -133,7 +133,7 @@ opens with its guest CLI. OpenCode's uses the guest's shared background service.
 6. Start the service again if it was running, and remove unused older images
    carrying Dungeon's image label.
 
-`reload` skips steps 2, 4 and pruning. The hidden `recreate` is `reload --yes`, and
+`reload` skips steps 2 and 4, and prunes only when Dungeon's own image changed. The hidden `recreate` is `reload --yes`, and
 `update system` skips step 4. `share` and `unshare` save the change, then do steps 3, 5
 and 6; while work is running and nobody can answer, they leave it for `reload`. `update agent`
 restarts the OpenCode service unless an agent is working.

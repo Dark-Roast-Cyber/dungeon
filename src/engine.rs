@@ -904,8 +904,16 @@ impl<'a> Guest<'a> {
         if prepared {
             self.prepare_home()?;
         }
+        let image = self
+            .recorded_args(&self.state()?.1)
+            .and_then(|mut args| args.pop());
         self.remove_container()?;
-        self.start(prepared)
+        self.start(prepared)?;
+        // An upgrade of Dungeon brought another image; nothing else removes the old one.
+        if image.is_some_and(|old| old.starts_with(IMAGE) && Some(old) != self.image().ok()) {
+            self.prune_images();
+        }
+        Ok(())
     }
 
     /// Drop superseded copies of the locally built image: those carrying

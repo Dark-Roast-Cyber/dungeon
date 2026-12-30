@@ -40,6 +40,10 @@
 - Two commands at the same time no longer undo each other's changes to a dungeon, such as a
   folder shared in one terminal while another was signing in. If both change the same thing, the
   second one says so and changes nothing.
+- `dungeon diff` shows what changed in the files, not only their names.
+- `dungeon discard` restarts the dungeon by itself, as `unshare` does. It still asks before stopping
+  running work.
+- After an upgrade, the restart removes the system image it replaced, about 480 MB.
 - `dungeon list` says in words whether each dungeon runs and how each folder is shared, as
   `status` does. Engine and SSH port are in `dungeon status -v`.
 - `unshare`, `diff`, `apply` and `discard` accept the path of a folder that is both shared and

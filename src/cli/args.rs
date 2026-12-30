@@ -241,7 +241,7 @@ pub(super) enum Cmd {
     /// Stop the dungeon; logins, sessions and files are kept
     #[command(visible_alias = "stop")]
     Down,
-    /// Safe mode: list what changed in a copy (A added, M modified, D deleted, C conflict)
+    /// Safe mode: show what changed in a copy (A added, M modified, D deleted, C conflict)
     Diff {
         /// Copy (default: the copy of this folder, or the only copy)
         #[arg(add = ArgValueCandidates::new(copies))]

@@ -69,6 +69,10 @@ root inside them and can use parts of the kernel that are otherwise closed to it
 mounting file systems, nftables and raw sockets. Many kernel vulnerabilities need exactly that.
 Docker's default profile refuses namespaces.
 
+Podman, and so Dungeon itself, does not work inside a dungeon: it needs rights that the guest is
+denied. In a test on 2026-12-29 it only worked with `--privileged`, so there is no option for it.
+For a separate environment, use another dungeon: `dungeon -d NAME`.
+
 `dungeon init --no-nested-containers` (stored as `"no_nested_containers": true`) refuses
 them with both engines:
 
