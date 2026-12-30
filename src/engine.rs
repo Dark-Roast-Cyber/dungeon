@@ -144,7 +144,9 @@ fn capture_into<W: Write + Send + 'static>(
     let mut child = command.spawn()?;
     if let Some(bytes) = stdin {
         let mut pipe = child.stdin.take().expect("piped stdin");
-        pipe.write_all(bytes)?;
+        let bytes = bytes.to_vec();
+        // Not here: a guest that never reads would keep this from timing out.
+        std::thread::spawn(move || pipe.write_all(&bytes));
     }
     let stdout = child.stdout.take().expect("piped stdout");
     let reader = std::thread::spawn(move || {
@@ -1077,14 +1079,8 @@ impl<'a> Guest<'a> {
         Ok(command)
     }
 
-    /// Tracked files missing from the safe copy at `dir`.
-    pub(crate) fn copy_missing(&self, dir: &str) -> Result<Vec<String>> {
-        let (_, out) = self.script(COPY_MISSING, &[dir], None, 60)?;
-        Ok(out.split_terminator('\0').map(String::from).collect())
-    }
-
-    /// Have Git in the safe copy not report `files` as deleted, or agents commit that.
-    pub(crate) fn copy_ignore(&self, dir: &str, files: &[String]) -> Result<bool> {
+    /// Have Git in the safe copy at `dir` not report `files` as deleted.
+    pub(crate) fn copy_ignore(&self, dir: &str, files: &[&str]) -> Result<bool> {
         let list = files.join("\0") + "\0";
         let done = self.script(COPY_IGNORE, &[dir], Some(list.as_bytes()), 60)?;
         Ok(done.0.success())
@@ -1162,8 +1158,10 @@ impl<'a> Guest<'a> {
 
 const SERVICE_FILE: &str = "service.json";
 
-const COPY_MISSING: &str = r#"cd "$1" && [ -d .git ] && exec git ls-files -z --deleted"#;
-const COPY_IGNORE: &str = r#"cd "$1" && exec git update-index -z --skip-worktree --stdin"#;
+/// `update-index` stops at a file the copy does not track, so `ls-files` picks.
+const COPY_IGNORE: &str = r#"cd "$1" && [ -d .git ] || exit 1
+xargs -0r git --literal-pathspecs ls-files -z --deleted -- |
+  git update-index -z --skip-worktree --stdin"#;
 
 /// The newest commit, how many there are, how many files changed outside them, and
 /// the subjects of the last ones.

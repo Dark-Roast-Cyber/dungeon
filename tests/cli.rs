@@ -2812,7 +2812,7 @@ fn an_upgrade_removes_the_image_it_replaced() {
 
 /// A shared repository with a link, and Git where Dungeon and the fake guest find it.
 fn repository(f: &Fixture) -> std::path::PathBuf {
-    for tool in ["git", "sh", "wc"] {
+    for tool in ["git", "sh", "wc", "xargs"] {
         std::os::unix::fs::symlink(Path::new("/usr/bin").join(tool), f.tools.join(tool)).unwrap();
     }
     let host = f.root.join("work/lib");
@@ -2896,6 +2896,8 @@ fn commits_in_a_safe_copy_become_a_branch_and_do_not_delete_what_was_left_out() 
     commit("four\n", "Third");
     let said = on_terminal(&f, "work/lib", "\"$D\" apply", "y\n");
     assert!(said.contains("has 3 commits"), "{said}");
+
+    assert!(!f.env_dir().join("commits.pack").exists());
 
     git(&host, &["merge", "-q", "dungeon/lib"]);
     git(&host, &["branch", "-qd", "dungeon/lib"]);

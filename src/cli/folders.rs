@@ -476,26 +476,30 @@ pub(super) fn host_commit(folder: &Path, name: &str) -> Option<String> {
 
 /// Links and files that may hold credentials are not in a safe copy. Git there would
 /// call them deleted, and agents would commit that. What the agent deleted was copied,
-/// and what the user deleted is gone here too, so both still show.
+/// and what the user deleted is gone here too, so both still show. The list is made
+/// here: asking the guest would tell it which files this computer has.
 pub(super) fn ignore_left_out(env: &Env, project: &crate::env::Project) {
-    let copied = env.copy_dir(project);
-    if !copied.join(".git").is_dir() {
+    let (source, copied) = (&project.path, env.copy_dir(project));
+    if !copied.join(".git").is_dir() || !source.join(".git").is_dir() {
         return;
     }
     let run = || -> Result<bool> {
         let Some(baseline) = load_baseline(env, project)? else {
             return Ok(true);
         };
-        let guest = Guest::new(env);
+        let Some(tracked) = host_says(source, &["ls-files", "-z"]) else {
+            return Ok(false);
+        };
+        let left_out: Vec<&str> = tracked
+            .split_terminator('\0')
+            .filter(|file| !baseline.contains_key(*file))
+            .filter(|file| source.join(file).symlink_metadata().is_ok())
+            .collect();
+        if left_out.is_empty() {
+            return Ok(true);
+        }
         let dir = in_guest(env, &copied, &env.guest_path(project), Some(project))?;
-        let mut files = guest.copy_missing(&dir)?;
-        files.retain(|file| {
-            let plain = |part| matches!(part, std::path::Component::Normal(_));
-            Path::new(file).components().all(plain)
-                && !baseline.contains_key(file)
-                && project.path.join(file).symlink_metadata().is_ok()
-        });
-        Ok(files.is_empty() || guest.copy_ignore(&dir, &files)?)
+        Guest::new(env).copy_ignore(&dir, &left_out)
     };
     if !run().unwrap_or(false) {
         ui::note(
@@ -571,8 +575,15 @@ fn take_commits(env: &Env, project: &crate::env::Project, review: Review) -> Res
         eprintln!();
         return Ok(false);
     }
-    let pack = tempfile::NamedTempFile::new_in(&env.dir)?;
-    guest.pack_commits(&dir, &start, &commits.head, pack.reopen()?)?;
+    // One name, so that an interrupted one does not stay behind.
+    let pack = env.dir.join("commits.pack");
+    crate::paths::write_private(&pack, b"")?;
+    let pack = tempfile::TempPath::try_from_path(pack)?;
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&pack)?;
+    guest.pack_commits(&dir, &start, &commits.head, file)?;
     // By its ID, so that only the commit shown above is taken.
     let fetched = host_git(&project.path)
         .args(["-c", "fetch.fsckObjects=true", "fetch", "--quiet"])
@@ -581,7 +592,7 @@ fn take_commits(env: &Env, project: &crate::env::Project, review: Review) -> Res
             "--no-write-fetch-head",
             "--no-recurse-submodules",
         ])
-        .arg(pack.path())
+        .arg(&pack)
         .arg(format!("{}:{reference}", commits.head))
         .output()
         .map_err(|e| Error::new(format!("could not run Git on this computer: {e}")))?;
