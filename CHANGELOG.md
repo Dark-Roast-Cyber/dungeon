@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `dungeon apply` offers commits made in a safe copy as a branch, such as `dungeon/app`. Your
+  files and current branch stay as they are. Answer `n` to write the files instead, as before.
+- Git in a safe copy no longer shows links and credential files that were left out as deleted,
+  so agents do not commit that.
+
 ## 0.4.1
 
 Still an early preview, and still a prerelease. Linux x64 is the tested platform; Windows 11 is new.

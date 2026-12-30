@@ -466,6 +466,11 @@ pub(super) fn open(
     }
     let workdir = place(&env)?;
     let guest = Guest::new(&env);
+    if safe_project.is_some() && !guest.settle_copy(&workdir)? {
+        ui::note(
+            "Git in the safe copy may show files that were left out as deleted. Ask the agent not to commit that.",
+        );
+    }
     // The guest's own client opens this directory on the background service
     // OpenCode Desktop also uses, so a session outlives this terminal.
     // From a folder the agent cannot see, it opens in another one, whose session is
@@ -486,7 +491,7 @@ pub(super) fn open(
 /// Where the container has a folder of this computer, or a safe `copy`. Asked of the
 /// container itself: with changes waiting for a restart, `expected` may have the files
 /// of another folder, or the real ones instead of the copy.
-fn in_guest(
+pub(super) fn in_guest(
     env: &Env,
     source: &Path,
     expected: &str,

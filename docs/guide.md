@@ -112,10 +112,14 @@ host that the agent left alone are brought in first.
 
 Only files changed in the copy are written. A file changed on both sides is a
 conflict and is left alone. `.git`, credential-like names and symlinks are
-never copied back, so commits made there stay in the copy; commit on the host after
-applying. `diff`, `apply` and `discard` take a copy name when a dungeon has
+never copied back. `diff`, `apply` and `discard` take a copy name when a dungeon has
 more than one. Copies made before 0.4.1 have no recorded starting point and
 cannot be applied.
+
+**With Git:** if the agent made commits, `dungeon apply` first offers them as a branch, such as
+`dungeon/app`. Your files and current branch stay as they are, so you can review, merge or open a
+pull request as you would for anyone's work. Answer `n` to write the files instead.
+`dungeon apply --yes` always writes the files.
 
 ## Close the terminal and come back
 

@@ -2809,3 +2809,110 @@ fn an_upgrade_removes_the_image_it_replaced() {
     f.ok(&["reload"]);
     assert!(f.take_calls().contains("image prune"));
 }
+
+/// A shared repository with a link, and Git where Dungeon and the fake guest find it.
+fn repository(f: &Fixture) -> std::path::PathBuf {
+    for tool in ["git", "sh", "wc"] {
+        std::os::unix::fs::symlink(Path::new("/usr/bin").join(tool), f.tools.join(tool)).unwrap();
+    }
+    let host = f.root.join("work/lib");
+    fs::write(host.join("main.rs"), "one\n").unwrap();
+    std::os::unix::fs::symlink("main.rs", host.join("link")).unwrap();
+    git(&host, &["init", "-q", "-b", "main"]);
+    git(&host, &["add", "-A"]);
+    git(&host, &["commit", "-qm", "base"]);
+    host
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let who = ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"].map(|k| (k, "t"));
+    let mail = ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"].map(|k| (k, "t@example.invalid"));
+    let out = std::process::Command::new("/usr/bin/git")
+        .args(args)
+        .current_dir(dir)
+        .env_clear()
+        .envs(who)
+        .envs(mail)
+        .envs([("GIT_CONFIG_GLOBAL", "/dev/null"), ("PATH", "/usr/bin")])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().into()
+}
+
+#[test]
+#[cfg_attr(target_os = "macos", ignore = "macOS is not a supported host")]
+fn commits_in_a_safe_copy_become_a_branch_and_do_not_delete_what_was_left_out() {
+    let f = Fixture::new();
+    let host = repository(&f);
+    f.ok(&["--agent", "codex", "--safe", &f.work("lib"), "--yes"]);
+    let copy = f.env_dir().join("copies/lib");
+    assert!(!copy.join("link").exists());
+    assert_eq!(git(&copy, &["status", "--porcelain"]), "");
+
+    let commit = |text: &str, subject: &str| {
+        fs::write(copy.join("main.rs"), text).unwrap();
+        git(&copy, &["add", "-A"]);
+        git(&copy, &["commit", "-qm", subject]);
+    };
+    commit("two\n", "Agent \u{1b}[31mchange");
+    fs::write(copy.join("later.txt"), "x").unwrap();
+    let shown = f.ok(&["diff"]);
+    assert!(
+        shown.contains("1 commit:") && shown.contains("Agent ") && !shown.contains('\u{1b}'),
+        "{shown}"
+    );
+
+    let said = on_terminal(&f, "work/lib", "\"$D\" apply", "y\n");
+    assert!(
+        said.contains("Added 1 commit") && said.contains("1 file in the copy also changed"),
+        "{said}"
+    );
+    let changed = ["show", "--format=", "--name-only", "dungeon/lib"];
+    assert_eq!(git(&host, &changed), "main.rs");
+    assert_eq!(git(&host, &["status", "--porcelain"]), "");
+    assert_eq!(git(&host, &["branch", "--show-current"]), "main");
+    assert_eq!(fs::read_to_string(host.join("main.rs")).unwrap(), "one\n");
+
+    // Only the next commit is offered, and it goes on the same branch.
+    commit("three\n", "Second");
+    let said = on_terminal(&f, "work/lib", "\"$D\" apply", "y\n");
+    assert!(
+        said.contains("1 commit:") && said.contains("Second"),
+        "{said}"
+    );
+    assert_eq!(
+        git(&host, &["rev-list", "--count", "main..dungeon/lib"]),
+        "2"
+    );
+    git(&host, &["merge", "-q", "dungeon/lib"]);
+    assert!(host.join("link").is_symlink());
+    assert!(f.ok(&["diff"]).contains("0 changes can be applied"));
+}
+
+#[test]
+#[cfg_attr(target_os = "macos", ignore = "macOS is not a supported host")]
+fn a_branch_with_other_commits_is_kept_and_declining_offers_the_files() {
+    let f = Fixture::new();
+    let host = repository(&f);
+    f.ok(&["--agent", "codex", "--safe", &f.work("lib"), "--yes"]);
+    let copy = f.env_dir().join("copies/lib");
+    fs::write(copy.join("main.rs"), "two\n").unwrap();
+    git(&copy, &["commit", "-qam", "Agent"]);
+    git(&host, &["switch", "-qc", "dungeon/lib"]);
+    git(&host, &["commit", "-q", "--allow-empty", "-m", "Mine"]);
+    let mine = git(&host, &["rev-parse", "HEAD"]);
+    git(&host, &["switch", "-q", "main"]);
+
+    let said = on_terminal(&f, "work/lib", "\"$D\" apply", "y\n");
+    assert!(said.contains("rename or delete it"), "{said}");
+    assert_eq!(git(&host, &["rev-parse", "dungeon/lib"]), mine);
+
+    let said = on_terminal(&f, "work/lib", "\"$D\" apply", "n\ny\n");
+    assert!(said.contains("Done: 1 file written"), "{said}");
+    assert_eq!(fs::read_to_string(host.join("main.rs")).unwrap(), "two\n");
+}

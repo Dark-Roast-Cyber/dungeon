@@ -333,6 +333,9 @@ pub(super) fn write_back(env: &Env, target: &str, review: Review) -> Result<i32>
         }
         return Err(Error::new(text));
     };
+    if take_commits(env, project, review)? {
+        return Ok(0);
+    }
     let (changes, scan) = copy::changes(source, &copied, &baseline)?;
     let apply_hint = hint(&env.name, &format!("apply {}", project.name));
     if review == Review::Offer {
@@ -428,6 +431,100 @@ pub(super) fn write_back(env: &Env, target: &str, review: Review) -> Result<i32>
         crate::paths::tilde(source)
     ));
     Ok(i32::from(conflicts > 0 || !applied.failed.is_empty()))
+}
+
+/// Offer the commits made in a safe copy as a branch. True when it was added, which
+/// leaves the files on this computer as they are.
+fn take_commits(env: &Env, project: &crate::env::Project, review: Review) -> Result<bool> {
+    use std::io::IsTerminal;
+    let copied = env.copy_dir(project);
+    if !copied.join(".git").is_dir() || !project.path.join(".git").exists() {
+        return Ok(false);
+    }
+    let ask = !matches!(review, Review::Diff | Review::Apply { yes: true })
+        && std::io::stdin().is_terminal();
+    let guest = Guest::new(env);
+    let found = || {
+        if ask && guest.state()?.0 == State::Stopped {
+            guest.up()?;
+        }
+        if guest.state()?.0 != State::Running {
+            return Ok(None);
+        }
+        let dir = in_guest(env, &copied, &env.guest_path(project), Some(project))?;
+        guest.copy_commits(&dir).map(|commits| Some((dir, commits)))
+    };
+    let (dir, commits) = match found() {
+        Ok(Some(found)) if found.1.count > 0 => found,
+        Ok(_) => return Ok(false),
+        Err(e) => {
+            ui::note(&format!("could not look for commits in the copy: {e}"));
+            return Ok(false);
+        }
+    };
+    let branch = format!("dungeon/{}", project.name);
+    let shown = crate::paths::tilde(&project.path);
+    let count = ui::count(commits.count, "commit");
+    eprintln!("The safe copy {} has {count}:", project.name);
+    for commit in &commits.newest {
+        eprintln!("  {}", ui::clean(commit));
+    }
+    if commits.count > commits.newest.len() {
+        eprintln!("  and {} older", commits.count - commits.newest.len());
+    }
+    if !ask {
+        let apply = hint(&env.name, &format!("apply {}", project.name));
+        eprintln!("To get them as branch {branch}, run {apply} in a terminal.\n");
+        return Ok(false);
+    }
+    if !import::confirm(&format!(
+        "Type y to add {count} to {shown} as branch {branch}. Your files stay as they are: "
+    ))? {
+        eprintln!();
+        return Ok(false);
+    }
+    let pack = tempfile::NamedTempFile::new()?;
+    if !guest.pack_commits(&dir, pack.reopen()?)? {
+        return Err(Error::new(
+            "Git in the safe copy could not pack the commits",
+        ));
+    }
+    let fetched = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&project.path)
+        .args(["-c", "fetch.fsckObjects=true", "fetch", "--quiet"])
+        .args([
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--no-recurse-submodules",
+        ])
+        .arg(pack.path())
+        .arg(format!("refs/dungeon/end:refs/heads/{branch}"))
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| Error::new(format!("could not run Git on this computer: {e}")))?;
+    if !fetched.status.success() {
+        let text = String::from_utf8_lossy(&fetched.stderr);
+        for line in text.lines() {
+            eprintln!("  {}", ui::clean(line));
+        }
+        return Err(Error::new(format!(
+            "Git did not add the commits; nothing changed. If {shown} already has a branch {branch}, rename or delete it and try again"
+        )));
+    }
+    guest.commits_taken(&dir)?;
+    ui::ok(&format!("Added {count} to {shown} as branch {branch}."));
+    eprintln!("See them with `git log -p ..{branch}`. Take them with `git merge {branch}`.");
+    if commits.uncommitted > 0 {
+        ui::note(&format!(
+            "{} in the copy also changed outside those commits. After the merge, {} offers the rest.",
+            ui::count(commits.uncommitted, "file"),
+            hint(&env.name, &format!("apply {}", project.name))
+        ));
+    }
+    Ok(true)
 }
 
 /// Print what changed in each file. Agents wrote the copy, so control characters are

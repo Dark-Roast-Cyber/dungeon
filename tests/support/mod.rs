@@ -72,6 +72,8 @@ case "$1" in
           printf 'eth0 %02X%02X%02X%02X 0109590A 0003 0 0 0 %02X%02X%02X%02X\n' "$d" "$c" "$b" "$a" \
             $((mask & 255)) $((mask >> 8 & 255)) $((mask >> 16 & 255)) $((mask >> 24))
         done ;;
+      *refs/dungeon/*) while [ "$1" != -c ]; do shift; done
+        sh -c "$2" sh "$HOME/.config/dungeon/envs/default/copies/${4##*/}" ;;
       *"unshare --user"*) [ ! -e "$s/nesting-works" ] || exit 4 ;;
       *"service stop"*) ;;
       *"service restart"*|*"service start"*) [ ! -e "$s/service-failed" ] ;;

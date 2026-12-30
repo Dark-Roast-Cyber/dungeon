@@ -1063,6 +1063,42 @@ impl<'a> Guest<'a> {
         Ok(command)
     }
 
+    /// Keep Git in a new safe copy from reporting the files that were left out as
+    /// deleted, or the agent would commit that. Done once, in the guest: the copy may
+    /// already hold the agent's hooks and settings.
+    pub(crate) fn settle_copy(&self, dir: &str) -> Result<bool> {
+        Ok(self.script(SETTLE_COPY, &[dir], None, 60)?.0.success())
+    }
+
+    /// Commits made in the safe copy at `dir` that this computer has not taken yet.
+    pub(crate) fn copy_commits(&self, dir: &str) -> Result<Commits> {
+        let (status, out) = self.script(COPY_COMMITS, &[dir], None, 60)?;
+        if !status.success() {
+            return Err(Error::new("Git in the safe copy failed"));
+        }
+        let mut lines = out.lines();
+        let mut number = || lines.next().and_then(|n| n.trim().parse().ok());
+        Ok(Commits {
+            count: number().unwrap_or(0),
+            uncommitted: number().unwrap_or(0),
+            newest: lines.map(String::from).collect(),
+        })
+    }
+
+    /// Pack the commits `copy_commits` found into `file`. The guest's Git reads the
+    /// copy's repository, so the host's never does.
+    pub(crate) fn pack_commits(&self, dir: &str, file: std::fs::File) -> Result<bool> {
+        let argv = ["sh", "-c", PACK_COMMITS, "sh", dir].map(String::from);
+        let mut command = self.exec_command(&argv, "/")?;
+        let status = command.stdin(Stdio::null()).stdout(file).status()?;
+        Ok(status.success())
+    }
+
+    /// The host has the packed commits; later ones start from there.
+    pub(crate) fn commits_taken(&self, dir: &str) -> Result<()> {
+        self.script(COMMITS_TAKEN, &[dir], None, 60).map(|_| ())
+    }
+
     /// A fixed guest script with bounded output. Arguments are passed as `$1..`.
     pub(crate) fn script(
         &self,
@@ -1083,6 +1119,35 @@ impl<'a> Guest<'a> {
 }
 
 const SERVICE_FILE: &str = "service.json";
+
+/// `refs/dungeon/start` is the commit the copy was made at, and marks it as done.
+/// No repository, or one without commits, needs nothing.
+const SETTLE_COPY: &str = r#"top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) && cd "$top" || exit 0
+git rev-parse -q --verify HEAD >/dev/null || exit 0
+git rev-parse -q --verify refs/dungeon/start >/dev/null && exit 0
+git ls-files -z --deleted | git update-index -z --skip-worktree --stdin &&
+  git update-ref refs/dungeon/start HEAD"#;
+
+/// How many commits, how many files changed outside them, and the newest commits.
+const COPY_COMMITS: &str = r#"top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) && cd "$top" || exit 0
+git rev-parse -q --verify refs/dungeon/start >/dev/null || exit 0
+git update-ref refs/dungeon/end HEAD &&
+  git rev-list --count refs/dungeon/start..refs/dungeon/end &&
+  git status --porcelain | wc -l &&
+  git log --no-color --format='%h %s' -n 10 refs/dungeon/start..refs/dungeon/end"#;
+
+const PACK_COMMITS: &str = r#"cd "$(git -C "$1" rev-parse --show-toplevel)" &&
+  exec git bundle create -q - refs/dungeon/end --not refs/dungeon/start"#;
+
+const COMMITS_TAKEN: &str = r#"cd "$(git -C "$1" rev-parse --show-toplevel)" &&
+  git update-ref refs/dungeon/start refs/dungeon/end"#;
+
+/// What an agent committed in a safe copy. The text is the agent's.
+pub(crate) struct Commits {
+    pub(crate) count: usize,
+    pub(crate) uncommitted: usize,
+    pub(crate) newest: Vec<String>,
+}
 
 /// Succeeds only when a namespace was tried and refused. Full paths: the guest
 /// cannot change these files, but it can put others first on its `PATH`.

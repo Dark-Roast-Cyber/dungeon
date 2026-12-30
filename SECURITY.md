@@ -219,8 +219,15 @@ host directories are opened without following symlinks. A file that changed
 on the host since the copy is reported as a conflict and left alone. The
 listing shows names and `dungeon diff` shows contents. Applied files can
 contain anything the agent wrote, including build scripts that later run on
-the host. The
-copy directory is guest-writable inside Dungeon's private directory; Dungeon only
+the host.
+
+Commits made in a copy reach the host only as a new branch `dungeon/NAME`, after a typed answer.
+Git in the guest packs them into one file and the host's Git fetches from that, so it never opens
+the guest's repository, its hooks or its settings. An existing branch with other commits is not
+overwritten. The copy rules do not apply to commits: a branch can hold symlinks and any file name.
+Review it before you check it out or merge it, as you would a stranger's pull request.
+
+The copy directory is guest-writable inside Dungeon's private directory; Dungeon only
 mounts it and deletes it (`discard`, `destroy`) without
 following guest-created symlinks.
 
