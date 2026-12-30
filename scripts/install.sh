@@ -45,7 +45,7 @@ main() {
         # GitHub's "latest" leaves out previews, which all releases are for now.
         version=$(fetch 'https://api.github.com/repos/Dark-Roast-Cyber/dungeon/releases?per_page=20' |
             sed -n 's/.*"tag_name": *"v\([0-9][0-9.]*\)".*/\1/p' | head -n 1) || version=
-        [ -n "$version" ] || fail "could not find the newest release. Try again, or name one: DUNGEON_VERSION=X.Y.Z"
+        [ -n "$version" ] || fail "could not find the newest release. GitHub limits lookups to 60 an hour for each network. Try again later, or name one from $docs/releases: DUNGEON_VERSION=X.Y.Z"
     fi
     case "$version" in *[!0-9.]*) fail "$version is not a version" ;; esac
 
@@ -70,6 +70,7 @@ main() {
     mv -f "$tmp/dungeon" "$bin/dungeon"
     printf 'Installed %s in %s\n' "$("$bin/dungeon" --version)" "$bin/dungeon"
 
+    next=Next:
     need=$(missing)
     if [ -n "$need" ]; then
         if command -v apt-get >/dev/null; then
@@ -80,17 +81,21 @@ main() {
             how="your system's package manager, for:$need"
         fi
         printf '\nDungeon also needs this. Install it with %s\n' "$how"
+        next='After that,'
     fi
     case ":$PATH:" in
         *":$bin:"*) ;;
-        *) printf '\n%s is not on your PATH. Add this line to your shell settings, such as ~/.profile:\n  export PATH="$HOME/.local/bin:$PATH"\n' "$bin" ;;
+        *)
+            printf '\n%s is not on your PATH. Add this line to your shell settings, such as ~/.profile:\n  export PATH="$HOME/.local/bin:$PATH"\n' "$bin"
+            next='After that,'
+            ;;
     esac
     found=$(command -v dungeon) || found=
     case "$found" in
         '' | "$bin/dungeon") ;;
         *) printf '\nNote: `dungeon` still starts %s, which comes first on your PATH.\n' "$found" ;;
     esac
-    printf '\nNext: run `dungeon` in a project folder.\n'
+    printf '\n%s run `dungeon` in a project folder.\n' "$next"
 }
 
 # Last, so that a download that was cut off does nothing.
