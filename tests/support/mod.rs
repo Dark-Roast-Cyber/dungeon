@@ -15,6 +15,26 @@ printf '%s\n' "$*" >> "$s/calls"
 [ "$(basename "$0")" = docker ] && [ "$1" = --context ] && shift 2
 [ ! -e "$s/$(basename "$0")-down" ] || exit 125
 [ "$2" != inspect ] || [ ! -e "$s/inspect-fails" ] || exit 125
+# `dungeon task`: its container and home have names no dungeon can have.
+case "$*" in *task_*)
+  for name in "$@"; do :; done
+  case "$1 $2" in
+    "create "*) printf '%s\n' "$@" > "$s/create-args"; echo "$3" > "$s/task" ;;
+    "rm "*) rm "$s/task" ;;
+    "container inspect")
+      [ -e "$s/task" ] || exit 125
+      [ -e "$s/task-exited" ] && state=exited || state=running
+      case "$4" in
+        *HostConfig*) cat "$s/task-limits" 2>/dev/null || echo "none|536870912|99" ;;
+        *Labels*) echo "$state|${name#dungeon-}|" ;;
+        *) echo "$state|0|\"2026-12-25T00:00:00Z\"|\"2026-12-25T00:00:05Z\"" ;;
+      esac ;;
+    "volume create") touch "$s/task-home" ;;
+    "volume inspect") [ -e "$s/task-home" ] || exit 125; name=${name#dungeon-}; echo "${name%-home}" ;;
+    "volume rm") rm "$s/task-home" ;;
+  esac
+  exit 0 ;;
+esac
 case "$1 $2" in
   "container ls") [ ! -e "$s/container" ] || echo dungeon-default; exit 0 ;;
   "volume ls") [ ! -e "$s/volume" ] || echo dungeon-default-home; exit 0 ;;

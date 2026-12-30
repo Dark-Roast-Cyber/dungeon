@@ -9,6 +9,7 @@ mod login;
 mod network;
 mod open;
 mod status;
+mod task;
 
 use crate::engine::{Engine, EngineChoice, Guest, State};
 use crate::env::{Config, ConfigMode, Env, Harness, Mode, SCHEMA};
@@ -58,7 +59,8 @@ pub(crate) fn run() -> Result<i32> {
     }
     // Before anything else, so that a mistake in it stops every other command.
     let implicit = implicit_name(&Settings::load()?, cli.path.as_deref());
-    let _ = NAMED.set(cli.dungeon.is_some());
+    let named = cli.dungeon.is_some();
+    let _ = NAMED.set(named);
     let name = cli.dungeon.unwrap_or_else(|| implicit.clone());
     let _ = IMPLICIT.set(implicit);
     crate::env::validate_name(&name)?;
@@ -100,6 +102,10 @@ pub(crate) fn run() -> Result<i32> {
         } => share(&name, &path, folder.as_deref(), read_only, yes),
         Cmd::Unshare { path } => unshare(&name, &path),
         Cmd::Network(change) => network(&name, change),
+        Cmd::Task(_) if named => Err(Error::new(
+            "a task has a container of its own and never uses a dungeon; leave out -d",
+        )),
+        Cmd::Task(command) => task::run(command),
         Cmd::Init {
             engine,
             projects,
@@ -509,6 +515,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         | Cmd::Help { .. }
         | Cmd::Completion { .. }
         | Cmd::Network(_)
+        | Cmd::Task(_)
         | Cmd::Import { .. } => unreachable!(),
     }
 }

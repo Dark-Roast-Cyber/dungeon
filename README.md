@@ -175,6 +175,8 @@ Run `dungeon help --all` for the full command list.
   [share them live](docs/guide.md#shared-folders)
 - [Settings for every dungeon, one dungeon or a folder](docs/guide.md#settings), in one file:
   `dungeon config edit`
+- Experimental: [let agents run commands in a container of their own](docs/guide.md#let-agents-run-commands-in-a-container-of-their-own),
+  on a copy and without logins
 - Tab completion: `dungeon completion install`
 - Something wrong? `dungeon doctor`
 - Optional [terminal interface](tui/README.md), installed separately:

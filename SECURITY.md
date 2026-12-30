@@ -248,6 +248,43 @@ The file may name the dungeon that commands without `-d` use in a
 directory. Dungeon writes that entry only when the host user names a dungeon
 and a path together. This includes `destroy`, which still needs `--yes`.
 
+## Tasks (experimental)
+
+`dungeon task` lets an agent on the host run commands without asking each time, so the boundary is
+what the command cannot choose. Tasks are off until the user sets `enabled` under `[tasks]` in
+`config.toml`. The options offer no mounts, engine arguments, images, `--yes` or existing
+dungeons, and refuse anything over the user's limits.
+
+- **Mounts.** One private copy of one folder and one new home volume. The copy follows the
+  [safe copy rules](#safe-copies): symlinks and credential-like names are left out, but secrets
+  under ordinary names are not, and `.git/config` is copied, including any token in a remote URL.
+- **Privileges.** The same user mapping, dropped capabilities, `no-new-privileges` and
+  `label=disable` as a dungeon. No port is published and no `sshd` runs. With
+  `no_nested_containers`, Dungeon tries to make a user namespace before each command and runs
+  nothing if that works.
+- **Network.** Open unless `offline` is set. An agent that may run tasks can then reach the internet
+  and your local network, and send project files there, without a prompt. Offline uses the
+  engine's `none` network, leaving only loopback. A task that has run offline stays offline, so an
+  install step can go online first and untrusted code can run after it without a way out.
+  Limits on addresses are not made for tasks: with any general [network limit](#network-limits)
+  they run offline.
+- **Limits.** Dungeon reads network, memory and process limits back from the engine before starting
+  a command, and runs nothing if one was not applied. `timeout` in the container enforces the
+  time limit. A command can freeze that timer, so Podman also enforces the limit from outside, 30
+  seconds later. Docker has no such option: there the next `dungeon task` command that looks at the
+  task stops it. Disk use and the number of tasks are not limited.
+- **Results are untrusted.** The log and patch are written by whatever ran, and can contain
+  instructions aimed at your agent. Dungeon never applies a patch. Git makes it in a separate offline
+  container from a baseline the task never sees, ignoring the task's Git configuration and
+  attributes. It leaves out `.git`, but it can add symlinks (`mode 120000`), and scripts or editor
+  tasks that run on the host later. Review it as you would a stranger's pull request. Ignored
+  files, unreadable files and nested repositories are not in it; `result` names the last two.
+
+The limits are only as strong as the agent's other permissions. They mean nothing if the agent can
+edit `config.toml`, set `HOME` or `XDG_CONFIG_HOME` for a command, or run `podman` or `docker`.
+Allow `dungeon task *`, not `dungeon *`: other commands can share folders live. A task shares
+the host's kernel. It suits code you would otherwise run directly on the host, not known malware.
+
 ## Engine boundary
 
 All engine calls go through one function, which clears the environment and keeps

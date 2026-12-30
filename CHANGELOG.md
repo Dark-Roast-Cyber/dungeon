@@ -5,6 +5,10 @@
 - When Podman or Docker does not work, commands say so instead of calling the dungeon
   "not started yet". Before, `dungeon destroy` then deleted its settings and reported
   success, while the container and its home stayed behind.
+- Experimental, off by default: `dungeon task run|start|status|result|continue|end` runs an agent's
+  commands in a throwaway container, on a copy of a folder and without logins, and returns the exit
+  code, log and a patch. You allow it and set its limits under `[tasks]` in `config.toml`. See the
+  [guide](docs/guide.md#let-agents-run-commands-in-a-container-of-their-own).
 - `dungeon list --json` prints your dungeons, their state and shared folders for other programs.
 - An optional [terminal interface](tui/README.md), `dungeon-tui`, installed separately. It is
   not part of releases.

@@ -2805,3 +2805,130 @@ fn an_upgrade_removes_the_image_it_replaced() {
     let at = |verb: &str| calls.lines().position(|l| l.starts_with(verb)).unwrap();
     assert!(at("rm ") < at("image prune"), "{calls}");
 }
+
+#[test]
+fn tasks_are_off_until_the_user_allows_them_and_take_no_wider_options() {
+    let f = Fixture::new();
+    let err = f.err(&["task", "start", "--", "true"]);
+    assert!(
+        err.contains("experimental and off") && err.contains("config.toml"),
+        "{err}"
+    );
+    assert!(f.read("calls").is_empty(), "the engine was called");
+
+    f.set("[tasks]\nenabled = true\nminutes = 10\n");
+    let home = f.home.display().to_string();
+    for (args, why) in [
+        (&["-d", "work", "task", "start", "--", "true"][..], "-d"),
+        (&["task", "start", "-d", "work", "--", "true"], "-d"),
+        (&["task", "start", "--yes", "--", "true"], "--yes"),
+        (&["task", "start", "--mount", "x", "--", "true"], "--mount"),
+        (&["task", "start", "--minutes", "11", "--", "true"], "10"),
+        (&["task", "start", "--minutes", "0", "--", "true"], "0"),
+        (&["task", "start", "true"], "unexpected"),
+        (&["task", "start"], "--"),
+        (
+            &["task", "start", "--folder", &home, "--", "true"],
+            "cannot be shared",
+        ),
+        (&["task", "result", "default"], "no task"),
+        (&["task", "end", "../envs"], "no task"),
+    ] {
+        let err = f.err(args);
+        assert!(err.contains(why), "{args:?}: {err}");
+    }
+    f.set("[tasks]\nenabled = true\nfolders = [\"/elsewhere\"]\n");
+    assert!(
+        f.err(&["task", "start", "--", "true"])
+            .contains("not in the folders")
+    );
+    assert!(!f.read("calls").contains("create"), "a container was made");
+}
+
+#[test]
+fn a_task_gets_only_its_own_copy_and_home_and_the_limits_that_are_set() {
+    let f = Fixture::new();
+    f.set(
+        "[tasks]\nenabled = true\nminutes = 10\nmemory_mb = 512\n\
+         [network]\nlocalhost = false\n\
+         [limits]\npids_limit = 99\nno_nested_containers = true\n",
+    );
+    let profile = r#"{"defaultAction":"SCMP_ACT_ERRNO","syscalls":[]}"#;
+    fs::write(f.fake.join("seccomp"), profile).unwrap();
+    fs::create_dir_all(f.root.join("work/app/.git")).unwrap();
+    fs::create_dir_all(f.root.join("work/app/src")).unwrap();
+    fs::write(f.root.join("work/app/.env"), "secret").unwrap();
+    let out = f.run_in(
+        &["task", "start", "--", "npm", "test", "--rm"],
+        "work/app/src",
+        &[],
+    );
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{text}");
+    let id = String::from_utf8(out.stdout).unwrap().trim().to_string();
+    let task = f.home.join(".config/dungeon/tasks").join(&id);
+    let args = f.read("create-args");
+    let mounts: Vec<&str> = args.lines().filter(|l| l.starts_with("type=")).collect();
+    // The whole checkout, though the command starts in the folder it was typed in.
+    let copy = task.join("copies/app");
+    assert_eq!(
+        mounts,
+        [
+            format!(
+                "type=volume,src=dungeon-task_{id}-home,dst={}",
+                f.home.display()
+            ),
+            format!(
+                "type=bind,src={},dst=/workspace/app,nosuid,nodev",
+                copy.display()
+            ),
+        ]
+    );
+    let label = format!("dev.dungeon.env=task_{id}");
+    let seccomp = format!("seccomp={}", task.join("seccomp.json").display());
+    for want in [
+        label.as_str(),
+        seccomp.as_str(),
+        "--cap-drop=ALL",
+        "no-new-privileges",
+        "/workspace/app/src",
+        // Limits on addresses are for dungeons, so a task has no network at all.
+        "--network=none",
+        "--memory=512m",
+        "--memory-swap=512m",
+        "--pids-limit=99",
+        "--timeout=630",
+        "--entrypoint=timeout",
+    ] {
+        assert!(args.lines().any(|l| l == want), "{want}: {args}");
+    }
+    assert!(args.trim_end().ends_with("600\nnpm\ntest\n--rm"), "{args}");
+    assert!(!args.contains("--publish") && !args.contains("--restart"));
+    assert!(copy.join(".git").exists() && !copy.join(".env").exists());
+    assert_eq!(f.ok(&["list"]).matches("task_").count(), 0);
+
+    // A command that is still running cannot be replaced.
+    assert!(
+        f.err(&["task", "continue", &id, "--", "true"])
+            .contains("still running")
+    );
+    fs::write(f.fake.join("task-exited"), "").unwrap();
+    // Offline stays, even once the settings would allow a network.
+    f.set("[tasks]\nenabled = true\n");
+    f.ok(&["task", "continue", &id, "--", "true"]);
+    let args = f.read("create-args");
+    assert!(args.contains("--network=none") && !args.contains("--memory"));
+    assert!(f.ok(&["task", "status"]).contains("round 2"));
+    f.ok(&["task", "end", &id]);
+    assert!(!task.exists() && !f.fake.join("task-home").exists());
+
+    // An engine that ignores a limit stops the task before it starts.
+    f.set("[tasks]\nenabled = true\nmemory_mb = 512\n");
+    fs::write(f.fake.join("task-limits"), "none|0|0").unwrap();
+    f.take_calls();
+    let err = f.err(&["task", "start", "--offline", "--", "true"]);
+    assert!(err.contains("did not apply memory_mb"), "{err}");
+    assert!(!f.read("calls").lines().any(|l| l.starts_with("start ")));
+    let left = fs::read_dir(f.home.join(".config/dungeon/tasks")).unwrap();
+    assert_eq!(left.count(), 0, "a failed start left files");
+}

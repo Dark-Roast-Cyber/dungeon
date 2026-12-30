@@ -425,6 +425,19 @@ pub(super) enum Cmd {
         #[arg(long)]
         local_port: Option<u16>,
     },
+    /// Experimental: let agents on this computer run commands in throwaway containers
+    #[command(
+        subcommand,
+        arg_required_else_help = true,
+        after_help = "Off until you turn it on under [tasks] in `dungeon config edit`. Each task has its own\n\
+                      copy of a folder and an empty home without logins; your folder never changes.\n\n\
+                      Examples:\n\
+                      \x20 dungeon task run -- npm test                     start, wait, show the result\n\
+                      \x20 dungeon task start --offline -- sh -c 'make && ./run'\n\
+                      \x20 dungeon task result ID --wait\n\
+                      \x20 dungeon task continue ID --sync -- npm test      after editing your folder"
+    )]
+    Task(TaskCmd),
     /// Set up tab completion, or print it for your shell
     #[command(
         arg_required_else_help = true,
@@ -448,6 +461,73 @@ pub(super) enum Cmd {
         /// Command to explain, for example `share` or `config agent`
         command: Vec<String>,
     },
+}
+
+#[derive(Subcommand)]
+pub(super) enum TaskCmd {
+    /// Start a task, wait for it and show its result; exits with the command's code
+    Run {
+        #[command(flatten)]
+        start: TaskStart,
+        /// Show the whole log and patch, then delete the task
+        #[arg(long)]
+        rm: bool,
+    },
+    /// Copy the folder, start a command in the background and print the task's ID
+    Start(TaskStart),
+    /// Show one task, or all of them
+    Status { id: Option<String> },
+    /// Show the last command's exit code, log and the files it changed
+    Result {
+        id: String,
+        /// Wait until the command finishes
+        #[arg(long)]
+        wait: bool,
+        /// Print only the changes, as a patch for `git apply`. Dungeon never applies it
+        #[arg(long, conflicts_with = "log")]
+        patch: bool,
+        /// Print only the whole log
+        #[arg(long)]
+        log: bool,
+    },
+    /// Run the next command with the same files and home
+    Continue {
+        id: String,
+        /// First bring in what changed in your folder since it was last copied
+        #[arg(long)]
+        sync: bool,
+        #[command(flatten)]
+        ask: TaskAsk,
+        /// Command and its arguments, after `--`
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Stop a task and delete its container, copy and home
+    End { id: String },
+}
+
+// Not a doc comment, as for `LimitArgs`.
+#[derive(clap::Args)]
+pub(super) struct TaskStart {
+    /// Folder to copy (default: the Git checkout you are in, or else this folder)
+    #[arg(long, value_name = "PATH", value_hint = clap::ValueHint::DirPath, value_parser = path_argument())]
+    pub(super) folder: Option<PathBuf>,
+    #[command(flatten)]
+    pub(super) ask: TaskAsk,
+    /// Command and its arguments, after `--`
+    #[arg(last = true, required = true)]
+    pub(super) command: Vec<String>,
+}
+
+// What a caller may choose. Each can only narrow what the settings allow.
+#[derive(clap::Args)]
+pub(super) struct TaskAsk {
+    /// No network. A task that was offline once stays offline
+    #[arg(long)]
+    pub(super) offline: bool,
+    /// Stop the command after this many minutes
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    pub(super) minutes: Option<u32>,
 }
 
 #[derive(Subcommand)]

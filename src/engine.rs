@@ -404,7 +404,6 @@ impl<'a> Guest<'a> {
     /// The complete `create` arguments. Their digest is stored as a label so a
     /// changed project, import or image is detected instead of silently ignored.
     pub(crate) fn create_args(&self) -> Result<Vec<String>> {
-        let (uid, gid) = host_ids()?;
         let env = self.env;
         let mut args = vec![
             "--name".to_string(),
@@ -413,21 +412,15 @@ impl<'a> Guest<'a> {
             format!("dungeon-{}", env.name),
             "--label".into(),
             format!("{LABEL_ENV}={}", env.name),
-            "--user".into(),
-            format!("{uid}:{gid}"),
         ];
-        if self.engine == Engine::Podman {
-            args.push("--userns=keep-id".into());
-        }
+        args.extend(self.user()?);
         args.extend([
             "--init".into(),
             // Survives engine and host restarts; a guest stopped by the user stays stopped.
             "--restart=unless-stopped".into(),
-            "--cap-drop=ALL".into(),
-            "--security-opt".into(),
-            "no-new-privileges".into(),
-            "--security-opt".into(),
-            "label=disable".into(),
+        ]);
+        args.extend(PRIVILEGES.map(String::from));
+        args.extend([
             "--publish".into(),
             format!("127.0.0.1:{}:{GUEST_SSH_PORT}", env.config.ssh_port),
             "--mount".into(),
@@ -439,15 +432,7 @@ impl<'a> Guest<'a> {
         if let Some(network) = self.network() {
             args.push(format!("--network={network}"));
         }
-        if env.limits.no_nested_containers {
-            args.push("--security-opt".into());
-            args.push(match self.engine {
-                Engine::Podman => format!("seccomp={}", path_text(&self.seccomp_file())?),
-                // Docker's own profile already refuses namespaces. Naming it keeps a
-                // daemon configured with a wider one from applying that instead.
-                Engine::Docker => "seccomp=builtin".into(),
-            });
-        }
+        args.extend(self.nesting_args()?);
         for project in &env.config.projects {
             let source = env.mount_source(project);
             if project.mode == Mode::Copy && !source.is_dir() {
@@ -506,6 +491,65 @@ impl<'a> Guest<'a> {
         Ok(args)
     }
 
+    /// The host user's IDs, so files in shared folders keep their owner.
+    fn user(&self) -> Result<Vec<String>> {
+        let (uid, gid) = host_ids()?;
+        let mut args = vec!["--user".to_string(), format!("{uid}:{gid}")];
+        if self.engine == Engine::Podman {
+            args.push("--userns=keep-id".into());
+        }
+        Ok(args)
+    }
+
+    fn nesting_args(&self) -> Result<Vec<String>> {
+        if !self.env.limits.no_nested_containers {
+            return Ok(vec![]);
+        }
+        let profile = match self.engine {
+            Engine::Podman => format!("seccomp={}", path_text(&self.seccomp_file())?),
+            // Docker's own profile already refuses namespaces. Naming it keeps a
+            // daemon configured with a wider one from applying that instead.
+            Engine::Docker => "seccomp=builtin".into(),
+        };
+        Ok(vec!["--security-opt".into(), profile])
+    }
+
+    /// The user and privileges of a container that runs one command. Its limits come
+    /// from the caller.
+    pub(crate) fn confined(&self) -> Result<Vec<String>> {
+        let mut args = self.user()?;
+        args.push("--init".into());
+        args.extend(PRIVILEGES.map(String::from));
+        args.extend(self.nesting_args()?);
+        Ok(args)
+    }
+
+    /// The image, the home volume with its mount points and the limits' files, for
+    /// containers that `up` does not make.
+    pub(crate) fn prepare(&self) -> Result<()> {
+        self.ready_image()?;
+        self.ready_seccomp()?;
+        self.ready_volume()?;
+        self.prepare_home()
+    }
+
+    fn ready_volume(&self) -> Result<()> {
+        if !self.volume_present()? {
+            self.checked(
+                &[
+                    "volume",
+                    "create",
+                    "--label",
+                    &format!("{LABEL_ENV}={}", self.env.name),
+                    &self.volume(),
+                ],
+                60,
+                "create the home volume",
+            )?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn spec(&self) -> Result<String> {
         let mut hash = Sha256::new();
         for arg in self.create_args()? {
@@ -545,19 +589,7 @@ impl<'a> Guest<'a> {
             self.ready_image()?;
             self.ready_seccomp()?;
             self.ready_network()?;
-            if !self.volume_present()? {
-                self.checked(
-                    &[
-                        "volume",
-                        "create",
-                        "--label",
-                        &format!("{LABEL_ENV}={}", self.env.name),
-                        &self.volume(),
-                    ],
-                    60,
-                    "create the home volume",
-                )?;
-            }
+            self.ready_volume()?;
             if !prepared {
                 self.prepare_home()?;
             }
@@ -834,23 +866,11 @@ impl<'a> Guest<'a> {
             let text = serde_json::json!({ "password": password }).to_string();
             crate::paths::write_private(&private, text.as_bytes())?;
         }
-        let (uid, gid) = host_ids()?;
-        let mut args = vec![
-            "run".to_string(),
-            "--rm".into(),
-            "--user".into(),
-            format!("{uid}:{gid}"),
-        ];
-        if self.engine == Engine::Podman {
-            args.push("--userns=keep-id".into());
-        }
+        let mut args = vec!["run".to_string(), "--rm".into()];
+        args.extend(self.user()?);
+        args.push("--network=none".into());
+        args.extend(PRIVILEGES.map(String::from));
         args.extend([
-            "--network=none".into(),
-            "--cap-drop=ALL".into(),
-            "--security-opt".into(),
-            "no-new-privileges".into(),
-            "--security-opt".into(),
-            "label=disable".into(),
             "--mount".into(),
             format!("type=volume,src={},dst={}", self.volume(), guest_home()),
             "--entrypoint".into(),
@@ -1081,11 +1101,20 @@ impl<'a> Guest<'a> {
     }
 }
 
+/// What every container Dungeon makes runs with.
+const PRIVILEGES: [&str; 5] = [
+    "--cap-drop=ALL",
+    "--security-opt",
+    "no-new-privileges",
+    "--security-opt",
+    "label=disable",
+];
+
 const SERVICE_FILE: &str = "service.json";
 
 /// Succeeds only when a namespace was tried and refused. Full paths: the guest
 /// cannot change these files, but it can put others first on its `PATH`.
-const TRY_NAMESPACE: &str = "[ -x /usr/bin/unshare ] || exit 3
+pub(crate) const TRY_NAMESPACE: &str = "[ -x /usr/bin/unshare ] || exit 3
 /usr/bin/unshare --user /usr/bin/true 2>/dev/null && exit 4
 exit 0";
 
@@ -1348,7 +1377,12 @@ fn git_guard(engine: Engine, project: &Path, dst: &str) -> Result<Vec<String>> {
 
 /// A bind mount of a host path. Podman also ignores set-user-ID bits and device
 /// files in it, as it does in the home volume; Docker has no option for that.
-fn bind(engine: Engine, source: &Path, target: &str, readonly: bool) -> Result<[String; 2]> {
+pub(crate) fn bind(
+    engine: Engine,
+    source: &Path,
+    target: &str,
+    readonly: bool,
+) -> Result<[String; 2]> {
     let mut mount = format!("type=bind,src={},dst={target}", path_text(source)?);
     if engine == Engine::Podman {
         mount.push_str(",nosuid,nodev");

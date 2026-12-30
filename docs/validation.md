@@ -29,6 +29,7 @@ does not apply.
 | `--no-nested-containers`; `nosuid,nodev` mounts (Podman only) | 2026-12-29 | 2026-12-29, in a container on Fedora | No |
 | `network`: each limit, allow and block, SSH, a restart by the engine | 2026-12-29 | Refused | No |
 | `config.toml`: limits for every dungeon and one of them, after a `reload` or from `config edit` | 2026-12-29 | No | No |
+| `task` (experimental): `scripts/live-task-check.sh` | No | In CI | No |
 | Sharing `~/.config/opencode` live | 2026-12-22 | No | 2026-12-27, read-only |
 | `import opencode`, with a broken plugin | 2026-12-27 | No | No |
 | An agent writes, runs and tests code | 2026-12-27, OpenCode | No | 2026-12-23, a shell command only |
@@ -71,6 +72,7 @@ only the Linux row has tried both.
 
 - Whether a completed sign-in survives `reload` and `update`; completing one for OpenCode or Codex.
 - `keep_running` with a signed-in Claude Code or Codex, and logging out of the computer with it on.
+- `dungeon task` with a real agent under its own permission rules, and on a system with SELinux.
 - Restarting a physical computer, and signing in to Windows after a restart.
 - Docker as the daily engine, Docker rootless and custom images.
 - A home outside `/home`.

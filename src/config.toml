@@ -56,6 +56,30 @@
 #pids_limit = 4096
 
 
+# Experimental: `dungeon task`. Agents on this computer can use it to run a command in a
+# container of its own, on a copy of a folder and without logins, and get back what changed.
+# The limits here are the most they can ask for. [limits] and [network] above count too.
+[tasks]
+
+# Allow it.
+#enabled = true
+
+# Copy only folders inside these. Without this, any folder you could share.
+#folders = ["~/src"]
+
+# No network at all.
+#offline = true
+
+# The longest one command may run. 480 minutes if not set.
+#minutes = 60
+
+# The most memory, in megabytes.
+#memory_mb = 4096
+
+# Delete a task this long after its last command. 7 days if not set.
+#keep_days = 1
+
+
 # One dungeon can differ from [network] and [limits] above. Start the line with its name,
 # here "work". Its allow and block lists are added to those above.
 [dungeon]
