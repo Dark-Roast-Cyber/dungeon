@@ -22,41 +22,27 @@ Dungeon 0.4.1 is a [Linux engineering preview](https://github.com/Dark-Roast-Cyb
 - **rootless Podman** (preferred) or **Docker CE**; and
 - an OpenSSH client (`ssh`, `ssh-keygen`).
 
-Windows 11 support is new; see [Windows](docs/guide.md#windows).
-macOS is not supported; CI only builds that binary and checks its version. The Linux x64 archive requires glibc 2.39 or
-newer. On older systems, use the source build below.
-
-**Linux x64 release archive.** Paste this whole block. It stops at the first
-failure, verifies the archive against the release's separate `SHA256SUMS`,
-extracts only `dungeon` and never replaces an existing file.
+**Linux x64:**
 
 ```sh
-(
-  set -eu
-  v=0.4.1 bin="$HOME/.local/bin"
-  a="dungeon-$v-linux-x64.tar.gz"
-  base="https://github.com/Dark-Roast-Cyber/dungeon/releases/download/v$v"
-  if [ -e "$bin/dungeon.source" ] || [ -L "$bin/dungeon.source" ]; then
-    echo "refusing: $bin/dungeon.source is a source-install receipt" >&2; exit 1
-  fi
-  mkdir -p "$bin"
-  tmp="$(mktemp -d "$bin/.dungeon-install.XXXXXXXX")"
-  trap 'rm -rf "$tmp"' EXIT
-  cd "$tmp"
-  curl -fLO "$base/$a"
-  curl -fLO "$base/SHA256SUMS"
-  awk -v f="$a" '$2 == f' SHA256SUMS | sha256sum -c -
-  tar -xzf "$a" dungeon
-  chmod 0755 dungeon
-  ln -T "$tmp/dungeon" "$bin/dungeon"
-)
+curl -fsSL https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scripts/install.sh | sh
 ```
 
-`ln` fails if `~/.local/bin/dungeon` already exists. To upgrade, inspect and
-remove the old binary, then rerun with the new version in `v`. A
-`dungeon.source` receipt marks a source install, and `dungeon update self` would
-rebuild from that checkout. Remove the receipt only if you are switching to
-archives. Archive installs update by rerunning this block, not `dungeon update self`.
+This installs the newest release as `~/.local/bin/dungeon`, without `sudo`, after checking it
+against the release's checksums. It tells you if Podman or SSH is missing. Run the same line again
+to upgrade. Dungeon 0.4.1 needs glibc 2.39 or newer, as in Ubuntu 24.04; on older systems, build it
+from source for now.
+
+To read the script first, or to pick a version:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scripts/install.sh
+less install.sh
+DUNGEON_VERSION=0.4.1 sh install.sh
+```
+
+**Windows 11** support is new; see [Windows](docs/guide.md#windows). **macOS** is not supported; CI
+only builds that binary and checks its version.
 
 **From source** (also needs Git and Rust):
 
@@ -66,8 +52,8 @@ cd dungeon
 ./scripts/install-local.sh
 ```
 
-Then make sure `~/.local/bin` is on your `PATH`, for example
-`export PATH="$HOME/.local/bin:$PATH"`.
+Update a source install with `dungeon update self`. Either way, make sure `~/.local/bin` is on your
+`PATH`, for example `export PATH="$HOME/.local/bin:$PATH"`.
 
 This preview replaces OpenShell. It doesn’t migrate old configurations or
 containers. See [installation and removal](docs/distribution.md).

@@ -6,7 +6,7 @@ pub(crate) fn run() -> Result<i32> {
     let binary = std::env::current_exe()?;
     let receipt = binary.with_extension("source");
     let source = std::fs::read_to_string(&receipt).map_err(|_| {
-        Error::new("Dungeon was not installed from source here. Update it the way you installed it, or run scripts/install-local.sh --replace in a checkout you trust")
+        Error::new("Dungeon was not installed from source here. To install the newest release, run: curl -fsSL https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scripts/install.sh | sh")
     })?;
     let root = std::path::Path::new(&source);
     if !root.is_absolute() || root.canonicalize()? != root || !root.join("Cargo.lock").is_file() {

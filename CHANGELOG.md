@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- One line installs or upgrades Dungeon on Linux: see [Install](README.md#install).
+- The Linux program runs on any x64 distribution, such as Ubuntu 22.04 and Debian 12. Before, it
+  needed glibc 2.39.
 - Commits made in a dungeon carry the name and email from your own Git settings, so agents no
   longer fail at their first commit or make up an author. An identity set in a project or in the
   dungeon still wins. `git_identity = false` in `dungeon config edit` turns this off.
