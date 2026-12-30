@@ -874,6 +874,101 @@ fn added_projects_need_recreate_which_keeps_the_home_volume() {
 }
 
 #[test]
+fn list_json_has_what_other_programs_need_and_says_what_it_could_not_find_out() {
+    let f = Fixture::new();
+    let list = || -> serde_json::Value {
+        let out = f.run(&["list", "--json"]);
+        assert!(out.status.success());
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    assert_eq!(list(), serde_json::json!([]));
+
+    f.init();
+    let mut expected = serde_json::json!([{
+        "name": "default",
+        "engine": "podman",
+        "state": "not started yet",
+        "restart_needed": false,
+        "folders": [{ "path": f.work("app"), "name": "app", "mode": "live" }],
+        "agents": [],
+        "ssh_port": 42999,
+        "error": null
+    }]);
+    assert_eq!(list(), expected);
+
+    f.ok(&["up"]);
+    f.while_busy(&["share", &f.work("lib"), "--read-only", "--yes"]);
+    let seen = list();
+    assert_eq!(seen[0]["state"], "running");
+    assert_eq!(seen[0]["restart_needed"], true);
+    assert_eq!(seen[0]["folders"][1]["mode"], "readonly");
+
+    fs::write(f.fake.join("podman-down"), "").unwrap();
+    let seen = list();
+    let error = seen[0]["error"].as_str().unwrap();
+    assert!(error.contains("podman does not work here"), "{error}");
+    assert!(seen[0]["state"].is_null() && seen[0]["restart_needed"].is_null());
+    assert_eq!(seen[0]["folders"][1]["name"], "lib");
+
+    fs::write(f.env_dir().join("config.json"), "{").unwrap();
+    let seen = list();
+    assert!(seen[0]["error"].is_string());
+    for unknown in ["engine", "state", "restart_needed", "ssh_port"] {
+        expected[0][unknown] = serde_json::Value::Null;
+    }
+    expected[0]["folders"] = serde_json::json!([]);
+    expected[0]["error"] = seen[0]["error"].clone();
+    assert_eq!(seen, expected);
+}
+
+#[test]
+fn an_engine_that_does_not_work_is_an_error_and_nothing_is_forgotten() {
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["up"]);
+    let before = config(&f.env_dir());
+    let problem = "podman does not work here. See what `podman info` says";
+    let lib = f.work("lib");
+    fs::write(f.fake.join("podman-down"), "").unwrap();
+    for command in [
+        &["status"][..],
+        &["up"],
+        &["stop"],
+        &["share", &lib, "--yes"],
+        &["update", "agent", "codex"],
+        &["key", "--rotate"],
+        &["destroy", "--yes"],
+    ] {
+        let error = f.err(command);
+        assert!(error.contains(problem), "{command:?}: {error}");
+    }
+    assert_eq!(config(&f.env_dir()), before);
+    // These need no engine, or say what they are about.
+    assert!(f.ok(&["network"]).contains("network --help"));
+    assert!(f.err(&["unshare", "typo"]).contains("is not shared"));
+    let revoked = f.err(&["key", "--clear-extra"]);
+    assert!(revoked.contains("the change is saved"), "{revoked}");
+
+    // One whose engine works is still shown.
+    f.ok(&["-d", "other", "init", "--engine", "docker"]);
+    fs::remove_file(f.fake.join("container")).unwrap();
+    for command in [&["list"][..], &["-d", "other", "status"]] {
+        let text = f.ok(command);
+        assert!(text.contains(problem), "{text}");
+        assert!(text.contains("not started yet"), "{text}");
+    }
+
+    // The engine lists the home, or answers again but fails to inspect it.
+    fs::remove_file(f.fake.join("podman-down")).unwrap();
+    fs::write(f.fake.join("inspect-fails"), "").unwrap();
+    assert!(f.err(&["destroy", "--yes"]).contains(problem));
+    assert_eq!(config(&f.env_dir()), before);
+    fs::remove_file(f.fake.join("inspect-fails")).unwrap();
+    f.ok(&["destroy", "--yes"]);
+    assert!(!f.env_dir().exists() && f.read("volume").is_empty());
+}
+
+#[test]
 fn named_env_copy_is_isolated_persistent_and_removed_only_explicitly() {
     let f = Fixture::new();
     let lib = f.root.join("work/lib");

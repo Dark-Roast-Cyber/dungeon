@@ -89,6 +89,13 @@ impl Engine {
         matches!(capture(command, None, 20), Ok((status, _)) if status.success())
     }
 
+    fn unusable(self) -> Error {
+        let program = self.program();
+        Error::new(format!(
+            "{program} does not work here. See what `{program} info` says"
+        ))
+    }
+
     /// Resolve an explicit engine or the first usable one (Podman, then Docker).
     pub(crate) fn select(choice: EngineChoice) -> Result<Engine> {
         let candidates: &[Engine] = match choice {
@@ -100,11 +107,9 @@ impl Engine {
             .iter()
             .copied()
             .find(|engine| engine.usable())
-            .ok_or_else(|| {
-                Error::new(match choice {
-                    EngineChoice::Auto => "Dungeon needs Podman (preferred) or Docker, and neither works here. Install one, then check it with `podman info` or `docker version`".to_string(),
-                    _ => format!("{} does not work here. See what `{} info` says", candidates[0].program(), candidates[0].program()),
-                })
+            .ok_or_else(|| match choice {
+                EngineChoice::Auto => Error::new("Dungeon needs Podman (preferred) or Docker, and neither works here. Install one, then check it with `podman info` or `docker version`"),
+                _ => candidates[0].unusable(),
             })
     }
 }
@@ -156,6 +161,18 @@ pub(crate) enum State {
     Running,
     Stopped,
     Other(String),
+}
+
+impl State {
+    /// As `status` and `list` show it, also with `--json`.
+    pub(crate) fn describe(&self) -> &str {
+        match self {
+            State::Absent => "not started yet",
+            State::Running => "running",
+            State::Stopped => "stopped",
+            State::Other(other) => other,
+        }
+    }
 }
 
 pub(crate) struct Guest<'a> {
@@ -234,14 +251,37 @@ impl<'a> Guest<'a> {
         ))
     }
 
+    /// `inspect` fails the same way for a missing container or volume and for an
+    /// engine that does not work. Only a list without it shows that it is missing;
+    /// otherwise `destroy` would forget a dungeon that still exists.
+    fn confirm_missing(&self, kind: &str, name: &str) -> Result<()> {
+        let filter = format!("name={name}");
+        let mut args = vec![kind, "ls", "--filter", &filter, "--format"];
+        args.extend(match kind {
+            "container" => &["{{.Names}}", "--all"][..],
+            _ => &["{{.Name}}"],
+        });
+        match self.run(&args, 30) {
+            // The filter also finds longer names.
+            Ok((status, out)) if status.success() && !out.lines().any(|line| line == name) => {
+                Ok(())
+            }
+            _ => Err(self.engine.unusable()),
+        }
+    }
+
     /// The container state, refusing a same-named container Dungeon does not own.
     pub(crate) fn state(&self) -> Result<(State, String)> {
         let name = self.container();
         let format = format!(
             "{{{{.State.Status}}}}|{{{{index .Config.Labels \"{LABEL_ENV}\"}}}}|{{{{index .Config.Labels \"{LABEL_SPEC}\"}}}}"
         );
-        let (status, out) = self.run(&["container", "inspect", "--format", &format, &name], 30)?;
+        // Not installed, or no answer in time.
+        let (status, out) = self
+            .run(&["container", "inspect", "--format", &format, &name], 30)
+            .map_err(|_| self.engine.unusable())?;
         if !status.success() {
+            self.confirm_missing("container", &name)?;
             return Ok((State::Absent, String::new()));
         }
         let mut parts = out.trim().splitn(3, '|');
@@ -284,6 +324,7 @@ impl<'a> Guest<'a> {
             30,
         )?;
         if !status.success() {
+            self.confirm_missing("volume", &self.volume())?;
             return Ok(false);
         }
         if owner.trim() != self.env.name {

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- When Podman or Docker does not work, commands say so instead of calling the dungeon
+  "not started yet". Before, `dungeon destroy` then deleted its settings and reported
+  success, while the container and its home stayed behind.
+- `dungeon list --json` prints your dungeons, their state and shared folders for other programs.
+- An optional [terminal interface](tui/README.md), `dungeon-tui`, installed separately. It is
+  not part of releases.
 - Removed commands that did the same as another one:
 
   | Before | Now |

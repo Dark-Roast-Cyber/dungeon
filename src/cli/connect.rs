@@ -167,7 +167,13 @@ pub(super) fn add_personal_key(
 
 /// Apply stored SSH access now on a running guest, or report the next `up`.
 pub(super) fn refresh_access(guest: &Guest<'_>, added: Option<&ssh::PublicKey>) -> Result<()> {
-    if guest.state()?.0 != State::Running {
+    let (state, _) = guest.state().map_err(|e| {
+        Error::new(format!(
+            "the change is saved, but the dungeon may not have it yet. {e}, then run {}",
+            hint(&guest.env.name, "up")
+        ))
+    })?;
+    if state != State::Running {
         eprintln!(
             "The dungeon accepts the change after {}.",
             hint(&guest.env.name, "up")

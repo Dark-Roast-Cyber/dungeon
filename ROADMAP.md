@@ -57,7 +57,8 @@ never granted by project content.
   refresh, concurrent use and revocation. Never share a native database or the
   host home. A shared login gives every participating guest that account's access.
 - **Machine-readable interface.** The OpenShell-era JSON interface was removed.
-  Decide whether external harnesses such as Switchboard need one.
+  `dungeon list --json` now shows what exists and its state. Decide whether external
+  harnesses such as Switchboard need more.
 - **OpenCode preference seeding.** `cli.json` seeding was dropped; preferences
   are guest-owned from first use. Reintroduce only with native save evidence.
 
