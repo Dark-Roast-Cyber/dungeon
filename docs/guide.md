@@ -44,7 +44,8 @@ dungeon -d untrusted init --git-guard
 
 Agents can still commit, branch, fetch and push. `git remote add` and local `git config` run
 on the host. See [what it covers](../SECURITY.md#git-in-live-projects). `init --pids-limit N`
-also caps how many processes the dungeon may run.
+also caps how many processes the dungeon may run. To set either for an existing dungeon or for
+all of them, see [settings](#settings).
 
 ### Exposing less of your computer's kernel
 
@@ -55,9 +56,9 @@ sandboxes of their own, which opens more of that kernel to them. If you don't ne
 dungeon -d untrusted init --no-nested-containers
 ```
 
-For an existing dungeon, add `"no_nested_containers": true` to
-`~/.config/dungeon/envs/NAME/config.json` and run `dungeon -d NAME reload`. `dungeon status`
-shows whether it is in effect.
+For an existing dungeon, set `no_nested_containers = true` with
+[`dungeon config edit`](#settings) and run `dungeon -d NAME reload`. `dungeon status` shows
+whether it is in effect.
 
 It is off by default because some programs need it. **Codex cannot run commands** until you turn
 its own sandbox off, for example with `codex --sandbox danger-full-access`; the dungeon
@@ -75,7 +76,7 @@ dungeon network --localhost off --local-network off    # only the internet
 dungeon network --allow 192.168.1.50                   # but this one, always
 dungeon network --block 203.0.113.0/24                 # and these never
 dungeon network --remove 192.168.1.50                  # take it off its list
-dungeon network --reset                                # no limits
+dungeon network --reset                                # as for every dungeon
 ```
 
 A change restarts the dungeon. If work is running, Dungeon asks first or waits for the next
@@ -91,7 +92,7 @@ A change restarts the dungeon. If work is running, Dungeon asks first or waits f
 - Lists take IPv4 addresses and ranges, not names. A dungeon with limits has no IPv6.
 - Connecting to the dungeon, with `ssh`, `connect` or `tunnel`, works whatever the limits.
 
-The settings are in `config.json` as `"network": {"localhost": false, "allow": ["192.168.1.50"]}`.
+These commands are for one dungeon. To limit all of them, use [`dungeon config edit`](#settings).
 Docker dungeons cannot be limited. See [what this does not stop](../SECURITY.md#network-limits).
 
 ## Safe mode
@@ -332,34 +333,61 @@ or use `--yes`, to apply it later with `dungeon reload`.
 To drop imported plugins, rerun `dungeon import opencode` without entry names,
 review the defaults, then reload.
 
-## Defaults
+## Settings
 
-`dungeon config` shows your defaults. For anything beyond the default agent, edit
-`${XDG_CONFIG_HOME:-~/.config}/dungeon/defaults.json`:
+You don't need a settings file: `dungeon` works without one. To change something for every
+dungeon, or to see all there is to change, open it:
 
-```json
-{
-  "harness": "opencode",
-  "harnesses": ["codex"],
-  "projects": {
-    "/home/me/src/api": {
-      "dungeon": "work",
-      "harness": "claude",
-      "image": "localhost/my-dungeon:dev"
-    }
-  }
-}
+```sh
+dungeon config edit
 ```
 
-`harness` selects what opens. `harnesses` lists additional agents to install.
-`dungeon` names the dungeon that commands without `-d` use in that directory
-and below; at the top level it replaces `default` everywhere. `-d` and
-`DUNGEON_ENV` take precedence. `dungeon -d work ~/src/api` records this entry
-for you. These settings live only in this file. Nothing is read from a project
-checkout, so a repository cannot choose its own dungeon, image or harness.
-Use absolute paths; the closest matching directory wins. A custom image applies
-only to a new dungeon and must derive from the [Dungeon image](../image/Containerfile),
-built with `--build-arg DUNGEON_HOME=$HOME`.
+This makes `~/.config/dungeon/config.toml` the first time, with every setting explained and
+set to what Dungeon does anyway. Keep only the lines you want. For example:
+
+```toml
+agent = "opencode"            # what `dungeon` opens
+agents = ["codex"]            # installed too
+
+[network]                     # for every dungeon
+local_network = false
+allow = ["192.168.1.50"]      # the model server
+
+[limits]
+git_guard = true
+
+[dungeon.work.network]        # only the dungeon "work"
+local_network = true
+
+[folder."~/src/api"]          # this folder and those in it
+dungeon = "work"
+agent = "claude"
+```
+
+- **The most specific setting wins.** `[dungeon.NAME.network]` and `[dungeon.NAME.limits]` win over
+  `[network]` and `[limits]`. Addresses in `allow` and `block` are added together instead. For
+  folders, the closest one wins.
+- **Limits belong to dungeons.** Folders in one dungeon share its limits. A project that needs
+  its own gets its own dungeon.
+- **Nothing changes by itself.** A dungeon that exists keeps its limits until you run
+  `dungeon reload`. If another command, such as `share`, needs a restart, it shows these changes
+  too and asks. `dungeon status` shows what would change, and `dungeon network` where each
+  network setting comes from.
+- **Mistakes stop Dungeon.** A misspelled setting is an error, not ignored. Only
+  `dungeon config edit` works until it is corrected.
+- **Commands write here too** and keep your comments: `dungeon network`, `dungeon config agent`,
+  `dungeon config default`, and `dungeon -d work ~/src/api`, which makes that folder open in
+  `work`. `dungeon destroy` removes what is set for that dungeon.
+
+`-d` and `DUNGEON_ENV` win over the file. Dungeon reads no settings from project folders, because
+agents can change those: a repository cannot choose its own dungeon, image or limits. For the
+same reason `config.toml` cannot be a link.
+
+`image` applies only to new dungeons. The image must derive from the
+[Dungeon image](../image/Containerfile), built with `--build-arg DUNGEON_HOME=$HOME`.
+
+If you have a `defaults.json` from an earlier version, Dungeon turns it into `config.toml` once
+and keeps the old file as `defaults.json.old`.
 
 Dungeon tries Podman before Docker. To choose explicitly, run
 `dungeon -d work init --engine docker` before the first launch.

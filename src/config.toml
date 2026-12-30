@@ -1,0 +1,54 @@
+# Your Dungeon settings. Every line is optional: these are the values Dungeon uses
+# without this file. Open it with `dungeon config edit`. Commands such as
+# `dungeon network` change it too, and keep your comments.
+#
+# Dungeons that exist already show what changes and wait for `dungeon reload`.
+
+# Agents to install besides the one that opens: "opencode", "claude" or "codex".
+agents = []
+
+# The agent that `dungeon` opens. It asks the first time.
+# agent = "opencode"
+
+# The dungeon that commands use without -d.
+# default_dungeon = "default"
+
+# An image of your own for new dungeons, built from Dungeon's.
+# image = "localhost/my-dungeon:dev"
+
+# What dungeons can reach. Limits need Podman.
+[network]
+# Servers on this computer. Those listening only on 127.0.0.1 are never reachable.
+localhost = true
+# Other devices near you: private, VPN (Tailscale) and link-local addresses.
+local_network = true
+# Everything else. Agents need it to work and to be installed.
+internet = true
+# IPv4 addresses and ranges that are always or never reachable, for example
+# ["192.168.1.50", "10.0.0.0/8"]. Blocked ones win over allowed ones.
+allow = []
+block = []
+
+[limits]
+# Keep agents from changing Git settings and hooks in shared folders.
+git_guard = false
+# Keep programs from making containers or sandboxes of their own, which exposes less
+# of this computer's kernel. Codex's own sandbox stops working.
+no_nested_containers = false
+# Most processes and threads a dungeon may run, from 64. 0 is the engine's own limit.
+pids_limit = 0
+
+# One dungeon can differ. What you set here wins over the settings above, except that
+# addresses are added to the lists. Remove the # to use these lines.
+# [dungeon.work.network]
+# localhost = false
+# allow = ["192.168.1.50"]
+#
+# [dungeon.work.limits]
+# git_guard = true
+
+# What `dungeon` opens in a folder and the folders in it. Limits belong to dungeons,
+# so a folder that needs its own gets its own dungeon.
+# [folder."~/src/api"]
+# dungeon = "work"
+# agent = "claude"

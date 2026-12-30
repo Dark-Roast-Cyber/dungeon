@@ -37,8 +37,8 @@ The npm package is a launcher for the native binary and implements no behavior.
 
 | What | Where | Lifetime |
 | --- | --- | --- |
-| User preferences and project overrides | `${XDG_CONFIG_HOME:-~/.config}/dungeon/defaults.json` | independent of dungeons |
-| Config (`config.json`), SSH key, `known_hosts`, `ssh_config`, import snapshot | `${XDG_CONFIG_HOME:-~/.config}/dungeon/envs/NAME/` (0700) | until `destroy` |
+| Your settings: defaults, limits for all or one dungeon, folders | `${XDG_CONFIG_HOME:-~/.config}/dungeon/config.toml` | a dungeon's own part until `destroy` |
+| What Dungeon records (`config.json`), SSH key, `known_hosts`, `ssh_config`, import snapshot | `${XDG_CONFIG_HOME:-~/.config}/dungeon/envs/NAME/` (0700) | until `destroy` |
 | Project copies (guest-writable) | `envs/NAME/copies/PROJECT` | until `discard` or `destroy` |
 | Copy baselines (path to SHA-256 at copy time, advanced by `apply` and reopen) | `envs/NAME/baselines/PROJECT.json` | with the copy |
 | Guest home: harnesses, logins, sessions, sshd host key, VS Code server | volume `dungeon-NAME-home` at the host home's path | until `destroy` |
@@ -63,6 +63,11 @@ The npm package is a launcher for the native binary and implements no behavior.
 }
 ```
 
+`config.toml` is for people; `config.json` is Dungeon's own. `src/settings.rs` reads the first,
+combines the general and the dungeon's own limits when an `Env` is loaded, and edits the file in
+place. The limits are not copied to `config.json`: the container's spec digest already tells
+whether they are in effect.
+
 `auth_setup` names harnesses whose setup was skipped or whose login command
 succeeded. It does not record credentials or indicate current login status.
 
@@ -86,7 +91,7 @@ read nor migrated. Remove old guests with the engine or with the previous releas
 ## Lifecycle
 
 `dungeon [PATH]` resolves the harness from `--agent`, the most specific
-project override, user defaults or a prompt. It creates a missing dungeon,
+`folder` entry, `agent` in `config.toml` or a prompt. It creates a missing dungeon,
 asks before sharing a new path, and combines approved mount and static
 snapshot changes into one recreation. Otherwise it reuses the guest.
 Missing harnesses are installed using fixed npm package mappings. Every harness
@@ -130,13 +135,13 @@ service and an SSH tunnel's `cat`, plus the agents `/api/session/active` reports
 
 Security create arguments are fixed (see
 [container settings](../SECURITY.md#container-settings)). There is no SELinux label
-field, and `config.json` and `defaults.json` reject unknown fields.
+field, and `config.json` and `config.toml` reject unknown fields.
 Private labeling ([#49](https://github.com/Dark-Roast-Cyber/dungeon/issues/49))
 is deferred, not implemented. The optional `pids_limit`, `git_guard` and
-`no_nested_containers` fields (`init --pids-limit`, `--git-guard`, `--no-nested-containers`)
-only narrow the guest and are off by default. A future option that changes containment must fail closed:
+`no_nested_containers` limits in `config.toml` (`init --pids-limit`, `--git-guard`,
+`--no-nested-containers`) only narrow the guest and are off by default. A future option that changes containment must fail closed:
 
-- a closed, typed field in `config.json`; absent means today's behavior;
+- a closed, typed field in `config.toml`; absent means today's behavior;
 - shown for review before it applies, never granted by project content;
 - part of `create_args`, so the spec digest reports drift and only `reload`
   applies it;

@@ -4,7 +4,8 @@ use super::*;
 
 /// Apply approved sharing now. Running work is stopped only after a typed `yes`;
 /// otherwise the change waits for the next `reload`. `done` is said only once true.
-pub(super) fn apply_sharing(env: &Env, done: &str) -> Result<()> {
+/// If the dungeon had `drifted` before, the other changes are shown and asked about.
+pub(super) fn apply_sharing(env: &Env, drifted: bool, done: &str) -> Result<()> {
     let pending = || {
         ui::warn(&format!(
             "Not in effect yet: the dungeon keeps its old access until it restarts. Restart it with {}.",
@@ -12,21 +13,24 @@ pub(super) fn apply_sharing(env: &Env, done: &str) -> Result<()> {
         ));
     };
     let guest = Guest::new(env);
-    if guest.state()?.0 == State::Absent {
+    let (state, spec) = guest.state()?;
+    if state == State::Absent {
         ui::ok(done);
         ui::note(&format!("start the dungeon with {}.", hint(&env.name, "")));
         return Ok(());
     }
-    let sessions = guest.sessions()?;
-    let now = if sessions.is_empty() {
-        true
+    let now = if drifted {
+        ui::warn("Other changes are waiting for a restart too.");
+        approve_drift(&guest, &spec, false)?
     } else {
-        interactive()
-            && approve_stop(
-                true,
-                &sessions,
-                "Type yes to stop this work and restart the dungeon: ",
-            )?
+        let sessions = guest.sessions()?;
+        sessions.is_empty()
+            || interactive()
+                && approve_stop(
+                    true,
+                    &sessions,
+                    "Type yes to stop this work and restart the dungeon: ",
+                )?
     };
     if now {
         restart(&guest).inspect_err(|_| pending())?;
@@ -39,100 +43,6 @@ pub(super) fn apply_sharing(env: &Env, done: &str) -> Result<()> {
         pending();
     }
     Ok(())
-}
-
-/// `dungeon network`: show the rules, or change and apply them. The options say
-/// exactly what changes, so only stopping work is asked about.
-pub(super) fn network(name: &str, change: NetworkArgs) -> Result<i32> {
-    let NetworkArgs {
-        localhost,
-        local_network,
-        internet,
-        allow,
-        block,
-        remove,
-        reset,
-    } = change;
-    let asked = reset
-        || [localhost, local_network, internet]
-            .iter()
-            .any(Option::is_some)
-        || [&allow, &block, &remove]
-            .iter()
-            .any(|list| !list.is_empty());
-    let mut env = if exists(name)? || !asked {
-        Env::load(name)?
-    } else {
-        new_env(name, None, Defaults::load()?.image, None)?
-    };
-    if !asked {
-        let rules = &env.config.network;
-        for (label, on) in [
-            ("localhost", rules.localhost),
-            ("local-network", rules.local_network),
-            ("internet", rules.internet),
-        ] {
-            println!("{label:<14} {}", if on { "on" } else { "off" });
-        }
-        for (label, list) in [("allow", &rules.allow), ("block", &rules.block)] {
-            for range in list {
-                println!("{label:<14} {range}");
-            }
-        }
-        println!("It can reach {}.", rules.describe());
-        note_unapplied(&env)?;
-        return Ok(0);
-    }
-    let mut rules = if reset {
-        Network::default()
-    } else {
-        env.config.network.clone()
-    };
-    for (setting, switch) in [
-        (&mut rules.localhost, localhost),
-        (&mut rules.local_network, local_network),
-        (&mut rules.internet, internet),
-    ] {
-        if let Some(switch) = switch {
-            *setting = switch == Switch::On;
-        }
-    }
-    // An address is on one list only: the one it was put on last.
-    let without = |list: &mut Vec<Range>, gone: &[Range]| list.retain(|r| !gone.contains(r));
-    for list in [&mut rules.allow, &mut rules.block] {
-        without(list, &remove);
-        without(list, &allow);
-        without(list, &block);
-    }
-    rules.allow.extend(allow);
-    rules.block.extend(block);
-    for list in [&mut rules.allow, &mut rules.block] {
-        list.sort();
-        list.dedup();
-    }
-    if exists(name)? && rules == env.config.network {
-        ui::ok(&format!("It can already reach {}.", rules.describe()));
-        note_unapplied(&env)?;
-        return Ok(0);
-    }
-    if !rules.internet {
-        ui::warn(
-            "Agents need the internet to work, unless their model runs somewhere the dungeon can reach.",
-        );
-    }
-    env.config.network = rules;
-    let existed = exists(name)?;
-    env.save()?;
-    if !existed {
-        ssh::ensure_key(&env)?;
-        created(&env);
-    }
-    let done = format!(
-        "Dungeon {name:?} can reach {}.",
-        env.config.network.describe()
-    );
-    apply_sharing(&env, &done)?;
-    Ok(0)
 }
 
 pub(super) fn share(
@@ -148,9 +58,11 @@ pub(super) fn share(
     let mut env = if existed {
         Env::load(name)?
     } else {
-        let image = Defaults::load()?.resolve(Some(&path)).image;
+        let image = Settings::load()?.at(Some(&path)).image;
         new_env(name, None, image, None)?
     };
+    env.check_network()?;
+    let drifted = drifted(&env)?;
     let shown = crate::paths::tilde(&path);
     if env.shared_mode(&path) == Some(mode) {
         ui::ok(&format!(
@@ -183,7 +95,11 @@ pub(super) fn share(
     if !existed {
         created(&env);
     }
-    apply_sharing(&env, &format!("Shared {shown} ({}).", mode.access()))?;
+    apply_sharing(
+        &env,
+        drifted,
+        &format!("Shared {shown} ({}).", mode.access()),
+    )?;
     Ok(0)
 }
 
@@ -217,13 +133,14 @@ pub(super) fn unshare(name: &str, target: &str) -> Result<i32> {
             hint(name, &format!("discard {}", found.name))
         )));
     }
+    let drifted = drifted(&env)?;
     let removed = env.config.projects.remove(index);
     env.save()?;
     let done = format!(
         "Stopped sharing {}. Your files stay as they are.",
         crate::paths::tilde(&removed.path)
     );
-    apply_sharing(&env, &done)?;
+    apply_sharing(&env, drifted, &done)?;
     Ok(0)
 }
 

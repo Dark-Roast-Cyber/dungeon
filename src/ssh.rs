@@ -736,10 +736,6 @@ mod tests {
                 engine: Engine::Podman,
                 image: None,
                 ssh_port: 42030,
-                pids_limit: None,
-                git_guard: false,
-                no_nested_containers: false,
-                network: Default::default(),
                 projects: vec![],
                 opencode_import: vec![],
                 opencode_config: None,
@@ -747,6 +743,8 @@ mod tests {
                 auth_setup: vec![],
                 connect_offered: false,
             },
+            network: Default::default(),
+            limits: Default::default(),
         }
     }
 

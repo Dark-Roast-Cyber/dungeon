@@ -20,6 +20,16 @@ impl Fixture {
         self.home.join(".config/dungeon/defaults.json")
     }
 
+    fn settings(&self) -> PathBuf {
+        self.home.join(".config/dungeon/config.toml")
+    }
+
+    /// Replace the user's settings file.
+    fn set(&self, text: &str) {
+        fs::create_dir_all(self.settings().parent().unwrap()).unwrap();
+        fs::write(self.settings(), text).unwrap();
+    }
+
     /// Engine calls since the last `take_calls`.
     fn take_calls(&self) -> String {
         let calls = self.read("calls");
@@ -39,12 +49,11 @@ fn opened(calls: &str, workdir: &str, container: &str, harness: &str) -> bool {
 fn bare_dungeon_creates_starts_and_opens_the_remembered_harness_without_sharing_cwd() {
     let f = Fixture::new();
     assert!(f.err(&[]).contains("--agent"));
-    assert!(!f.env_dir().exists() && !f.defaults().exists());
+    assert!(!f.env_dir().exists() && !f.settings().exists());
 
     f.ok(&["--agent", "claude"]);
-    let defaults: serde_json::Value =
-        serde_json::from_slice(&fs::read(f.defaults()).unwrap()).unwrap();
-    assert_eq!(defaults, serde_json::json!({"harness": "claude"}));
+    let settings = fs::read_to_string(f.settings()).unwrap();
+    assert!(settings.contains("\nagent = \"claude\"\n"), "{settings}");
     let cfg = config(&f.env_dir());
     assert_eq!(cfg["harnesses"], serde_json::json!(["claude"]));
     assert_eq!(cfg["opencode_config"], "follow");
@@ -109,14 +118,13 @@ fn bare_dungeon_creates_starts_and_opens_the_remembered_harness_without_sharing_
             .contains("leave them out")
     );
 
-    // Naming the path once records the directory's dungeon in defaults.json.
+    // Naming the path once records the directory's dungeon in config.toml.
     let f = Fixture::new();
     let app = f.work("app");
     let named = f.ok(&["-d", "work", "--agent", "claude", "--yes", &app]);
     assert!(named.contains("now opens dungeon \"work\""), "{named}");
-    let defaults: serde_json::Value =
-        serde_json::from_slice(&fs::read(f.defaults()).unwrap()).unwrap();
-    assert_eq!(defaults["projects"][&app]["dungeon"], "work");
+    let settings = fs::read_to_string(f.settings()).unwrap();
+    assert!(settings.contains("]\ndungeon = \"work\"\n"), "{settings}");
     f.take_calls();
     let again = f.ok(&[]);
     assert!(!again.contains("now opens dungeon") && !again.contains("could not see this folder"));
@@ -128,8 +136,8 @@ fn bare_dungeon_creates_starts_and_opens_the_remembered_harness_without_sharing_
     assert!(f.ok(&["status"]).starts_with("work: "));
     // Only naming a dungeon records it, not being the only one.
     f.ok(&["--yes", &f.work("lib")]);
-    let defaults = fs::read_to_string(f.defaults()).unwrap();
-    assert!(!defaults.contains("work/lib"), "{defaults}");
+    let settings = fs::read_to_string(f.settings()).unwrap();
+    assert!(!settings.contains("work/lib"), "{settings}");
     // DUNGEON_ENV still wins. Elsewhere the only dungeon is used; with a second
     // one, plain commands mean `default` until another is chosen.
     let status = |cwd: &str, vars: &[(&str, &str)]| {
@@ -152,8 +160,13 @@ fn bare_dungeon_creates_starts_and_opens_the_remembered_harness_without_sharing_
 
     // A destroyed dungeon is not selected, and so not created again.
     f.ok(&["-d", "work", "destroy", "--yes"]);
-    let defaults = fs::read_to_string(f.defaults()).unwrap();
-    assert!(!defaults.contains("work"), "{defaults}");
+    let settings = fs::read_to_string(f.settings()).unwrap();
+    assert!(
+        !settings
+            .lines()
+            .any(|l| !l.starts_with('#') && l.contains("work\"")),
+        "{settings}"
+    );
     assert!(status("work/app", &[]).starts_with("other: "));
 }
 
@@ -347,8 +360,8 @@ fn dungeon_path_mounts_only_after_approval_and_reuses_matching_projects() {
         opened(&calls, "/workspace/app", "dungeon-work", "claude"),
         "{calls}"
     );
-    let defaults = fs::read_to_string(g.defaults()).unwrap();
-    assert!(defaults.contains("codex") && !defaults.contains("claude"));
+    let settings = fs::read_to_string(g.settings()).unwrap();
+    assert!(settings.contains("\nagent = \"codex\"\n"), "{settings}");
 }
 
 #[test]
@@ -356,13 +369,9 @@ fn defaults_pick_image_and_harnesses_and_named_update_refreshes_them() {
     let f = Fixture::new();
     let lib = f.work("lib");
     let write = |image: &str| {
-        let text = serde_json::json!({
-            "image": image,
-            "harnesses": ["codex"],
-            "projects": { lib.clone(): { "harness": "claude" } }
-        });
-        fs::create_dir_all(f.defaults().parent().unwrap()).unwrap();
-        fs::write(f.defaults(), text.to_string()).unwrap();
+        f.set(&format!(
+            "image = {image:?}\nagents = [\"codex\"]\n[folder.{lib:?}]\nagent = \"claude\"\n"
+        ));
     };
     write("localhost/custom:1");
     f.ok(&["-d", "work", &lib, "--yes"]);
@@ -535,7 +544,11 @@ fn process_limit_is_opt_in_at_init() {
     let f = Fixture::new();
     assert!(f.err(&["init", "--pids-limit", "10"]).contains("10"));
     f.ok(&["init", "--ssh-port", "42999", "--pids-limit", "8192"]);
-    assert_eq!(config(&f.env_dir())["pids_limit"], 8192);
+    assert!(
+        fs::read_to_string(f.settings())
+            .unwrap()
+            .contains("[dungeon.default.limits]\npids_limit = 8192")
+    );
     f.ok(&["up"]);
     assert!(
         f.read("create-args")
@@ -556,7 +569,6 @@ fn nested_containers_are_refused_only_when_asked_and_only_if_it_works() {
 
     let f = Fixture::new();
     f.ok(&["init", "--ssh-port", "42999", "--no-nested-containers"]);
-    assert_eq!(config(&f.env_dir())["no_nested_containers"], true);
     // Without a usable profile there is no container, rather than a wider one.
     assert!(f.err(&["up"]).contains("seccomp profile"));
     assert!(f.read("create-args").is_empty());
@@ -690,6 +702,7 @@ fn network_limits_that_do_not_hold_stop_the_dungeon() {
     // While it runs, status says so.
     fs::write(f.fake.join(&file), "default|8.0.0.0/7\n").unwrap();
     assert!(f.ok(&["status"]).contains("not in effect"));
+    assert!(f.ok(&["status", "-v"]).contains("not in effect"));
 
     // Nothing left to install from: say so before npm tries for minutes.
     f.ok(&["stop"]);
@@ -702,7 +715,8 @@ fn network_limits_that_do_not_hold_stop_the_dungeon() {
     f.ok(&["network", "--reset"]);
     assert!(!f.read("create-args").contains("--network"));
     assert!(f.networks().is_empty());
-    assert!(config(&f.env_dir()).get("network").is_none());
+    let settings = fs::read_to_string(f.settings()).unwrap();
+    assert!(!settings.contains("\n[dungeon.default"), "{settings}");
 }
 
 #[test]
@@ -713,12 +727,22 @@ fn network_limits_are_refused_where_they_cannot_be_kept() {
         f.err(&["network", "--internet", "off"])
             .contains("need Podman")
     );
-    assert!(config(&f.env_dir()).get("network").is_none());
+    assert!(!f.settings().exists(), "nothing is saved");
     assert!(
         f.err(&["network", "--allow", "example.com"])
             .contains("Names such as")
     );
     assert!(f.err(&["network", "--block", "::1"]).contains("IPv4"));
+
+    // Limits for every dungeon stop one that cannot have them from being made.
+    let g = Fixture::new();
+    g.set("[network]\nblock = [\"1.0.0.0/8\"]\n");
+    let said = g.err(&["init", "--engine", "docker", "--ssh-port", "42999"]);
+    assert!(
+        said.contains("need Podman") && said.contains("config edit"),
+        "{said}"
+    );
+    assert!(!g.env_dir().exists());
 
     // An interrupted attempt leaves a network without limits, which is never used.
     let g = Fixture::new();
@@ -795,7 +819,6 @@ fn git_guard_is_opt_in_at_init() {
         "42999",
         "--git-guard",
     ]);
-    assert_eq!(config(&f.env_dir())["git_guard"], true);
     f.ok(&["up"]);
     let args = f.read("create-args");
     let lines: Vec<&str> = args.lines().collect();
@@ -804,10 +827,7 @@ fn git_guard_is_opt_in_at_init() {
     );
     assert!(lines.contains(&config.as_str()), "{args}");
     // Changes are told per repository, not per mount.
-    let file = f.env_dir().join("config.json");
-    let mut off = self::config(&f.env_dir());
-    off["git_guard"] = false.into();
-    fs::write(&file, off.to_string()).unwrap();
+    f.set("");
     let change = f.ok(&["status"]);
     assert_eq!(change.matches("no longer read-only").count(), 1, "{change}");
     f.while_busy(&["unshare", "app"]);
@@ -2003,7 +2023,14 @@ fn share_and_unshare_apply_at_once_unless_work_is_running() {
     fs::create_dir(f.root.join("work/lib/sub")).unwrap();
     let part = f.err(&["unshare", &format!("{lib}/sub")]);
     assert!(part.contains("shared as a whole"), "{part}");
-    f.ok(&["unshare", &lib]);
+    // A restart would apply the waiting change too, so without a terminal it waits.
+    let waits = f.ok(&["unshare", &lib]);
+    assert!(
+        waits.contains("Other changes are waiting") && waits.contains("Not in effect yet"),
+        "{waits}"
+    );
+    assert!(f.read("create-args").contains("dst=/workspace/lib"));
+    f.ok(&["reload", "-y"]);
     let args = f.read("create-args");
     assert!(args.contains("dst=/workspace/app") && !args.contains("dst=/workspace/lib"));
     assert!(Path::new(&lib).is_dir());
@@ -2033,19 +2060,210 @@ fn help_is_short_and_lists_everything_only_on_request() {
 }
 
 #[test]
-fn config_shows_and_changes_the_default_agent_and_reads_older_files() {
+fn config_shows_and_changes_the_default_agent_and_moves_older_files() {
     let f = Fixture::new();
     assert!(f.ok(&["config"]).contains("not chosen yet"));
+    assert!(!f.settings().exists(), "looking writes nothing");
     fs::create_dir_all(f.defaults().parent().unwrap()).unwrap();
-    fs::write(
-        f.defaults(),
-        r#"{"harness":"opencode","start_at_boot":false}"#,
-    )
-    .unwrap();
+    let (app, lib) = (f.work("app"), f.work("lib"));
+    let old = serde_json::json!({
+        "harness": "opencode", "start_at_boot": false, "connect": "attach",
+        "dungeon": "main", "harnesses": ["codex"], "image": "localhost/a:1",
+        "projects": { app: {"dungeon": "work"}, lib: {"harness": "claude"} }
+    });
+    fs::write(f.defaults(), old.to_string()).unwrap();
+    assert!(f.ok(&["config"]).contains("moved from defaults.json"));
+    assert!(!f.defaults().exists());
+    assert!(f.defaults().with_extension("json.old").exists());
+    let saved = fs::read_to_string(f.settings()).unwrap();
+    for line in [
+        "agent = \"opencode\"",
+        "agents = [\"codex\"]",
+        "default_dungeon = \"main\"",
+        "image = \"localhost/a:1\"",
+        "dungeon = \"work\"",
+        "agent = \"claude\"",
+    ] {
+        assert!(saved.lines().any(|l| l == line), "{line}: {saved}");
+    }
+    let mode = fs::metadata(f.settings()).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+
     f.ok(&["config", "agent", "claude"]);
-    assert!(f.ok(&["config"]).contains("Claude Code"));
-    let saved = fs::read_to_string(f.defaults()).unwrap();
-    assert!(!saved.contains("start_at_boot"), "{saved}");
+    let now = f.ok(&["config"]);
+    assert!(
+        now.contains("Claude Code") && !now.contains("moved"),
+        "{now}"
+    );
+}
+
+#[test]
+fn settings_for_every_dungeon_apply_after_a_reload_and_one_dungeon_can_differ() {
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["up"]);
+    let agents = "agent = \"claude\"\n";
+    let all = "[network]\nlocal_network = false\nblock = [\"203.0.113.0/24\"]\n\
+               [limits]\npids_limit = 4096\n";
+    f.set(&format!("{agents}{all}"));
+    let status = f.ok(&["status"]);
+    assert!(status.contains("After a restart"), "{status}");
+    assert!(!f.read("create-args").contains("--pids-limit"));
+    f.ok(&["reload", "-y"]);
+    assert!(f.read("create-args").contains("--pids-limit=4096"));
+    let shown = f.ok(&["network"]);
+    assert!(
+        shown.contains("local-network  off (every dungeon)")
+            && shown.contains("block          203.0.113.0/24 (every dungeon)"),
+        "{shown}"
+    );
+
+    // One dungeon opts out; the file keeps the rest as it was.
+    f.ok(&["network", "--local-network", "on"]);
+    let shown = f.ok(&["network"]);
+    assert!(
+        shown.contains("local-network  on (this dungeon)"),
+        "{shown}"
+    );
+    let text = fs::read_to_string(f.settings()).unwrap();
+    assert!(text.starts_with(&format!("{agents}{all}")), "{text}");
+    // A command for one dungeon does not pretend to change what all of them have.
+    for change in ["--allow", "--remove"] {
+        let said = f.err(&["network", change, "203.0.113.0/24"]);
+        assert!(said.contains("for every dungeon"), "{said}");
+    }
+
+    f.ok(&["destroy", "--yes"]);
+    let text = fs::read_to_string(f.settings()).unwrap();
+    assert!(!text.contains("[dungeon"), "{text}");
+}
+
+#[test]
+fn a_settings_file_that_cannot_be_trusted_stops_commands_but_not_its_editor() {
+    let f = Fixture::new();
+    f.init();
+    f.set("[network]\ninternt = false\n");
+    let said = f.err(&["up"]);
+    assert!(
+        said.contains("internt") && said.contains("dungeon config edit"),
+        "{said}"
+    );
+    assert!(f.read("create-args").is_empty());
+    // No terminal here, so it says where the file is.
+    let shown = f.ok(&["config", "edit"]);
+    assert_eq!(shown.trim_end(), f.settings().display().to_string());
+
+    // A shared folder's file would let an agent choose its own limits.
+    let target = Path::new(&f.work("app")).join("config.toml");
+    fs::write(&target, "").unwrap();
+    fs::remove_file(f.settings()).unwrap();
+    std::os::unix::fs::symlink(&target, f.settings()).unwrap();
+    assert!(f.err(&["up"]).contains("does not follow links"));
+}
+
+#[test]
+fn no_other_command_applies_looser_limits_unseen() {
+    let f = Fixture::new();
+    f.set("agent = \"claude\"\n[limits]\npids_limit = 4096\n");
+    f.ok(&["-d", "default", "--yes"]);
+    let (app, lib) = (f.work("app"), f.work("lib"));
+    f.set("agent = \"claude\"\n");
+    let limited = || f.read("create-args").contains("--pids-limit=4096");
+    for change in [
+        vec!["share", app.as_str(), "-y"],
+        vec!["unshare", app.as_str()],
+        vec!["network", "--localhost", "off"],
+    ] {
+        let said = f.ok(&change);
+        assert!(limited(), "{change:?}: {said}");
+    }
+    // Opening an agent shows them first; --yes accepts what it shows.
+    let said = f.ok(&["--yes", &lib]);
+    assert!(
+        said.contains("Other changes are waiting") && said.contains("pids-limit"),
+        "{said}"
+    );
+    assert!(!limited() && f.read("create-args").contains("dst=/workspace/lib"));
+}
+
+#[test]
+fn a_restart_does_not_undo_limits_set_while_it_was_prepared() {
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["up"]);
+    let (lib, file) = (f.work("lib"), f.settings());
+    let tighten = format!(
+        "printf '[limits]\\npids_limit = 4096\\n' > '{}'",
+        file.display()
+    );
+    for change in [vec!["share", lib.as_str(), "-y"], vec!["reload", "-y"]] {
+        f.set("");
+        fs::write(f.fake.join("meanwhile"), &tighten).unwrap();
+        f.take_calls();
+        let said = f.err(&change);
+        assert!(said.contains("changed while this command ran"), "{said}");
+        assert!(!f.take_calls().contains("rm dungeon-default"));
+        fs::remove_file(f.fake.join("meanwhile")).unwrap();
+    }
+    f.ok(&["reload", "-y"]);
+    let args = f.read("create-args");
+    assert!(args.contains("--pids-limit=4096") && args.contains("dst=/workspace/lib"));
+
+    // More detail does not replace the plain words.
+    f.set("[network]\ninternet = false\n");
+    let said = f.ok(&["--verbose", "reload", "-y"]);
+    assert!(
+        said.contains("It can reach your local network") && said.contains("+ --network="),
+        "{said}"
+    );
+}
+
+#[test]
+fn settings_are_checked_and_kept_whatever_way_a_dungeon_is_chosen() {
+    let f = Fixture::new();
+    f.set("[limit]\n");
+    let out = f.run_in(&["list"], "work/app", &[("DUNGEON_ENV", "x")]);
+    assert!(!out.status.success());
+
+    // Not text at all: the editor still has to open it.
+    fs::write(f.settings(), b"agent = \"\xff\"\n").unwrap();
+    assert!(f.err(&["list"]).contains("config.toml"));
+    f.ok(&["config", "edit"]);
+
+    // Commands at the same time do not undo each other's changes.
+    f.set("");
+    let ranges: Vec<String> = (1..9).map(|n| format!("10.0.0.{n}")).collect();
+    std::thread::scope(|scope| {
+        for (n, range) in ranges.iter().enumerate() {
+            let (f, name) = (&f, format!("d{n}"));
+            scope.spawn(move || f.ok(&["-d", &name, "network", "--block", range]));
+        }
+    });
+    let text = fs::read_to_string(f.settings()).unwrap();
+    for range in &ranges {
+        assert!(text.contains(&format!("block = [\"{range}\"]")), "{text}");
+    }
+
+    // An unrelated change leaves an empty list and its explanation alone.
+    let kept = "[dungeon.d0.network]\n# until the printer is approved\nallow = [] # reviewed\n";
+    f.set(kept);
+    f.ok(&["-d", "d0", "network", "--localhost", "off"]);
+    let text = fs::read_to_string(f.settings()).unwrap();
+    assert!(text.starts_with(kept), "{text}");
+    f.ok(&["-d", "d0", "network", "--reset"]);
+    let text = fs::read_to_string(f.settings()).unwrap();
+    assert!(!text.contains("d0"), "{text}");
+}
+
+#[test]
+fn config_edit_makes_a_file_that_explains_itself_and_changes_nothing() {
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["up"]);
+    f.ok(&["config", "edit"]);
+    let text = fs::read_to_string(f.settings()).unwrap();
+    assert!(text.contains("[network]") && text.contains("[limits]"));
+    assert_eq!(f.ok(&["status", "--outdated"]), "");
 }
 
 #[test]

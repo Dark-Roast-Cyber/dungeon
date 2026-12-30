@@ -182,6 +182,22 @@ expect "internet " --localhost off --local-network off --internet off --allow 1.
 expect "internet dns " --localhost off
 expect "dns " --localhost off --local-network off --block 1.0.0.0/24
 
+# The same from config.toml, for every dungeon and for this one.
+settings="$XDG_CONFIG_HOME/dungeon/config.toml"
+d network --reset >/dev/null 2>&1
+{
+    printf '[network]\nlocalhost = false\nlocal_network = false\ninternet = false\n'
+    printf '[dungeon.%s.network]\ninternet = true\nblock = ["1.0.0.0/24"]\n' "$name"
+    printf '[limits]\npids_limit = 2048\n'
+} > "$settings"
+d status | grep -q "After a restart" || fail "status does not say that config.toml changed"
+[ "$(reached)" != "dns " ] || fail "config.toml applied without a restart"
+d reload --yes >/dev/null 2>&1 < /dev/null || fail "reload after changing config.toml"
+[ "$(reached)" = "dns " ] || fail "config.toml: reached '$(reached)'"
+[ "$(podman inspect --format '{{.HostConfig.PidsLimit}}' "$container")" = 2048 ] ||
+    fail "config.toml: pids limit is not 2048"
+pass "config.toml limits every dungeon and this one, after a reload"
+
 # The rules outlive a restart Dungeon has no part in, and the guest cannot change them.
 podman restart --time 2 "$container" >/dev/null
 [ "$(reached)" = "dns " ] || fail "limits are gone after the engine restarted the guest"

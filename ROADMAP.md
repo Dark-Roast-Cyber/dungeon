@@ -38,7 +38,7 @@ for host port conflicts ([#61](https://github.com/Dark-Roast-Cyber/dungeon/issue
    persistence and engine support without changing host project labels.
 5. **Network limits ([#31](https://github.com/Dark-Roast-Cyber/dungeon/issues/31)).**
    `dungeon network` limits addresses with Podman; open outbound stays the default. Open:
-   Docker, defaults for new dungeons in `defaults.json`, and a check on Windows. Limits by site
+   Docker, and a check on Windows. Limits by site
    name would need a proxy and are not planned.
 6. **Claude Code / Codex static imports.** Only after a per-harness audit of
    native write paths and a review against the [security boundary](SECURITY.md).

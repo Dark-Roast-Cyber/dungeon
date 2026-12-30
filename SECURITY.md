@@ -160,8 +160,7 @@ that host Git later runs as you, outside the container. The default assumes you
 run agents on repositories you trust and want them to manage Git fully.
 
 For repositories you don't trust, create the dungeon with `dungeon init
---git-guard` (stored as `"git_guard": true` in its `config.json`; after editing
-that file, run `dungeon reload`). Dungeon then mounts each live repository's
+--git-guard`, or set `git_guard = true` in `config.toml` and run `dungeon reload`. Dungeon then mounts each live repository's
 `.git/config`, `.git/config.worktree` (when present) and `.git/hooks` read-only
 and makes `.git` a separate mount point, so the guest cannot change them or swap
 `.git` for its own. A missing `.git/hooks` is created empty, as `git init` does.
@@ -233,7 +232,14 @@ OpenCode's own API, so a guest can misreport it. Dungeon records those arguments
 directory at creation. For a container created before that record existed
 it says that the exact changes are unknown; `--verbose` then lists all new arguments.
 
-`defaults.json` may name the dungeon that commands without `-d` use in a
+`config.toml` in `${XDG_CONFIG_HOME:-~/.config}/dungeon` holds the limits of all dungeons. An agent
+that could write it could loosen its own, so Dungeon refuses it when it is a symlink, and that
+directory cannot be shared. Unknown or invalid settings stop every command except
+`dungeon config edit`, so a misspelled limit is never silently missing. Changes reach an existing dungeon
+only through a restart that shows them. `destroy` also removes the dungeon's own limits: a
+new dungeon of that name has only the general ones.
+
+The file may name the dungeon that commands without `-d` use in a
 directory. Dungeon writes that entry only when the host user names a dungeon
 and a path together. This includes `destroy`, which still needs `--yes`.
 

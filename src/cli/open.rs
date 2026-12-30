@@ -8,16 +8,10 @@ pub(super) fn apply_import(env: &Env, yes: bool) -> Result<()> {
     use std::io::IsTerminal;
     let guest = Guest::new(env);
     let recreate = ui::command(&hint(&env.name, "reload"));
-    if guest.state()?.0 == State::Absent {
+    let (state, spec) = guest.state()?;
+    if state == State::Absent {
         eprintln!("The dungeon uses them when it starts.");
-    } else if !yes
-        && std::io::stdin().is_terminal()
-        && approve_stop(
-            false,
-            &guest.sessions()?,
-            "Type yes to restart the dungeon now: ",
-        )?
-    {
+    } else if !yes && std::io::stdin().is_terminal() && approve_drift(&guest, &spec, false)? {
         guest.replace()?;
         ui::ok(&format!(
             "Restarted dungeon {:?}. Reconnect any open apps.",
@@ -86,10 +80,9 @@ pub(super) fn new_env(
             Some(other) => return Err(Error::new(format!("unknown DUNGEON_ENGINE {other:?}"))),
         },
     };
-    Ok(Env {
-        name: name.into(),
-        dir: Env::dir_for(name)?,
-        config: Config {
+    Env::new(
+        name,
+        Config {
             schema: SCHEMA,
             engine: Engine::select(choice)?,
             image,
@@ -97,10 +90,6 @@ pub(super) fn new_env(
                 Some(port) => port,
                 None => crate::env::free_ssh_port()?,
             },
-            pids_limit: None,
-            git_guard: false,
-            no_nested_containers: false,
-            network: Default::default(),
             projects: vec![],
             opencode_import: vec![],
             opencode_config: Some(ConfigMode::Follow),
@@ -108,13 +97,13 @@ pub(super) fn new_env(
             auth_setup: vec![],
             connect_offered: false,
         },
-    })
+    )
 }
 
 /// Where a default was saved; only with `--verbose`.
 pub(super) fn saved_in() -> Result<String> {
     Ok(if ui::verbose() {
-        format!("\n  {}", Defaults::path()?.display())
+        format!("\n  {}", settings::path()?.display())
     } else {
         String::new()
     })
@@ -128,13 +117,13 @@ pub(super) fn created(env: &Env) {
     }
     ui::kv("Engine", env.config.engine.program());
     ui::kv("SSH", format!("127.0.0.1:{}", env.config.ssh_port));
-    if let Some(limit) = env.config.pids_limit {
+    if let Some(limit) = env.limits.pids_limit {
         ui::kv("Processes", format!("at most {limit}"));
     }
-    if env.config.git_guard {
+    if env.limits.git_guard {
         ui::kv("Git guard", "Git settings and hooks are read-only");
     }
-    if env.config.no_nested_containers {
+    if env.limits.no_nested_containers {
         ui::kv("Nesting", "no containers or sandboxes of its own");
     }
     ui::kv("Config", crate::paths::tilde(&env.dir));
@@ -147,7 +136,7 @@ pub(super) fn init(
     projects: Vec<PathBuf>,
     image: Option<String>,
     ssh_port: Option<u16>,
-    limits: Limits,
+    limits: LimitArgs,
 ) -> Result<i32> {
     create(name, engine, projects, image, ssh_port, limits)?;
     eprintln!(
@@ -166,7 +155,7 @@ pub(super) fn create(
     projects: Vec<PathBuf>,
     image: Option<String>,
     ssh_port: Option<u16>,
-    limits: Limits,
+    limits: LimitArgs,
 ) -> Result<()> {
     if exists(name)? {
         return Err(Error::new(format!("dungeon {name:?} already exists")));
@@ -174,15 +163,22 @@ pub(super) fn create(
     ui::banner();
     let image = match image {
         Some(image) => Some(image),
-        None => Defaults::load()?.image,
+        None => Settings::load()?.image,
     };
     let mut env = new_env(name, engine, image, ssh_port)?;
-    env.config.pids_limit = limits.pids_limit;
-    env.config.git_guard = limits.git_guard;
-    env.config.no_nested_containers = limits.no_nested_containers;
+    env.check_network()?;
     for path in &projects {
         env.add_project(path, None, Mode::Live)?;
     }
+    // Before the dungeon exists, so it never does without them.
+    settings::add_limits(
+        name,
+        &settings::LimitsChoice {
+            git_guard: limits.git_guard.then_some(true),
+            no_nested_containers: limits.no_nested_containers.then_some(true),
+            pids_limit: limits.pids_limit,
+        },
+    )?;
     let env = Env::create(name, env.config)?;
     ssh::ensure_key(&env)?;
     created(&env);
@@ -225,22 +221,27 @@ pub(super) fn open(
     let cwd = std::env::current_dir()
         .ok()
         .and_then(|p| std::fs::canonicalize(p).ok());
-    let mut defaults = Defaults::load()?;
-    let settings = defaults.resolve(target.as_deref().or(cwd.as_deref()));
+    let chosen = Settings::load()?.at(target.as_deref().or(cwd.as_deref()));
     let existed = exists(name)?;
     if !existed {
         ui::banner();
     }
-    let harness = match flag.or(settings.harness) {
+    let harness = match flag.or(chosen.agent) {
         Some(harness) => harness,
         None => prompt_harness()?,
     };
     let mut env = if existed {
         Env::load(name)?
     } else {
-        new_env(name, None, settings.image.clone(), None)?
+        new_env(name, None, chosen.image.clone(), None)?
     };
-    if let Some(image) = settings.image.as_ref().filter(|_| existed)
+    let drifted = if existed {
+        drifted(&env)?
+    } else {
+        env.check_network()?;
+        false
+    };
+    if let Some(image) = chosen.image.as_ref().filter(|_| existed)
         && env.config.image.as_ref() != Some(image)
     {
         ui::later(&format!(
@@ -333,7 +334,7 @@ pub(super) fn open(
     {
         suggest_dungeon(name, cwd);
     }
-    let mut wanted = settings.harnesses;
+    let mut wanted = chosen.agents;
     wanted.push(harness);
     wanted.sort();
     wanted.dedup();
@@ -355,23 +356,17 @@ pub(super) fn open(
     }
     if let Some(target) = target.as_deref().filter(|t| t.to_str().is_some())
         && NAMED.get() == Some(&true)
-        && settings.dungeon.as_deref().unwrap_or("default") != name
+        && chosen.dungeon.as_deref().unwrap_or("default") != name
     {
-        defaults
-            .projects
-            .entry(target.to_path_buf())
-            .or_default()
-            .dungeon = Some(name.into());
-        defaults.save()?;
+        settings::set_folder_dungeon(target, name)?;
         ui::later(&format!(
             "in {}, `dungeon` now opens dungeon {name:?}.{}",
             crate::paths::tilde(target),
             saved_in()?
         ));
     }
-    if settings.harness.is_none() {
-        defaults.harness = Some(harness);
-        defaults.save()?;
+    if chosen.agent.is_none() {
+        settings::set_agent(harness)?;
         ui::later(&format!(
             "`dungeon` now opens {}. Change it with `dungeon config agent NAME`.{}",
             harness.name(),
@@ -386,8 +381,16 @@ pub(super) fn open(
 
     let guest = Guest::new(&env);
     let mut keep = false;
-    if state != State::Absent && !approved {
-        if recreate {
+    if state != State::Absent && drifted && approved {
+        ui::warn("Other changes are waiting for a restart too.");
+        if !approve_drift(&guest, &spec, yes)? {
+            return Err(Error::new(format!(
+                "the folder is not in the dungeon until it restarts. Restart it with {}",
+                hint(name, "reload")
+            )));
+        }
+    } else if state != State::Absent && !approved {
+        if recreate && !drifted {
             // The new OpenCode snapshot was approved; stopping work was not.
             recreate = approve_stop(
                 true,

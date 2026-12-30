@@ -52,6 +52,8 @@ mod remote;
 #[path = "../tests/support/script.rs"]
 mod script;
 #[cfg(unix)]
+mod settings;
+#[cfg(unix)]
 mod ssh;
 #[cfg(unix)]
 mod ui;

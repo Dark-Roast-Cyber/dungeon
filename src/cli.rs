@@ -6,13 +6,15 @@ mod connect;
 mod folders;
 mod lifecycle;
 mod login;
+mod network;
 mod open;
 mod status;
 
 use crate::engine::{Engine, EngineChoice, Guest, State};
-use crate::env::{Config, ConfigMode, Defaults, Env, Harness, Mode, SCHEMA};
-use crate::network::{Network, Range};
+use crate::env::{Config, ConfigMode, Env, Harness, Mode, SCHEMA};
+use crate::network::Range;
 use crate::paths::guest_home;
+use crate::settings::{self, Settings};
 use crate::{Error, Result, copy, import, ssh, ui};
 use args::*;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
@@ -22,6 +24,7 @@ use connect::*;
 use folders::*;
 use lifecycle::*;
 use login::*;
+use network::*;
 use open::*;
 use status::*;
 use std::path::{Path, PathBuf};
@@ -47,7 +50,14 @@ pub(crate) fn run() -> Result<i32> {
         return completion(shell);
     }
     ui::init(cli.verbose);
-    let implicit = implicit_name(cli.path.as_deref())?;
+    if let Some(Cmd::Config {
+        change: Some(ConfigCmd::Edit),
+    }) = &cli.command
+    {
+        return edit_settings();
+    }
+    // Before anything else, so that a mistake in it stops every other command.
+    let implicit = implicit_name(&Settings::load()?, cli.path.as_deref());
     let _ = NAMED.set(cli.dungeon.is_some());
     let name = cli.dungeon.unwrap_or_else(|| implicit.clone());
     let _ = IMPLICIT.set(implicit);
@@ -221,12 +231,12 @@ static IMPLICIT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// Whether `-d` named the dungeon, which is what makes a choice worth recording.
 static NAMED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
-/// Without `-d`: `DUNGEON_ENV`, then the `dungeon` set in `defaults.json` for
+/// Without `-d`: `DUNGEON_ENV`, then the one `config.toml` names for
 /// PATH or the working directory, then the only dungeon there is, then
 /// `default`. Project files are not read.
-fn implicit_name(path: Option<&Path>) -> Result<String> {
+fn implicit_name(settings: &Settings, path: Option<&Path>) -> String {
     if let Ok(name) = std::env::var("DUNGEON_ENV") {
-        return Ok(name);
+        return name;
     }
     let dir = match path {
         Some(path) => std::fs::canonicalize(path).ok(),
@@ -234,12 +244,12 @@ fn implicit_name(path: Option<&Path>) -> Result<String> {
             .ok()
             .and_then(|p| std::fs::canonicalize(p).ok()),
     };
-    Ok(fallback_name(&Defaults::load()?.resolve(dir.as_deref())))
+    fallback_name(settings.at(dir.as_deref()).dungeon.as_deref())
 }
 
-fn fallback_name(defaults: &Defaults) -> String {
-    if let Some(name) = &defaults.dungeon {
-        return name.clone();
+fn fallback_name(chosen: Option<&str>) -> String {
+    if let Some(name) = chosen {
+        return name.into();
     }
     match crate::env::list().unwrap_or_default().as_slice() {
         [only] => only.clone(),
@@ -478,11 +488,10 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
 }
 
 fn configure(change: Option<ConfigCmd>) -> Result<i32> {
-    let mut defaults = Defaults::load()?;
     match change {
+        Some(ConfigCmd::Edit) => unreachable!("run() handles it"),
         Some(ConfigCmd::Agent { agent }) => {
-            defaults.harness = Some(agent);
-            defaults.save()?;
+            settings::set_agent(agent)?;
             ui::ok(&format!("`dungeon` now opens {}.", agent.name()));
         }
         Some(ConfigCmd::Default { name }) => {
@@ -492,21 +501,21 @@ fn configure(change: Option<ConfigCmd>) -> Result<i32> {
                     "there is no dungeon {name:?}. See `dungeon list`"
                 )));
             }
+            settings::set_default_dungeon(&name)?;
             ui::ok(&format!(
                 "Commands now use dungeon {name:?} unless you name another with -d."
             ));
-            defaults.dungeon = Some(name);
-            defaults.save()?;
         }
         Some(ConfigCmd::Boot) => return start_at_boot(),
         None => {
+            let settings = Settings::load()?;
             println!(
                 "Agent    {} (change: `dungeon config agent NAME`)",
-                defaults.harness.map_or("not chosen yet", Harness::name)
+                settings.agent.map_or("not chosen yet", Harness::name)
             );
             println!(
                 "Dungeon  {} (change: `dungeon config default NAME`)",
-                fallback_name(&defaults)
+                fallback_name(settings.default_dungeon.as_deref())
             );
             let boot = Engine::select(EngineChoice::Auto)
                 .ok()
@@ -521,7 +530,65 @@ fn configure(change: Option<ConfigCmd>) -> Result<i32> {
                     None => "decided by the container engine",
                 }
             );
-            println!("File     {}", crate::paths::tilde(&Defaults::path()?));
+            println!(
+                "File     {} (change: `dungeon config edit`)",
+                crate::paths::tilde(&settings::path()?)
+            );
+            let dungeons = crate::env::list()?;
+            let differ: Vec<&str> = settings.dungeon.keys().map(String::as_str).collect();
+            if !differ.is_empty() {
+                println!("Own settings: {}", differ.join(", "));
+            }
+            for name in differ.iter().filter(|n| !dungeons.iter().any(|d| d == *n)) {
+                ui::warn(&format!(
+                    "there is no dungeon {name:?} yet, so its settings do nothing. Check the name with `dungeon list`."
+                ));
+            }
+        }
+    }
+    Ok(0)
+}
+
+/// Open `config.toml` in the user's editor, then check it. This works while the
+/// file has a mistake, which stops every other command.
+fn edit_settings() -> Result<i32> {
+    // A file that cannot be read as settings is still there to be corrected.
+    let path = settings::ensure_file()?;
+    let editor = ["VISUAL", "EDITOR"]
+        .iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .find(|editor| !editor.trim().is_empty())
+        .or_else(|| {
+            let known = ["nano", "vim", "vi"].iter().find(|e| on_path(e));
+            known.map(|editor| editor.to_string())
+        });
+    let Some(editor) = editor.filter(|_| interactive()) else {
+        println!("{}", path.display());
+        return Ok(0);
+    };
+    // As Git does it: the variable may hold options, such as `code --wait`.
+    let status = std::process::Command::new("sh")
+        .args(["-c", &format!("{editor} \"$1\""), "sh"])
+        .arg(&path)
+        .status()?;
+    if !status.success() {
+        return Err(Error::new(format!(
+            "{editor} did not close normally. Your settings are in {}",
+            path.display()
+        )));
+    }
+    Settings::load()?;
+    ui::ok("Your settings can be read.");
+    for name in crate::env::list()? {
+        let waits = Env::load(&name).and_then(|env| {
+            let guest = Guest::new(&env);
+            let (state, spec) = guest.state()?;
+            Ok(state != State::Absent && spec != guest.spec()?)
+        });
+        if waits.unwrap_or(false) {
+            ui::note(&format!(
+                "dungeon {name:?} keeps its old settings until `dungeon -d {name} reload`, which shows what changes first."
+            ));
         }
     }
     Ok(0)

@@ -173,7 +173,8 @@ Run `dungeon help --all` for the full command list.
 - [Sign in, also from another computer](docs/guide.md#sign-in)
 - [Import OpenCode settings](docs/guide.md#import-opencode-settings) or
   [share them live](docs/guide.md#shared-folders)
-- [Defaults per user or folder](docs/guide.md#defaults)
+- [Settings for every dungeon, one dungeon or a folder](docs/guide.md#settings), in one file:
+  `dungeon config edit`
 - Tab completion: `dungeon completion install`
 - Something wrong? `dungeon doctor`
 

@@ -55,7 +55,7 @@ case "$1" in
   rm) rm "$s/container" ;;
   exec)
     case "$*" in
-      *'echo "self $$"'*) echo "self 90"; cat "$s/sessions" 2>/dev/null || true ;;
+      *'echo "self $$"'*) [ ! -e "$s/meanwhile" ] || . "$s/meanwhile"; echo "self 90"; cat "$s/sessions" 2>/dev/null || true ;;
       *"/proc/net/route"*)
         [ ! -e "$s/network-unknown" ] || exit 1
         echo "Iface Destination Gateway Flags RefCnt Use Metric Mask"
