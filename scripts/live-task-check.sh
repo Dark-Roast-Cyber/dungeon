@@ -13,6 +13,8 @@ set -eu
 engine=${1:?usage: live-task-check.sh podman|docker [dungeon binary]}
 bin=${2:-dungeon}
 case $engine in podman | docker) ;; *) echo "unknown engine $engine" >&2; exit 2 ;; esac
+# The checks run in another folder.
+case $bin in */*) bin=$(cd "$(dirname "$bin")" && pwd)/$(basename "$bin") ;; esac
 
 # In the home, so that the copy has the same path in the task.
 work=$(mktemp -d "$HOME/dungeon-task-check.XXXXXX")
@@ -47,6 +49,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 mkdir -p "$proj/src" "$(dirname "$settings")" "$work/elsewhere"
+: > "$work/stderr"
 cd "$proj"
 git init -q
 git config user.name host
