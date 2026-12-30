@@ -107,6 +107,7 @@ fn it_installs_the_newest_release_and_upgrades_in_one_step() {
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(said.contains("Installed dungeon 9.9.9"), "{said}");
     assert!(said.contains("is not on your PATH"), "{said}");
+    assert!(said.contains("After that, run `dungeon`"), "{said}");
 
     f.release("9.9.8", "echo dungeon 9.9.8");
     let out = f.run(INSTALLER, Some("v9.9.8"));
@@ -133,7 +134,7 @@ fn a_problem_leaves_the_installed_program_alone() {
     fs::remove_file(f.path("served/SHA256SUMS")).unwrap();
     f.refuses("could not download SHA256SUMS");
     fs::write(f.path("served/releases?per_page=20"), "<html>").unwrap();
-    f.refuses("could not find the newest release");
+    f.refuses("60 an hour");
 
     let f = Fixture::new();
     fs::create_dir_all(f.path("home/.local/bin")).unwrap();

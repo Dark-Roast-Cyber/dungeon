@@ -16,6 +16,9 @@ that binary and must not reimplement configuration, lifecycle or SSH behavior.
   a compromised release, and runs the program once before replacing the old one. It changes
   nothing else and leaves source installs alone. Releases since 0.4.2 also carry a copy.
   To switch from source to releases, remove `~/.local/bin/dungeon.source` first.
+- **Where a file was built:** releases after 0.4.2 are signed by the release workflow. With the
+  GitHub CLI, `gh attestation verify FILE -R Dark-Roast-Cyber/dungeon` checks that a downloaded
+  archive or `install.sh` came from it. The install script does not check this itself.
 - **Source:** `scripts/install-local.sh` builds with `cargo build --release --locked`
   and installs `dungeon` into `~/.local/bin`. It refuses to replace a different
   binary without `--replace`. It records the trusted checkout path next to the
