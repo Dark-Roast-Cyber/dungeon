@@ -1,19 +1,41 @@
 # Changelog
 
-## Unreleased
+## 0.4.2
 
-- One line installs or upgrades Dungeon on Linux: see [Install](README.md#install).
-- The Linux program runs on any x64 distribution, such as Ubuntu 22.04 and Debian 12. Before, it
-  needed glibc 2.39.
-- Commits made in a dungeon carry the name and email from your own Git settings, so agents no
-  longer fail at their first commit or make up an author. An identity set in a project or in the
-  dungeon still wins. `git_identity = false` in `dungeon config edit` turns this off.
-- In a safe mode folder, `run`, `exec`, `shell` and `code` work in the copy, as `dungeon` does.
-  Before, they started in the dungeon's home when it had other folders too.
-- `dungeon apply` offers commits made in a safe copy as a branch, such as `dungeon/app`. Your
-  files and current branch stay as they are. Answer `n` to write the files instead, as before.
-- Git in a safe copy no longer shows links and credential files that were left out as deleted,
-  so agents do not commit that.
+Still an early preview, and still a prerelease. Linux x64 is the tested platform; Windows 11 is new.
+
+Install or upgrade on Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scripts/install.sh | sh
+```
+
+If you installed from source, use `dungeon update self` instead. Then run `dungeon` or
+`dungeon reload` once for each dungeon. Logins, sessions and files are kept. Images of your own need
+a rebuild to get your name on commits.
+
+**New**
+
+- **One-line install**, which also upgrades. It checks the download first and leaves your old version
+  in place if anything is wrong.
+- **Older Linux systems.** The Linux program runs on any x64 distribution, such as Ubuntu 22.04 and
+  Debian 12. Before, it needed one as new as Ubuntu 24.04.
+- **Commits from safe mode.** When an agent commits in a safe copy, `dungeon apply` offers the commits
+  as a branch, such as `dungeon/app`. Your files and current branch stay as they are. Answer `n` to
+  write the files instead, as before. Copies made with 0.4.1 or earlier only bring back files.
+- **Your name on commits.** Commits made in a dungeon carry the name and email from your own Git
+  settings. A name set in a project or in the dungeon still wins. `git_identity = false` in
+  `dungeon config edit` turns this off.
+
+**Fixed**
+
+- Git in a safe copy showed links and credential files that were left out as deleted, so agents
+  committed that.
+- In a safe mode folder, `run`, `exec`, `shell` and `code` started in the dungeon's home when it had
+  other folders too. They now work in the copy.
+
+See the [guide](https://github.com/Dark-Roast-Cyber/dungeon/blob/v0.4.2/docs/guide.md) and
+[what was tried on real systems](https://github.com/Dark-Roast-Cyber/dungeon/blob/v0.4.2/docs/validation.md).
 
 ## 0.4.1
 

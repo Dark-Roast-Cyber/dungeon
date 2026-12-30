@@ -11,11 +11,11 @@ dungeon share ~/notes   # Share another folder with it
 dungeon -d work         # Use a separate home, login, and SSH key
 ```
 
-**[Linux preview](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.1)** · [Security boundary](SECURITY.md) · [Documentation](docs/README.md) · [Agent Archaeology](https://agentarchaeology.ai/)
+**[Linux preview](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.2)** · [Security boundary](SECURITY.md) · [Documentation](docs/README.md) · [Agent Archaeology](https://agentarchaeology.ai/)
 
 ## Install
 
-Dungeon 0.4.1 is a [Linux engineering preview](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.1)
+Dungeon 0.4.2 is a [Linux engineering preview](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.2)
 (a GitHub prerelease). Dungeons need a Linux host with:
 
 - your normal, non-root user;
@@ -30,15 +30,14 @@ curl -fsSL https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scrip
 
 This installs the newest release as `~/.local/bin/dungeon`, without `sudo`, after checking it
 against the release's checksums. It tells you if Podman or SSH is missing. Run the same line again
-to upgrade. Dungeon 0.4.1 needs glibc 2.39 or newer, as in Ubuntu 24.04; on older systems, build it
-from source for now.
+to upgrade.
 
 To read the script first, or to pick a version:
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scripts/install.sh
 less install.sh
-DUNGEON_VERSION=0.4.1 sh install.sh
+DUNGEON_VERSION=0.4.2 sh install.sh
 ```
 
 **Windows 11** support is new; see [Windows](docs/guide.md#windows). **macOS** is not supported; CI
