@@ -130,8 +130,9 @@ restarts the OpenCode service unless an agent is working.
 
 Running work is every top-level guest process except init, sshd, the OpenCode
 service and an SSH tunnel's `cat`, plus the agents `/api/session/active` reports and tmux
-sessions. `image/session` names those after the agent and a hash of the folder. It is also the
-command `dungeon` runs with `keep_running`, passed along so that the image's version does not matter.
+sessions. `image/session` names those after the agent and a hash of the folder's path and
+inode. It is also the command `dungeon` runs with `keep_running`, passed along so that the
+image's version does not matter.
 `destroy` removes container, volume and the env directory after confirmation.
 
 ## Container options

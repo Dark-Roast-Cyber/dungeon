@@ -126,9 +126,12 @@ on `keep_running` with [`dungeon config edit`](#settings). It needs no restart.
 - `dungeon run claude` always starts a separate agent, which ends with its terminal.
 - `dungeon status` lists agents still running. Quit the agent to end it. `dungeon stop` and
   `dungeon reload` name running agents and ask first.
+- If you move a folder away and put another in its place, that one starts its own session. The old
+  agent keeps running in the moved folder.
 - In safe mode, changes are offered when you quit the agent. If you closed the terminal, use
   `dungeon diff` and `dungeon apply`, or return and quit.
-- Text an agent prints as it quits is not shown, and `dungeon` then reports success.
+- An agent that stops with an error leaves its message on the screen until you press Enter. After a
+  normal quit its last words are not shown. `dungeon` reports success either way.
 - In a folder the dungeon cannot see, the agent opens as if this were off.
 - **Logging out of this computer** stops Podman dungeons, and agents in them, unless your account
   may keep programs running. `dungeon config boot` sets that up.

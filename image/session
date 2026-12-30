@@ -23,6 +23,15 @@ command -v tmux >/dev/null || {
     echo "This dungeon has no tmux, so $agent stops when the terminal closes. Update it with \`dungeon update\`." >&2
     exec "$agent"
 }
-# A hash, because tmux changes some characters in names. tmux starts in the current
-# folder; its -c option would run commands found in a folder's name.
-exec tmux -u new-session -A -s "$agent-$(pwd -P | sha256sum | cut -c1-16)" "$agent"
+# The folder's inode too: one moved away and replaced is another folder. A hash,
+# because tmux changes some characters in names.
+folder=$(pwd -P && stat -c %d:%i .)
+id=$(printf %s "$folder" | sha256sum | cut -c1-16)
+[ "${#id}" = 16 ] || { echo "cannot tell which session belongs to this folder" >&2; exit 1; }
+# After an error the screen stays, or tmux would take the message with it.
+run='"$0" || { code=$?; stty sane; echo; echo "$0 stopped with exit code $code. Press Enter to close."; read -r _; }'
+# tmux starts in the current folder; its -c option would run commands found in a
+# folder's name. The options undo what ~/.tmux.conf may say: the terminal must not
+# move to another folder's session, nor the session end with the terminal.
+exec tmux -u new-session -A -s "$agent-$id" sh -c "$run" "$agent" \; \
+    set-option detach-on-destroy on \; set-option destroy-unattached off

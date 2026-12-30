@@ -26,6 +26,9 @@
   [guide](docs/guide.md#close-the-terminal-and-come-back).
 - Fixed: `dungeon-session` over SSH could open another folder's Claude Code or Codex session. Each
   folder now has its own after one `dungeon reload`.
+- Fixed: with changes waiting for a restart, `dungeon` could open an agent on the files of a folder
+  shared before. It now says that the folder needs a restart first.
+- `destroy` and `discard` name the work still running before they ask.
 - `y` is enough to answer a question. Stopping running work, and deleting a dungeon or safe
   copy, still take the whole word `yes`.
 - Two commands at the same time no longer undo each other's changes to a dungeon, such as a

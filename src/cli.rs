@@ -140,6 +140,11 @@ pub(crate) fn run() -> Result<i32> {
                     hint(&name, &format!("diff {project}"))
                 ));
             }
+            // Only a warning, so a container engine that does not answer is no obstacle.
+            name_work(
+                "Work is still running in the dungeon, maybe in this copy:",
+                &Guest::new(&env).sessions().unwrap_or_default(),
+            );
             if !yes
                 && !import::confirm_loss(&format!("Type yes to delete the safe copy {project}: "))?
             {
