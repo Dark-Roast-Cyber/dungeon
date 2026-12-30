@@ -32,6 +32,7 @@ pub(crate) struct Settings {
     pub(crate) default_dungeon: Option<String>,
     pub(crate) network: NetworkChoice,
     pub(crate) limits: LimitsChoice,
+    pub(crate) tasks: Tasks,
     pub(crate) dungeon: BTreeMap<String, Own>,
     /// By host folder, for it and everything below.
     folder: BTreeMap<String, Folder>,
@@ -62,6 +63,37 @@ pub(crate) struct LimitsChoice {
     pub(crate) no_nested_containers: Option<bool>,
     /// 0: the engine's own limit.
     pub(crate) pids_limit: Option<u32>,
+}
+
+/// What `dungeon task` may do. Those who run it can ask for less, never more.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub(crate) struct Tasks {
+    pub(crate) enabled: bool,
+    /// Absent: any folder that could be shared.
+    folders: Option<Vec<String>>,
+    pub(crate) offline: bool,
+    /// The longest one command may run.
+    minutes: Option<u32>,
+    pub(crate) memory_mb: Option<u32>,
+    /// Until an unused task is deleted.
+    keep_days: Option<u32>,
+}
+
+impl Tasks {
+    pub(crate) fn minutes(&self) -> u32 {
+        self.minutes.unwrap_or(8 * 60)
+    }
+
+    pub(crate) fn keep_days(&self) -> u32 {
+        self.keep_days.unwrap_or(7)
+    }
+
+    pub(crate) fn allows(&self, folder: &Path) -> bool {
+        self.folders
+            .as_ref()
+            .is_none_or(|all| all.iter().any(|key| folder.starts_with(real(key))))
+    }
 }
 
 /// The limits one dungeon has. The default is none.
@@ -191,6 +223,17 @@ impl Settings {
                     "pids_limit must be at least 64, or 0 for the engine's own limit",
                 ));
             }
+        }
+        // `timeout 0` would mean no limit at all, and 0 megabytes none either.
+        if self.tasks.minutes == Some(0) || self.tasks.memory_mb == Some(0) {
+            return Err(Error::new(
+                "minutes and memory_mb for tasks must be at least 1",
+            ));
+        }
+        for key in self.tasks.folders.iter().flatten() {
+            absolute(key).ok_or_else(|| {
+                Error::new(format!("folder {key:?} for tasks must start with / or ~/"))
+            })?;
         }
         let folders = self.folder.values().map(|f| (&f.dungeon, &f.image));
         for (dungeon, image) in folders.chain([(&self.default_dungeon, &self.image)]) {
@@ -714,6 +757,10 @@ mod tests {
         let limits = &all.limits;
         assert!(limits.git_guard.is_some() && limits.no_nested_containers.is_some());
         assert!(limits.pids_limit.is_some());
+        let tasks = &all.tasks;
+        assert!(tasks.enabled && tasks.offline && tasks.folders.is_some());
+        assert!(tasks.minutes.is_some() && tasks.memory_mb.is_some());
+        assert!(tasks.keep_days.is_some());
         assert!(all.network("work").local_network && !all.network("other").local_network);
         assert_eq!(all.folder["~/src/api"].agent, Some(Harness::Claude));
     }
@@ -787,6 +834,16 @@ mod tests {
     }
 
     #[test]
+    fn tasks_copy_only_from_folders_they_are_allowed() {
+        let tasks = |text: &str| settings(text).tasks;
+        let some = tasks("[tasks]\nfolders = [\"/src/work\"]");
+        assert!(some.allows(Path::new("/src/work/app")));
+        assert!(!some.allows(Path::new("/src/workshop")));
+        assert!(!tasks("[tasks]\nfolders = []").allows(Path::new("/src")));
+        assert!(tasks("").allows(Path::new("/src")) && !tasks("").enabled);
+    }
+
+    #[test]
     fn mistakes_are_refused_not_ignored() {
         for bad in [
             "[netwrok]\ninternet = false",
@@ -794,6 +851,10 @@ mod tests {
             "[network]\ninternet = \"no\"",
             "[network]\nallow = [\"example.com\"]",
             "[limits]\npids_limit = 10",
+            "[tasks]\nminutes = 0",
+            "[tasks]\nmemory_mb = 0",
+            "[tasks]\nnetwork = true",
+            "[tasks]\nfolders = [\"src\"]",
             "[dungeon.Bad_Name.network]\ninternet = false",
             "[dungeon.work]\ninternet = false",
             "[folder.\"src/app\"]\nagent = \"claude\"",

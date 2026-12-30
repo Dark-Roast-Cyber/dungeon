@@ -196,7 +196,7 @@ pub(crate) fn clean_lines(items: &[String]) -> String {
     lines.join("\n")
 }
 
-fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     match bytes {
         0..1024 => format!("{bytes} B"),
         1024..1_048_576 => format!("{:.1} KiB", bytes as f64 / 1024.0),

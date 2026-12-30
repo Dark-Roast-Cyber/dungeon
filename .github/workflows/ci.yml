@@ -61,6 +61,7 @@ jobs:
         if: matrix.engine == 'docker'
         run: docker version --format '{{.Server.Version}}'
       - run: sh scripts/live-check.sh ${{ matrix.engine }} target/release/dungeon
+      - run: sh scripts/live-task-check.sh ${{ matrix.engine }} target/release/dungeon
 
   npm:
     runs-on: ubuntu-26.04

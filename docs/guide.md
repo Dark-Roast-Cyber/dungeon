@@ -117,6 +117,62 @@ applying. `diff`, `apply` and `discard` take a copy name when a dungeon has
 more than one. Copies made before this release have no recorded starting point and
 cannot be applied.
 
+## Let agents run commands in a container of their own
+
+**Experimental, and off until you allow it.** An agent on this computer can hand a command to a
+throwaway container instead of asking you to approve it. Each task has its own copy of a folder
+and an empty home: no logins, no shared folders and no access to your dungeons.
+
+To allow it, set this with [`dungeon config edit`](#settings):
+
+```toml
+[tasks]
+enabled = true
+```
+
+```sh
+dungeon task run -- npm test                   # start, wait, show the result
+id=$(dungeon task start -- npm test)           # or leave it running
+dungeon task result $id --wait                 # exit code, log, changed files
+dungeon task continue $id --sync -- npm test   # after editing your files, go again
+dungeon task result $id --patch | git apply    # take the task's changes, after a review
+dungeon task end $id                           # delete the container, copy and home
+```
+
+- `continue` keeps the task's files, and packages installed in the folder or the home.
+- `--sync` first brings in what changed in your folder since it was last copied. If you and the task
+  changed the same lines, it says so and runs nothing.
+- Your folder changes only when someone applies the patch.
+- Use `sh -c '...'` for `&&` and pipes. `dungeon task status` lists tasks.
+- In a linked Git worktree the files work, but Git commands in the task don't.
+
+Then let your agent run `dungeon task`, and no other `dungeon` command, without asking:
+
+```jsonc
+// Claude Code, ~/.claude/settings.json
+{ "permissions": { "allow": ["Bash(dungeon task *)"] } }
+
+// OpenCode 2, ~/.config/opencode/opencode.json
+{ "permissions": [{ "action": "shell", "resource": "dungeon task *", "effect": "allow" }] }
+```
+
+**By default a task can reach the network and copy any folder you could share**, so such an agent can
+send your files out without asking you. An agent can ask for less than the `[tasks]` settings, never for more:
+
+| Setting | What it does | If not set |
+| --- | --- | --- |
+| `folders` | Copy only folders inside these | any folder |
+| `offline` | No network. `--offline` asks for this for one task | network on |
+| `minutes` | The longest one command may run. `--minutes N` asks for less | 480 |
+| `memory_mb` | The most memory | no limit |
+| `keep_days` | Delete a task this long after its last command | 7 |
+
+`pids_limit` and `no_nested_containers` for every dungeon count for tasks too. If `[network]` limits
+every dungeon, tasks have no network at all.
+
+This holds only if the agent cannot edit `config.toml` or run Podman or Docker itself. See
+[what a task does not stop](../SECURITY.md#tasks-experimental).
+
 ## Close the terminal and come back
 
 OpenCode keeps working when you close the terminal. To have Claude Code and Codex do the same, turn

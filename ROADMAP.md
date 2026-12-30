@@ -50,6 +50,13 @@ never granted by project content.
 7. **Windows, daily use.** Check signing in after a restart, OpenCode Desktop and an
    agent's sign-in, and run the `Windows live` workflow.
 
+## Experimental
+
+- **Delegated tasks.** `dungeon task` runs an agent's command in a throwaway container and lets it
+  follow up ([guide](docs/guide.md#let-agents-run-commands-in-a-container-of-their-own)). Off unless
+  `config.toml` allows it. Open: a real agent using it, SELinux hosts, a signed-in agent inside a
+  task, network limits by address, and whether tasks stay at all.
+
 ## Open questions
 
 - **Shared logins across dungeons.** Only through a harness's supported

@@ -16,7 +16,7 @@ developer / desktop apps / VS Code
 
 - `cli`: command dispatch and which dungeon a command means. Below it: `args`, `open`,
   `login`, `lifecycle` (install, reload, update, destroy), `folders` (sharing and safe
-  copies), `connect` (also `key`), `status` (also `doctor`) and `completion`.
+  copies), `connect` (also `key`), `status` (also `doctor`), `task` (experimental) and `completion`.
 - `env`: private per-environment configuration, project validation and cwd mapping.
 - `engine`: engine selection, the single engine command boundary, image build,
   container create arguments, lifecycle and guest exec.
@@ -53,6 +53,8 @@ It is a separate crate with its own lockfile, and no part of the main binary or 
 | Copy baselines (path to SHA-256 at copy time, advanced by `apply` and reopen) | `envs/NAME/baselines/PROJECT.json` | with the copy |
 | Guest home: harnesses, logins, sessions, sshd host key, VS Code server | volume `dungeon-NAME-home` at the host home's path | until `destroy` |
 | Guest system files | container `dungeon-NAME` | until `reload` |
+| Task record, copy, comparison baseline | `${XDG_CONFIG_HOME:-~/.config}/dungeon/tasks/ID/` | until `task end` or expiry |
+| Task home and last container | volume `dungeon-task_ID-home`, container `dungeon-task_ID` | until `task end` or expiry |
 | Image | `localhost/dungeon-guest:VERSION-uUID-gGID-HASH` (or `--image`) | engine cache |
 
 `config.json` schema 3:
@@ -180,6 +182,27 @@ longer fits is made again on the next start, and `status` reports a running one.
 Routes are used because Podman keeps them with the network and applies them at each start. A
 firewall in the guest's network namespace would be gone after a restart by the engine, and a proxy
 would need a process of its own.
+
+## Tasks (experimental)
+
+`dungeon task` ([guide](guide.md#let-agents-run-commands-in-a-container-of-their-own)) is a
+primitive for agents that decide for themselves what to delegate. Dungeon only runs the command;
+there is no queue, daemon or agent logic. All of it is in `src/cli/task.rs`.
+
+- A round is one container running one command, detached. Its log, exit code and times come
+  from the engine. `continue` replaces the container and keeps the copy and the home volume, so
+  every round is created under the current settings.
+- A task is an `Env` that is never saved, named `task_ID`. A dungeon's name cannot contain `_`, so no
+  other command can reach a task, and a task cannot reach a dungeon.
+- An exit code without a finish time (Podman reports this after a reboot) is shown as
+  interrupted, never as success.
+- `tasks/ID/base` is a bare Git repository holding the folder as last copied. The patch is the
+  difference between that and the task's copy. `--sync` copies the folder again and merges what
+  changed there since. All Git runs in a separate offline container; `base` is never mounted in the task.
+  Safe mode's `diff` and `apply` are not used: they compare whole files, also ignored ones such as
+  `node_modules`, and cannot merge.
+- A lock file per task serializes Dungeon processes. Expired tasks are deleted by the next
+  `task start`, `task run` or `task status`.
 
 ## Windows
 
