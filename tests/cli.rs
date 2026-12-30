@@ -2869,7 +2869,8 @@ fn commits_in_a_safe_copy_become_a_branch_and_do_not_delete_what_was_left_out() 
 
     let said = on_terminal(&f, "work/lib", "\"$D\" apply", "y\n");
     assert!(
-        said.contains("Added 1 commit") && said.contains("1 file in the copy also changed"),
+        said.contains("has 1 commit from the safe copy")
+            && said.contains("1 file in the copy also changed"),
         "{said}"
     );
     let changed = ["show", "--format=", "--name-only", "dungeon/lib"];
@@ -2889,9 +2890,63 @@ fn commits_in_a_safe_copy_become_a_branch_and_do_not_delete_what_was_left_out() 
         git(&host, &["rev-list", "--count", "main..dungeon/lib"]),
         "2"
     );
+
+    // Deleting the branch without merging it does not stop later offers.
+    git(&host, &["branch", "-qD", "dungeon/lib"]);
+    commit("four\n", "Third");
+    let said = on_terminal(&f, "work/lib", "\"$D\" apply", "y\n");
+    assert!(said.contains("has 3 commits"), "{said}");
+
     git(&host, &["merge", "-q", "dungeon/lib"]);
+    git(&host, &["branch", "-qd", "dungeon/lib"]);
     assert!(host.join("link").is_symlink());
-    assert!(f.ok(&["diff"]).contains("0 changes can be applied"));
+    assert!(!f.ok(&["diff"]).contains("commit"));
+    f.ok(&["discard", "lib", "--yes"]);
+    assert!(!f.env_dir().join("baselines/lib.start").exists());
+}
+
+/// Git takes a file that is not a bundle for the path of a repository.
+#[test]
+#[cfg_attr(target_os = "macos", ignore = "macOS is not a supported host")]
+fn a_dungeon_cannot_point_the_users_git_at_another_repository() {
+    let f = Fixture::new();
+    let host = repository(&f);
+    f.ok(&["--agent", "codex", "--safe", &f.work("lib"), "--yes"]);
+    let copy = f.env_dir().join("copies/lib");
+    fs::write(copy.join("main.rs"), "two\n").unwrap();
+    git(&copy, &["commit", "-qam", "Agent"]);
+    let gitfile = format!("gitdir: {}\n", copy.join(".git").display());
+    fs::write(f.fake.join("pack"), gitfile).unwrap();
+    let said = on_terminal(&f, "work/lib", "\"$D\" apply", "y\n");
+    assert!(
+        said.contains("could not pack") && !said.contains("guest noise"),
+        "{said}"
+    );
+    assert_eq!(git(&host, &["branch", "--list", "dungeon/*"]), "");
+}
+
+/// What the agent or the user deleted is not something Dungeon left out.
+#[test]
+#[cfg_attr(target_os = "macos", ignore = "macOS is not a supported host")]
+fn git_in_a_safe_copy_still_shows_real_deletions() {
+    let f = Fixture::new();
+    let host = repository(&f);
+    fs::write(host.join("old.rs"), "x").unwrap();
+    git(&host, &["add", "-A"]);
+    git(&host, &["commit", "-qm", "more"]);
+    fs::remove_file(host.join("old.rs")).unwrap();
+    let open = ["--agent", "codex", "--safe", &f.work("lib"), "--yes"];
+    f.ok(&open);
+    let copy = f.env_dir().join("copies/lib");
+    fs::remove_file(copy.join("main.rs")).unwrap();
+    f.ok(&open);
+    assert_eq!(
+        git(&copy, &["status", "--porcelain"]),
+        "D main.rs\n D old.rs"
+    );
+
+    f.ok(&["stop"]);
+    assert!(f.ok(&["diff"]).contains("did not look for commits"));
 }
 
 #[test]
@@ -2909,7 +2964,7 @@ fn a_branch_with_other_commits_is_kept_and_declining_offers_the_files() {
     git(&host, &["switch", "-q", "main"]);
 
     let said = on_terminal(&f, "work/lib", "\"$D\" apply", "y\n");
-    assert!(said.contains("rename or delete it"), "{said}");
+    assert!(said.contains("rename it"), "{said}");
     assert_eq!(git(&host, &["rev-parse", "dungeon/lib"]), mine);
 
     let said = on_terminal(&f, "work/lib", "\"$D\" apply", "n\ny\n");

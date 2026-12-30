@@ -119,7 +119,9 @@ cannot be applied.
 **With Git:** if the agent made commits, `dungeon apply` first offers them as a branch, such as
 `dungeon/app`. Your files and current branch stay as they are, so you can review, merge or open a
 pull request as you would for anyone's work. Answer `n` to write the files instead.
-`dungeon apply --yes` always writes the files.
+`dungeon apply --yes` always writes the files. Only commits on the branch the copy is on are
+offered, so `discard` also deletes those on its other branches. Commits in copies of linked worktrees and
+submodules, and in copies made with 0.4.1 or earlier, are not offered.
 
 ## Close the terminal and come back
 

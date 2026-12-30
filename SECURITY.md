@@ -222,8 +222,9 @@ contain anything the agent wrote, including build scripts that later run on
 the host.
 
 Commits made in a copy reach the host only as a new branch `dungeon/NAME`, after a typed answer.
-Git in the guest packs them into one file and the host's Git fetches from that, so it never opens
-the guest's repository, its hooks or its settings. An existing branch with other commits is not
+Git in the guest packs them into one file, at most 1 GB. Dungeon checks that it is a Git bundle,
+and the host's Git takes only the commit that was shown from it, so it never opens the guest's
+repository, its hooks or its settings. An existing branch with other commits is not
 overwritten. The copy rules do not apply to commits: a branch can hold symlinks and any file name.
 Review it before you check it out or merge it, as you would a stranger's pull request.
 

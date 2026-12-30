@@ -310,6 +310,7 @@ pub(super) fn open(
         }
         let project = env.add_project(dir, None, Mode::Copy)?.clone();
         stopping = approve_copy(&env, &project, existed, &state, yes)?;
+        let start = host_commit(&project.path, "HEAD");
         let report = copy::copy_project(&project.path, &env.copy_dir(&project))?;
         unsaved.0 = Some((
             name.into(),
@@ -318,6 +319,7 @@ pub(super) fn open(
             baseline_path(&env, &project),
         ));
         save_baseline(&env, &project, &report.baseline)?;
+        save_start(&env, &project, start.as_deref())?;
         eprintln!(
             "Copied {}. Left out {}: names that look like credentials, links and special files.",
             ui::count(report.files, "file"),
@@ -445,6 +447,9 @@ pub(super) fn open(
     } else if state != State::Running || spec != guest.spec()? {
         guest.up()?;
     }
+    if let Some(project) = &safe_project {
+        ignore_left_out(&env, project);
+    }
     ensure_installed(&guest, &wanted)?;
     if let Some(choice) = auth_choice(&env, harness, auth)? {
         if choice == Auth::Skip {
@@ -466,11 +471,6 @@ pub(super) fn open(
     }
     let workdir = place(&env)?;
     let guest = Guest::new(&env);
-    if safe_project.is_some() && !guest.settle_copy(&workdir)? {
-        ui::note(
-            "Git in the safe copy may show files that were left out as deleted. Ask the agent not to commit that.",
-        );
-    }
     // The guest's own client opens this directory on the background service
     // OpenCode Desktop also uses, so a session outlives this terminal.
     // From a folder the agent cannot see, it opens in another one, whose session is
@@ -573,6 +573,7 @@ impl Drop for Unsaved {
         if !saved {
             let _ = std::fs::remove_dir_all(dir);
             let _ = std::fs::remove_file(baseline);
+            let _ = std::fs::remove_file(baseline.with_extension("start"));
         }
     }
 }

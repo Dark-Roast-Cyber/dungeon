@@ -186,6 +186,7 @@ pub(super) fn discard(env: &mut Env, index: usize) -> Result<()> {
     let removed = env.config.projects.remove(index);
     env.save()?;
     let _ = std::fs::remove_file(baseline_path(env, &removed));
+    let _ = std::fs::remove_file(start_path(env, &removed));
     match std::fs::remove_dir_all(env.copy_dir(&removed)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
@@ -433,36 +434,123 @@ pub(super) fn write_back(env: &Env, target: &str, review: Review) -> Result<i32>
     Ok(i32::from(conflicts > 0 || !applied.failed.is_empty()))
 }
 
+/// The commit a safe copy was made at. Kept here, because the agent can change
+/// anything in the copy.
+fn start_path(env: &Env, project: &crate::env::Project) -> PathBuf {
+    baseline_path(env, project).with_extension("start")
+}
+
+pub(super) fn save_start(
+    env: &Env,
+    project: &crate::env::Project,
+    commit: Option<&str>,
+) -> Result<()> {
+    let path = start_path(env, project);
+    crate::paths::write_private(&path, commit.unwrap_or_default().as_bytes())
+}
+
+/// The user's own Git in one of their folders. Never use it in a safe copy.
+fn host_git(folder: &Path) -> std::process::Command {
+    let mut git = std::process::Command::new("git");
+    git.arg("-C").arg(folder);
+    git.env_remove("GIT_DIR").env_remove("GIT_WORK_TREE");
+    git.stdin(std::process::Stdio::null());
+    git
+}
+
+fn host_says(folder: &Path, args: &[&str]) -> Option<String> {
+    let out = host_git(folder).args(args).output().ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    out.status.success().then(|| text.trim().to_string())
+}
+
+/// The commit `name` stands for in the repository at `folder` itself, not one above it.
+pub(super) fn host_commit(folder: &Path, name: &str) -> Option<String> {
+    if !folder.join(".git").is_dir() {
+        return None;
+    }
+    let commit = format!("{name}^{{commit}}");
+    host_says(folder, &["rev-parse", "--quiet", "--verify", &commit])
+        .filter(|id| crate::engine::commit_id(id))
+}
+
+/// Links and files that may hold credentials are not in a safe copy. Git there would
+/// call them deleted, and agents would commit that. What the agent deleted was copied,
+/// and what the user deleted is gone here too, so both still show.
+pub(super) fn ignore_left_out(env: &Env, project: &crate::env::Project) {
+    let copied = env.copy_dir(project);
+    if !copied.join(".git").is_dir() {
+        return;
+    }
+    let run = || -> Result<bool> {
+        let Some(baseline) = load_baseline(env, project)? else {
+            return Ok(true);
+        };
+        let guest = Guest::new(env);
+        let dir = in_guest(env, &copied, &env.guest_path(project), Some(project))?;
+        let mut files = guest.copy_missing(&dir)?;
+        files.retain(|file| {
+            let plain = |part| matches!(part, std::path::Component::Normal(_));
+            Path::new(file).components().all(plain)
+                && !baseline.contains_key(file)
+                && project.path.join(file).symlink_metadata().is_ok()
+        });
+        Ok(files.is_empty() || guest.copy_ignore(&dir, &files)?)
+    };
+    if !run().unwrap_or(false) {
+        ui::note(
+            "Git in the safe copy may show files that were left out as deleted. Ask the agent not to commit that.",
+        );
+    }
+}
+
 /// Offer the commits made in a safe copy as a branch. True when it was added, which
 /// leaves the files on this computer as they are.
 fn take_commits(env: &Env, project: &crate::env::Project, review: Review) -> Result<bool> {
     use std::io::IsTerminal;
     let copied = env.copy_dir(project);
-    if !copied.join(".git").is_dir() || !project.path.join(".git").exists() {
+    if !copied.join(".git").is_dir() || !project.path.join(".git").is_dir() {
         return Ok(false);
     }
+    let start = std::fs::read_to_string(start_path(env, project)).unwrap_or_default();
+    if !crate::engine::commit_id(&start) {
+        if matches!(review, Review::Apply { .. }) {
+            ui::note(
+                "commits in this copy cannot be offered as a branch, because Dungeon did not record where they start. New copies of a folder with commits do.",
+            );
+        }
+        return Ok(false);
+    }
+    let branch = format!("dungeon/{}", project.name);
+    let reference = format!("refs/heads/{branch}");
     let ask = !matches!(review, Review::Diff | Review::Apply { yes: true })
         && std::io::stdin().is_terminal();
     let guest = Guest::new(env);
-    let found = || {
+    let find = || {
         if ask && guest.state()?.0 == State::Stopped {
             guest.up()?;
         }
         if guest.state()?.0 != State::Running {
-            return Ok(None);
+            return Err(Error::new("the dungeon is not running"));
         }
         let dir = in_guest(env, &copied, &env.guest_path(project), Some(project))?;
-        guest.copy_commits(&dir).map(|commits| Some((dir, commits)))
+        let known = host_commit(&project.path, &reference).unwrap_or_else(|| start.clone());
+        guest
+            .copy_commits(&dir, &start, &known)
+            .map(|commits| (dir, commits))
     };
-    let (dir, commits) = match found() {
-        Ok(Some(found)) if found.1.count > 0 => found,
-        Ok(_) => return Ok(false),
+    let (dir, commits) = match find() {
+        Ok(found) => found,
         Err(e) => {
-            ui::note(&format!("could not look for commits in the copy: {e}"));
+            ui::note(&format!("did not look for commits in the copy: {e}."));
             return Ok(false);
         }
     };
-    let branch = format!("dungeon/{}", project.name);
+    // Merged, and the branch deleted since.
+    let contains = ["for-each-ref", "--count=1", "--contains", &commits.head];
+    if commits.count == 0 || host_says(&project.path, &contains).is_some_and(|r| !r.is_empty()) {
+        return Ok(false);
+    }
     let shown = crate::paths::tilde(&project.path);
     let count = ui::count(commits.count, "commit");
     eprintln!("The safe copy {} has {count}:", project.name);
@@ -483,15 +571,10 @@ fn take_commits(env: &Env, project: &crate::env::Project, review: Review) -> Res
         eprintln!();
         return Ok(false);
     }
-    let pack = tempfile::NamedTempFile::new()?;
-    if !guest.pack_commits(&dir, pack.reopen()?)? {
-        return Err(Error::new(
-            "Git in the safe copy could not pack the commits",
-        ));
-    }
-    let fetched = std::process::Command::new("git")
-        .arg("-C")
-        .arg(&project.path)
+    let pack = tempfile::NamedTempFile::new_in(&env.dir)?;
+    guest.pack_commits(&dir, &start, &commits.head, pack.reopen()?)?;
+    // By its ID, so that only the commit shown above is taken.
+    let fetched = host_git(&project.path)
         .args(["-c", "fetch.fsckObjects=true", "fetch", "--quiet"])
         .args([
             "--no-tags",
@@ -499,24 +582,25 @@ fn take_commits(env: &Env, project: &crate::env::Project, review: Review) -> Res
             "--no-recurse-submodules",
         ])
         .arg(pack.path())
-        .arg(format!("refs/dungeon/end:refs/heads/{branch}"))
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .stdin(std::process::Stdio::null())
+        .arg(format!("{}:{reference}", commits.head))
         .output()
         .map_err(|e| Error::new(format!("could not run Git on this computer: {e}")))?;
     if !fetched.status.success() {
-        let text = String::from_utf8_lossy(&fetched.stderr);
-        for line in text.lines() {
+        for line in String::from_utf8_lossy(&fetched.stderr).lines() {
             eprintln!("  {}", ui::clean(line));
         }
         return Err(Error::new(format!(
-            "Git did not add the commits; nothing changed. If {shown} already has a branch {branch}, rename or delete it and try again"
+            "Git did not add the commits; nothing changed. If you are on branch {branch}, switch to another. If it has other commits, rename it. Then try again"
         )));
     }
-    guest.commits_taken(&dir)?;
-    ui::ok(&format!("Added {count} to {shown} as branch {branch}."));
-    eprintln!("See them with `git log -p ..{branch}`. Take them with `git merge {branch}`.");
+    let range = format!("{start}..{reference}");
+    let total = host_says(&project.path, &["rev-list", "--count", &range]);
+    let total = total.and_then(|n| n.parse().ok()).unwrap_or(commits.count);
+    ui::ok(&format!(
+        "Branch {branch} in {shown} has {} from the safe copy.",
+        ui::count(total, "commit")
+    ));
+    eprintln!("See what is in it with `git log -p ..{branch}`. Take it with `git merge {branch}`.");
     if commits.uncommitted > 0 {
         ui::note(&format!(
             "{} in the copy also changed outside those commits. After the merge, {} offers the rest.",
