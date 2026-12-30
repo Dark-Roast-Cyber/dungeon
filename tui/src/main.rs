@@ -1,6 +1,6 @@
-//! An experimental terminal interface for Dungeon. It lists dungeons and runs
-//! the `dungeon` command for everything else; it has no engine, SSH or
-//! configuration logic of its own.
+//! An optional terminal interface for Dungeon. It lists dungeons and runs the
+//! `dungeon` command for everything else; it has no engine, SSH or settings
+//! logic of its own.
 
 mod app;
 mod dungeon;
@@ -24,26 +24,26 @@ fn main() -> io::Result<()> {
     }
     // Ctrl-C while a command has the terminal must end that command, not this
     // program. A handler, unlike SIG_IGN, is reset in the child.
-    #[cfg(unix)]
     signal_hook::flag::register(signal_hook::consts::SIGINT, Default::default())?;
 
     let real = |path: io::Result<PathBuf>| path.and_then(|p| p.canonicalize());
     let mut app = App {
-        default: std::env::var("DUNGEON_ENV").unwrap_or_else(|_| "default".into()),
         cwd: real(std::env::current_dir())?,
         home: real(std::env::home_dir().ok_or(io::ErrorKind::NotFound.into())).unwrap_or_default(),
         ..App::default()
     };
     // Each pass owns the screen until a command needs the terminal.
     while let Request::Run(action) = ratatui::run(|t| interact(t, &mut app))? {
-        println!("$ dungeon {}", action.args.join(" "));
+        let command = format!("\n$ dungeon {}", action.args.join(" "));
+        println!("{}", command.trim_end());
         let ended = dungeon::run(&action.args, action.dir.as_deref());
         if let Err(e) = &ended {
             // Quoted: a path can hold anything.
             let dir = action.dir.unwrap_or_default();
-            println!("could not run dungeon in {dir:?}: {e}");
+            println!("Could not open {dir:?}: {e}");
         }
-        if action.pause || !ended.is_ok_and(|status| status.success()) {
+        // It said why; wait before drawing over that.
+        if !ended.is_ok_and(|status| status.success()) {
             println!("\nPress Enter to go back.");
             io::stdin().read_line(&mut String::new())?;
         }

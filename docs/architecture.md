@@ -33,12 +33,15 @@ developer / desktop apps / VS Code
 There is no backend trait, daemon, plugin ABI, policy language or compatibility layer.
 The npm package is a launcher for the native binary and implements no behavior.
 
-`dungeon list --json` is the one machine-readable output: an array with each dungeon's
-`name`, its `config` (the `config.json` below, with its `schema`), `state` (`absent`,
-`stopped`, `running` or another engine state) and `needs_recreate`. A dungeon that cannot
-be read or inspected has an `error` and no `state`. Paths and names in it are untrusted text.
-[`tui/`](../tui/README.md) is an experimental reader: a separate crate with its own lockfile
-that acts only by running `dungeon` commands.
+`dungeon list --json` is for other programs. It prints an array with, for each dungeon:
+`name`, `engine`, `state` (`not started yet`, `running`, `stopped` or the engine's own word),
+`restart_needed` (changes are waiting), `folders` (`path`, `name` and `mode` as in
+`config.json` below), `agents`, `ssh_port` and `error`. What could not be found out is null
+or empty, and `error` says why. It contains no logins or keys. Treat paths and names as
+untrusted text.
+
+[`tui/`](../tui/README.md) is an optional program that reads this and runs `dungeon` commands.
+It is a separate crate with its own lockfile, and no part of the main binary or its releases.
 
 ## State
 

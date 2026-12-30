@@ -1,42 +1,36 @@
-# dungeon-tui (experiment)
+# dungeon-tui
 
-A small [Ratatui](https://ratatui.rs) interface for Dungeon. Choose a dungeon or one
-of its projects on the left; the right shows its state, what it can reach on your
-machine, and the keys that apply to it now.
+An optional terminal interface for Dungeon: see your dungeons and their folders, and
+press a key instead of typing a command. Dungeon does not need it, and it is not part of
+releases or the npm packages.
 
-It reads `dungeon list --json` and runs the `dungeon` command for everything else,
-in the same terminal, so prompts, progress and confirmations are Dungeon's own. It
-holds no engine, SSH or configuration logic. It is not part of releases or the npm
-packages, and has its own lockfile, so the main binary's dependencies do not change.
-
-Once this is on the default branch, install it with Rust's `cargo`. It needs a
-`dungeon` on `PATH` that has `list --json`:
+It needs Linux, Rust's `cargo`, and a `dungeon` on your `PATH` that has `list --json`:
 
 ```sh
 cargo install --locked --git https://github.com/Dark-Roast-Cyber/dungeon dungeon-tui
+dungeon-tui
 ```
 
-To run it from a checkout instead, from the repository root:
+`cargo uninstall dungeon-tui` removes it.
+
+| Key | What it does | Runs `dungeon -d NAME` with |
+| --- | --- | --- |
+| `Enter` | Open your agent, in the selected folder or safe copy | nothing, or `--safe` |
+| `a` | Share the folder you started in | `share .` |
+| `r` | Restart to apply changes, when some are waiting | `reload` |
+| `s` | Start or stop | `start` or `stop` |
+| `d` | Delete | `destroy` |
+
+Arrow keys or `j` and `k` select, and `q` quits. Only the keys that apply now are shown.
+
+It reads `dungeon list --json` every five seconds and runs `dungeon` in the same terminal
+for everything else, so Dungeon asks its own questions before it shares, restarts or
+deletes. `stop` has no question of its own, so dungeon-tui asks first.
+
+To try it from a checkout, run this in the repository's folder:
 
 ```sh
 cargo build --release --locked
 cargo build --release --locked --manifest-path tui/Cargo.toml
 PATH="$PWD/target/release:$PATH" tui/target/release/dungeon-tui
 ```
-
-| Key | What it does | Runs |
-| --- | --- | --- |
-| `Enter` | Open your agent, in the selected project | `dungeon -d NAME` |
-| `s` | Open a shell, in the selected project | `shell` |
-| `c` | Connect an editor or SSH client | `connect` |
-| `a` | Share the directory you started in and open it | `dungeon -d NAME .` |
-| `r` | Apply configuration changes, when there are any | `recreate` |
-| `u` or `d` | Start or stop | `up` or `down` |
-| `i` | Full status and login help | `status` |
-| `x` | Delete | `destroy` |
-
-Arrow keys or `j`/`k` select, and `q` quits. It starts on the project you are in, or
-on the dungeon plain `dungeon` would use. Stopping and recreating ask first. Sharing
-and deleting show Dungeon's own question, where you type `yes`. The list refreshes
-every five seconds. Copied projects are listed but cannot be selected, because
-Dungeon opens a project by its host directory.

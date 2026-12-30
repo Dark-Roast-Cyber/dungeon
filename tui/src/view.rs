@@ -1,141 +1,139 @@
 //! Drawing. Colors are the terminal's own palette and never the only signal.
 //! Ratatui drops control characters from text, so names cannot move the cursor.
 
-use crate::app::{Action, App};
+use crate::app::App;
 use crate::dungeon::Dungeon;
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, List, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, List, Paragraph, Wrap};
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
-    let actions = app.actions();
-    let under = Constraint::Length(match actions.len() {
-        0 => 0,
-        some => some as u16 + 2,
-    });
-    let area = frame.area();
-    let [list, info, keys] = if area.width < 70 {
-        let rows = app.rows().len().clamp(1, 6) as u16 + 2;
-        Layout::vertical([Constraint::Length(rows), Constraint::Min(3), under]).areas(area)
-    } else {
-        let halves = [Constraint::Percentage(35), Constraint::Min(3)];
-        let [left, right] = Layout::horizontal(halves).areas(area);
-        let [info, keys] = Layout::vertical([Constraint::Min(3), under]).areas(right);
-        [left, info, keys]
-    };
-    draw_list(frame, app, list);
-    let title = app.selected().map_or("Dungeon", |(d, _)| &d.name);
-    let text = Paragraph::new(info_lines(app)).wrap(Wrap { trim: false });
-    frame.render_widget(text.block(titled(title)), info);
-    frame.render_widget(
-        List::new(actions.iter().map(hint)).block(titled("Keys")),
-        keys,
-    );
-    if let Some((title, text)) = app.confirm.as_ref().and_then(|a| a.question.as_ref()) {
-        let popup = area.centered(Constraint::Length(56), Constraint::Length(5));
-        let block = titled(title).title_bottom(" y: yes   any other key: no ");
-        let text = Paragraph::new(*text).wrap(Wrap { trim: true });
-        frame.render_widget(Clear, popup);
-        frame.render_widget(text.block(block.yellow()), popup);
-    }
+    let (title, details) = details(app);
+    let keys = keys(app);
+    let rows = rows(app);
+    // The list gets what it needs, or what is left; it scrolls.
+    let (needed, below) = (rows.len() as u16 + 2, 4 + keys.len() as u16);
+    let left = frame.area().height.saturating_sub(below).max(4);
+    let [list, info, under] = Layout::vertical([
+        Constraint::Length(if rows.is_empty() { 0 } else { needed.min(left) }),
+        Constraint::Length(4),
+        Constraint::Min(0),
+    ])
+    .areas(frame.area());
+
+    let rows = List::new(rows)
+        .block(titled("Dungeons"))
+        .highlight_symbol("> ")
+        .highlight_style(Style::new().reversed());
+    frame.render_stateful_widget(rows, list, &mut app.list);
+    let details = Paragraph::new(details).wrap(Wrap { trim: true });
+    frame.render_widget(details.block(titled(&title)), info);
+    frame.render_widget(Paragraph::new(keys), under);
 }
 
 fn titled(title: &str) -> Block<'static> {
-    Block::bordered().title(format!(" {title} "))
+    Block::new()
+        .borders(Borders::TOP)
+        .title(format!(" {title} ").bold())
 }
 
-fn hint(action: &Action) -> Line<'_> {
-    let key = format!("{:<7}", action.key.to_string()).bold();
-    Line::from(vec![key, action.label.as_str().into()])
-}
-
-fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
-    let width = app.dungeons.iter().map(|d| d.name.len()).max();
-    let width = width.unwrap_or(0);
-    let rows = app.rows().into_iter().map(|(dungeon, project)| {
-        if let Some(project) = project {
-            return Line::from(format!(" \u{2514} {}", project.name));
-        }
-        let (state, color) = state(dungeon);
-        let changed = if dungeon.needs_recreate {
-            " (changed)"
-        } else {
-            ""
+/// The same facts and words as `dungeon list`, with a line for each folder.
+fn rows(app: &App) -> Vec<Line<'static>> {
+    let width = app.dungeons.iter().map(|d| d.name.len()).max().unwrap_or(0);
+    let row = |(dungeon, folder): crate::app::Row| {
+        let Some(folder) = folder else {
+            let (state, color) = state(dungeon);
+            let waiting = match dungeon.restart_needed {
+                Some(true) => ", changes waiting",
+                _ => "",
+            };
+            return Line::from(vec![
+                Span::raw(format!("{:width$}  ", dungeon.name)),
+                state.to_string().fg(color),
+                waiting.yellow(),
+            ]);
         };
-        Line::from(vec![
-            Span::raw(format!("{:width$}  ", dungeon.name)),
-            Span::from(state.to_string()).fg(color),
-            changed.yellow(),
-        ])
-    });
-    let list = List::new(rows)
-        .block(titled("Dungeons").title_bottom(" \u{2191}\u{2193} select   q quit "))
-        .highlight_symbol("> ")
-        .highlight_style(Style::new().reversed());
-    frame.render_stateful_widget(list, area, &mut app.list);
+        let path = app.tilde(&folder.path);
+        let named = folder.path.file_name().is_some_and(|f| *f == *folder.name);
+        let alias = if named {
+            String::new()
+        } else {
+            format!(" as {}", folder.name)
+        };
+        Line::from(format!("  {path}{alias} ({})", folder.access()))
+    };
+    app.rows().into_iter().map(row).collect()
 }
 
 fn state(dungeon: &Dungeon) -> (&str, Color) {
     match dungeon.state.as_deref() {
         Some("running") => ("running", Color::Green),
-        Some("absent") => ("not created", Color::Reset),
         Some(other) => (other, Color::Reset),
-        None => ("error", Color::Red),
+        None => ("not usable", Color::Red),
     }
 }
 
-fn info_lines(app: &App) -> Vec<Line<'_>> {
-    let mut lines = Vec::new();
+/// About the selected dungeon, or the question to answer.
+fn details(app: &App) -> (String, Vec<Line<'static>>) {
+    if let Some(action) = &app.confirm {
+        let text = "Agents and shells in it end. Logins, sessions and files are kept.";
+        // From the command: a refresh may have moved the selection.
+        let title = format!("Stop dungeon {}?", action.args[1]);
+        return (title, vec![text.yellow().into()]);
+    }
     let selected = app.selected().map(|(dungeon, _)| dungeon);
-    let errors = [&app.error, &selected.and_then(|d| d.error.clone())];
-    for text in errors.into_iter().flatten().flat_map(|e| e.lines()) {
-        lines.push(Line::from(text.to_string()).red());
+    if let Some(error) = &app.error {
+        let lines = error.lines().map(|line| line.to_string().red().into());
+        return ("Cannot read your dungeons".into(), lines.collect());
     }
     let Some(dungeon) = selected else {
-        lines.push(match (app.ready, &app.error) {
-            (true, _) => "No dungeons yet. A dungeon is a container your coding agent runs in; of your files, it sees only what you share.".into(),
-            (false, None) => "Looking for dungeons...".into(),
-            (false, Some(_)) => Line::default(),
+        let (title, text) = if app.ready {
+            (
+                "No dungeons yet",
+                "A dungeon is a container for your coding agents. They see only the folders you share.",
+            )
+        } else {
+            ("One moment", "Looking for your dungeons.")
+        };
+        return (title.into(), vec![text.into()]);
+    };
+    let mut lines: Vec<Line> = Vec::new();
+    if let Some(error) = &dungeon.error {
+        lines.extend(error.lines().map(|line| line.to_string().red().into()));
+    }
+    if dungeon.restart_needed == Some(true) {
+        lines.push("Some changes are waiting for a restart.".yellow().into());
+    }
+    if dungeon.state.is_some() {
+        lines.push(match dungeon.agents.as_slice() {
+            [] => "Agents: none yet".into(),
+            some => format!("Agents: {}", some.join(", ")).into(),
         });
-        return lines;
+        if dungeon.folders.is_empty() {
+            lines.push("It shares none of your folders.".into());
+        }
+    }
+    (dungeon.name.clone(), lines)
+}
+
+fn keys(app: &App) -> Vec<Line<'static>> {
+    let line = |key: &str, label: &str| {
+        Line::from(vec![format!("{key:<7}").bold(), label.to_string().into()])
     };
-    let Some(config) = &dungeon.config else {
-        return lines;
-    };
-    let mut field = |name: &str, value: String| {
-        lines.push(Line::from(vec![format!("{name:<11}").dim(), value.into()]));
-    };
-    field("State", state(dungeon).0.into());
-    let harnesses = match config.harnesses.as_slice() {
-        [] => "none yet".into(),
-        some => some.join(", "),
-    };
-    field("Harnesses", harnesses);
-    field("Engine", config.engine.clone());
-    if let Some(image) = &config.image {
-        field("Image", image.clone());
+    if app.confirm.is_some() {
+        return vec![line("y", "stop it"), line("other", "cancel")];
     }
-    field("SSH", format!("127.0.0.1:{}", config.ssh_port));
-    if config.git_guard {
-        field("Git guard", "on".into());
+    let actions = app.actions().into_iter();
+    let mut keys: Vec<Line> = actions
+        .map(|a| line(&a.key.to_string(), &a.label))
+        .collect();
+    if !app.dungeons.is_empty() {
+        keys.push(line("\u{2191} \u{2193}", "select"));
     }
-    if let Some(limit) = config.pids_limit {
-        field("Processes", format!("at most {limit}"));
-    }
-    if config.projects.is_empty() {
-        field("Projects", "none shared".into());
-        return lines;
-    }
-    lines.extend([
-        Line::default(),
-        "Projects shared with the guest".dim().into(),
-    ]);
-    for p in &config.projects {
-        lines.push(format!("{} ({}) {}", p.name, p.mode, p.path.display()).into());
-    }
-    lines
+    keys.push(line("q", "quit"));
+    keys
 }
 
 #[cfg(test)]
@@ -158,47 +156,46 @@ mod tests {
     }
 
     #[test]
-    fn shows_state_shared_paths_hardening_and_the_keys_that_apply() {
-        let mut app = app("/home/me/src/app", LIST);
+    fn shows_states_folders_and_the_keys_that_apply() {
+        let mut app = app("/home/me/src/docs", LIST);
         let expected = [
-            "default  running (changed)",
-            ">  \u{2514} app",
-            "scratch  not created",
-            "app (live) /home/me/src/app",
-            "trial (copy) /home/me/src/app",
-            "docs (readonly) /home/me/src/docs",
-            "Git guard  on",
-            "at most 4096",
-            "Enter  Open your agent in app",
-            "Apply configuration changes",
-            "Stop",
+            "default  running, changes waiting",
+            "  ~/src/app (read/write)",
+            "  ~/src/app as trial (safe copy)",
+            ">   ~/src/docs (read-only)",
+            "scratch  not started yet",
+            "broken   not usable",
+            "Some changes are waiting for a restart.",
+            "Agents: opencode, codex",
+            "Enter  open your agent in ~/src/docs",
+            "restart to apply changes",
         ];
-        assert_shows(&screen(&mut app, 100, 24), &expected);
-        app.key(KeyEvent::from(KeyCode::Char('d')));
-        assert_shows(&screen(&mut app, 100, 24), &["Stop default?", "y: yes"]);
+        assert_shows(&screen(&mut app, 80, 24), &expected);
+        app.key(KeyEvent::from(KeyCode::Char('s')));
+        let text = screen(&mut app, 80, 24);
+        assert_shows(&text, &["Stop dungeon default?", "y      stop it"]);
+        assert!(!text.contains("delete"), "{text}");
     }
 
     #[test]
     fn errors_are_shown_without_control_characters() {
         let mut app = app("/home/me", LIST);
-        app.list.select_last();
-        let text = screen(&mut app, 100, 20);
+        app.list.select(Some(5));
+        let text = screen(&mut app, 80, 24);
         assert_shows(&text, &["EOF while parsing"]);
         assert!(!text.contains('\u{1b}'), "{text}");
+        app.update(Err("config.toml has a mistake".into()));
+        assert_shows(&screen(&mut app, 80, 24), &["config.toml has a mistake"]);
     }
 
     #[test]
-    fn narrow_empty_and_tiny_terminals_draw() {
-        let text = screen(&mut app("/home/me/src/app", LIST), 50, 30);
-        assert_shows(&text, &["q quit", "app (live)", "Delete"]);
-        let text = screen(&mut app("/home/me/new", "[]"), 90, 12);
-        assert_shows(
-            &text,
-            &["No dungeons yet", "Create a dungeon", "Share ~/new"],
-        );
+    fn empty_narrow_and_tiny_terminals_draw() {
+        let text = screen(&mut app("/home/me/new", "[]"), 40, 20);
+        assert_shows(&text, &["No dungeons yet", "create a dungeon", "q "]);
         for size in [(1, 1), (5, 3), (20, 4)] {
             let mut app = app("/home/me/src/app", LIST);
-            app.key(KeyEvent::from(KeyCode::Char('d')));
+            screen(&mut app, size.0, size.1);
+            app.key(KeyEvent::from(KeyCode::Char('s')));
             screen(&mut app, size.0, size.1);
         }
     }
