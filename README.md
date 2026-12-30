@@ -177,6 +177,8 @@ Run `dungeon help --all` for the full command list.
   `dungeon config edit`
 - Tab completion: `dungeon completion install`
 - Something wrong? `dungeon doctor`
+- Optional [terminal interface](tui/README.md), installed separately:
+  `cargo install --locked --git https://github.com/Dark-Roast-Cyber/dungeon dungeon-tui`
 
 ## Development
 

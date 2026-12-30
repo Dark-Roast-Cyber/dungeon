@@ -21,6 +21,8 @@ node --test npm/launcher/test/platform.test.mjs npm/test/stage-packages.test.mjs
 node scripts/check-release.mjs
 ```
 
+For changes in `tui/` or to `list --json`, run the three `cargo` checks in `tui/` too.
+
 For changes in `src/windows/`, `src/access.rs` or `src/main.rs`, also check the Windows program, which needs
 `rustup target add x86_64-pc-windows-gnu` once:
 

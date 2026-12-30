@@ -75,12 +75,7 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
     let (state, spec) = match guest.state() {
         Ok(found) => found,
         Err(e) => {
-            check(
-                &mut problems,
-                false,
-                &format!("{} is not usable: {e}", env.config.engine.program()),
-                "",
-            );
+            check(&mut problems, false, &e.to_string(), "");
             return Ok(1);
         }
     };
@@ -201,6 +196,50 @@ pub(super) fn list() -> Result<i32> {
     Ok(0)
 }
 
+/// One dungeon in `list --json`, described in docs/architecture.md. What could not
+/// be found out is null, and `error` says why.
+#[derive(Default, serde::Serialize)]
+struct Listed {
+    name: String,
+    engine: Option<Engine>,
+    state: Option<String>,
+    restart_needed: Option<bool>,
+    folders: Vec<crate::env::Project>,
+    agents: Vec<Harness>,
+    ssh_port: Option<u16>,
+    error: Option<String>,
+}
+
+pub(super) fn list_json() -> Result<i32> {
+    let listed: Vec<Listed> = (crate::env::list()?.into_iter())
+        .map(|name| {
+            let mut listed = Listed {
+                name,
+                ..Listed::default()
+            };
+            listed.error = listed.fill().err().map(|e| e.to_string());
+            listed
+        })
+        .collect();
+    println!("{}", serde_json::to_string(&listed)?);
+    Ok(0)
+}
+
+impl Listed {
+    fn fill(&mut self) -> Result<()> {
+        let env = Env::load(&self.name)?;
+        self.engine = Some(env.config.engine);
+        self.folders.clone_from(&env.config.projects);
+        self.agents.clone_from(&env.config.harnesses);
+        self.ssh_port = Some(env.config.ssh_port);
+        let guest = Guest::new(&env);
+        let (state, spec) = guest.state()?;
+        self.state = Some(state.describe().into());
+        self.restart_needed = Some(state != State::Absent && spec != guest.spec()?);
+        Ok(())
+    }
+}
+
 /// Each dungeon on one line.
 fn summaries(indent: &str, names: &[String]) {
     let width = names.iter().map(String::len).max().unwrap_or(0);
@@ -211,12 +250,8 @@ fn summaries(indent: &str, names: &[String]) {
 
 fn summary(name: &str) -> String {
     let line = Env::load(name).and_then(|env| {
-        let state = match Guest::new(&env).state()?.0 {
-            State::Absent => "not started yet".to_string(),
-            State::Running => "running".into(),
-            State::Stopped => "stopped".into(),
-            State::Other(other) => other,
-        };
+        let (state, _) = Guest::new(&env).state()?;
+        let state = state.describe();
         let shares: Vec<String> = env
             .config
             .projects
@@ -267,16 +302,7 @@ pub(super) fn status(guest: &Guest<'_>) -> Result<i32> {
     let env = guest.env;
     let (state, spec) = guest.state()?;
     let running = state == State::Running;
-    println!(
-        "{}: {}",
-        env.name,
-        match &state {
-            State::Absent => "not started yet",
-            State::Running => "running",
-            State::Stopped => "stopped",
-            State::Other(other) => other,
-        }
-    );
+    println!("{}: {}", env.name, state.describe());
     let row = |label: &str, text: &str| println!("  {label:<8} {text}");
     let mut review = None;
     for (i, project) in env.config.projects.iter().enumerate() {

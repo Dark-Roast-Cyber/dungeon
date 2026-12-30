@@ -13,6 +13,12 @@ s="$HOME/../fake"
 printf '%s\n' "$*" >> "$s/calls"
 [ -z "${DOCKER_HOST:-}${CONTAINER_HOST:-}" ] || echo leaked >> "$s/leaked"
 [ "$(basename "$0")" = docker ] && [ "$1" = --context ] && shift 2
+[ ! -e "$s/$(basename "$0")-down" ] || exit 125
+[ "$2" != inspect ] || [ ! -e "$s/inspect-fails" ] || exit 125
+case "$1 $2" in
+  "container ls") [ ! -e "$s/container" ] || echo dungeon-default; exit 0 ;;
+  "volume ls") [ ! -e "$s/volume" ] || echo dungeon-default-home; exit 0 ;;
+esac
 case "$1" in
   info|version)
     case "$*" in *SECCOMPProfilePath*) echo "$s/seccomp" ;; esac

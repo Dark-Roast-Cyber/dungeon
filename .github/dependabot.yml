@@ -12,6 +12,18 @@ updates:
       rust-dependencies:
         patterns:
           - "*"
+  - package-ecosystem: cargo
+    directory: /tui
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: deps
+      include: scope
+    groups:
+      tui-dependencies:
+        patterns:
+          - "*"
   - package-ecosystem: github-actions
     directory: /
     schedule:

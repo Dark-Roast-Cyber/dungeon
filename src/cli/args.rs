@@ -327,7 +327,11 @@ pub(super) enum Cmd {
     },
     /// List all dungeons
     #[command(visible_alias = "ls")]
-    List,
+    List {
+        /// Print them as JSON, for other programs
+        #[arg(long)]
+        json: bool,
+    },
     /// Check for common problems; changes nothing
     Doctor,
     /// Open a shell in the dungeon

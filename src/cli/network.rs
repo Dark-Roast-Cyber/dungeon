@@ -158,7 +158,7 @@ fn show(env: &Env, settings: &Settings) -> Result<i32> {
         }
     }
     println!("It can reach {}.", rules.describe());
-    note_unapplied(env)?;
+    let _ = note_unapplied(env);
     ui::note(&format!(
         "{} shows how to change it. For every dungeon, use `dungeon config edit`.",
         hint(&env.name, "network --help")
