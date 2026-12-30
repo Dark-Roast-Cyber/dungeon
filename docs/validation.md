@@ -26,6 +26,7 @@ does not apply.
 | Your own SSH key: add, use, revoke | 2026-12-27 | No | No |
 | `tunnel`, also to a server on `::1` | 2026-12-28 | In CI | No |
 | Git guard, process limit, no capabilities (`scripts/live-check.sh`) | 2026-12-28 | In CI | No |
+| `--no-nested-containers`; `nosuid,nodev` mounts (Podman only) | 2026-12-29 | 2026-12-29, in a container on Fedora | No |
 | Sharing `~/.config/opencode` live | 2026-12-22 | No | 2026-12-27, read-only |
 | `import opencode`, with a broken plugin | 2026-12-27 | No | No |
 | An agent writes, runs and tests code | 2026-12-27, OpenCode | No | 2026-12-23, a shell command only |
@@ -84,6 +85,10 @@ Worth knowing before changing these parts:
 - **WSL ends background processes** with the SSH session that started them, unless they are
   detached. `keep-awake` is.
 - **Writing many small files** from WSL to a Windows drive is about 9 times slower.
+- **Codex 0.180.0** runs commands with `bwrap`, which fails with "Creating new namespace
+  failed" under `--no-nested-containers`. It works in a Podman dungeon without it.
+- **Host services** (Podman 5.8 with pasta, 2026-12-29): one listening on all addresses answers
+  at `host.containers.internal`; one on `127.0.0.1` or `::1` does not.
 - **SELinux**: the guest's PID 1 ran as `container_runtime_t` on the Fedora host, because
   Dungeon turns labels off. See [SECURITY.md](../SECURITY.md#container-settings).
 

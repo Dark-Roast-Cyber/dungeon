@@ -38,6 +38,11 @@
 - `dungeon init --git-guard` (off by default) keeps `.git/config`, `.git/config.worktree`
   and `.git/hooks` of shared repositories read-only in the dungeon, so agents cannot plant
   commands that host Git runs. Commit, branch, merge, rebase, fetch, pull and push still work.
+- `dungeon init --no-nested-containers` (off by default) keeps programs in the dungeon from
+  making containers or sandboxes of their own, which exposes less of your kernel. Codex's own
+  sandbox does not work with it. See the [guide](docs/guide.md#exposing-less-of-your-computers-kernel).
+- With Podman, set-user-ID programs and device files in shared folders have no effect in the
+  dungeon. Existing dungeons ask for one `dungeon reload`.
 - `dungeon init --pids-limit N` optionally caps a dungeon's processes. Both options are in
   `config.json`; existing dungeons change only when you turn one on and `reload`.
 - CI creates a real dungeon with rootless Podman and Docker CE and checks its effective

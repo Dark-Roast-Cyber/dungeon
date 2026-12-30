@@ -501,7 +501,13 @@ fn up_creates_a_loopback_guest_with_persistent_home_and_pinned_host_key() {
         assert!(lines.contains(&expected), "missing {expected}: {args}");
     }
     assert!(
-        lines.contains(&format!("type=bind,src={},dst=/workspace/app", f.work("app")).as_str())
+        lines.contains(
+            &format!(
+                "type=bind,src={},dst=/workspace/app,nosuid,nodev",
+                f.work("app")
+            )
+            .as_str()
+        )
     );
     assert_eq!(lines.iter().filter(|l| l.starts_with("type=")).count(), 2);
     assert!(!args.contains(".sock"));
@@ -539,6 +545,90 @@ fn process_limit_is_opt_in_at_init() {
 }
 
 #[test]
+fn nested_containers_are_refused_only_when_asked_and_only_if_it_works() {
+    let profile = r#"{"defaultAction":"SCMP_ACT_ERRNO","syscalls":[
+        {"names":["clone","read"],"action":"SCMP_ACT_ALLOW"}]}"#;
+    let plain = Fixture::new();
+    plain.init();
+    plain.ok(&["up"]);
+    assert!(!plain.read("create-args").contains("seccomp="));
+    assert!(!plain.ok(&["status"]).contains("Limits"));
+
+    let f = Fixture::new();
+    f.ok(&["init", "--ssh-port", "42999", "--no-nested-containers"]);
+    assert_eq!(config(&f.env_dir())["no_nested_containers"], true);
+    // Without a usable profile there is no container, rather than a wider one.
+    assert!(f.err(&["up"]).contains("seccomp profile"));
+    assert!(f.read("create-args").is_empty());
+
+    fs::write(f.fake.join("seccomp"), profile).unwrap();
+    f.ok(&["up"]);
+    let file = f.env_dir().join("seccomp.json");
+    let wanted = format!("seccomp={}", file.display());
+    assert!(f.read("create-args").lines().any(|l| l == wanted));
+    assert!(fs::read_to_string(&file).unwrap().contains("clone3"));
+    let status = f.ok(&["status"]);
+    assert!(
+        status.contains("Limits") && !status.contains("not in effect"),
+        "{status}"
+    );
+
+    // An engine that ignores the profile: say so, and do not leave it running.
+    f.ok(&["stop"]);
+    fs::write(f.fake.join("nesting-works"), "").unwrap();
+    assert!(f.err(&["up"]).contains("could not confirm"));
+    assert!(f.read("container").starts_with("exited|"));
+    fs::remove_file(f.fake.join("nesting-works")).unwrap();
+    f.ok(&["up"]);
+
+    // A profile that became unusable must not cost the running dungeon.
+    fs::write(f.fake.join("seccomp"), "{}").unwrap();
+    assert!(f.err(&["reload", "-y"]).contains("seccomp profile"));
+    assert!(f.read("container").starts_with("running|"));
+
+    let docker = Fixture::new();
+    docker.ok(&[
+        "init",
+        "--engine",
+        "docker",
+        "--ssh-port",
+        "42999",
+        "--no-nested-containers",
+    ]);
+    docker.ok(&["up"]);
+    assert!(
+        docker
+            .read("create-args")
+            .lines()
+            .any(|l| l == "seccomp=builtin")
+    );
+}
+
+#[test]
+fn a_dungeon_made_before_mount_options_says_once_what_they_change() {
+    let f = Fixture::new();
+    f.init();
+    f.while_busy(&["share", &f.work("lib"), "--read-only", "-y"]);
+    f.ok(&["up"]);
+    let file = f.env_dir().join("created.json");
+    let older = fs::read_to_string(&file)
+        .unwrap()
+        .replace(",nosuid,nodev", "")
+        .replace("\"spec\":\"", "\"spec\":\"0");
+    fs::write(&file, older).unwrap();
+    let container = f
+        .read("container")
+        .replace("running|default|", "running|default|0");
+    fs::write(f.fake.join("container"), container).unwrap();
+    let change = f.ok(&["status"]);
+    assert_eq!(change.matches("Set-user-ID").count(), 1, "{change}");
+    assert!(
+        !change.contains("appears at") && !change.contains("becomes"),
+        "{change}"
+    );
+}
+
+#[test]
 fn git_guard_is_opt_in_at_init() {
     let plain = Fixture::new();
     fs::create_dir_all(Path::new(&plain.work("app")).join(".git")).unwrap();
@@ -566,7 +656,9 @@ fn git_guard_is_opt_in_at_init() {
     f.ok(&["up"]);
     let args = f.read("create-args");
     let lines: Vec<&str> = args.lines().collect();
-    let config = format!("type=bind,src={app}/.git/config,dst=/workspace/app/.git/config,readonly");
+    let config = format!(
+        "type=bind,src={app}/.git/config,dst=/workspace/app/.git/config,nosuid,nodev,readonly"
+    );
     assert!(lines.contains(&config.as_str()), "{args}");
     // Changes are told per repository, not per mount.
     let file = f.env_dir().join("config.json");
@@ -662,14 +754,17 @@ fn named_env_copy_is_isolated_persistent_and_removed_only_explicitly() {
 
     let args = f.read("create-args");
     let lines: Vec<&str> = args.lines().collect();
-    let copy_mount = format!("type=bind,src={},dst=/workspace/lib", copy.display());
+    let copy_mount = format!(
+        "type=bind,src={},dst=/workspace/lib,nosuid,nodev",
+        copy.display()
+    );
     let ro_mount = format!(
-        "type=bind,src={},dst=/workspace/docs,readonly",
+        "type=bind,src={},dst=/workspace/docs,nosuid,nodev,readonly",
         f.work("lib")
     );
     assert!(lines.contains(&copy_mount.as_str()), "{args}");
     assert!(lines.contains(&ro_mount.as_str()), "{args}");
-    assert!(!args.contains("dst=/workspace/lib,readonly"));
+    assert!(!args.contains("dst=/workspace/lib,nosuid,nodev,readonly"));
 
     assert!(
         f.ok(&["list"])
@@ -960,7 +1055,7 @@ fn opencode_import_is_a_reviewed_read_only_snapshot_without_credentials() {
     f.ok(&["up"]);
     let args = f.read("create-args");
     assert!(args.contains(&format!(
-        "type=bind,src={}/agents,dst={}/agents,readonly",
+        "type=bind,src={}/agents,dst={}/agents,nosuid,nodev,readonly",
         snapshot.display(),
         source.display()
     )));
@@ -1552,7 +1647,7 @@ fn projects_under_the_home_keep_their_path_in_a_home_with_the_same_path() {
     f.ok(&["up"]);
     let args = f.read("create-args");
     assert!(
-        args.contains(&format!("type=bind,src={app},dst={app}\n")),
+        args.contains(&format!("type=bind,src={app},dst={app},nosuid,nodev\n")),
         "{args}"
     );
     let calls = f.read("calls");
@@ -1621,7 +1716,9 @@ fn sharing_opencode_settings_replaces_the_import_and_hides_the_service_file() {
     f.ok(&["up"]);
     let args = f.read("create-args");
     assert!(
-        args.contains(&format!("type=bind,src={config},dst={config}\n")),
+        args.contains(&format!(
+            "type=bind,src={config},dst={config},nosuid,nodev\n"
+        )),
         "{args}"
     );
     assert!(!args.contains("opencode/agents"), "{args}");
@@ -1634,7 +1731,7 @@ fn sharing_opencode_settings_replaces_the_import_and_hides_the_service_file() {
     f.ok(&["reload", "--quick"]);
     let private = f.env_dir().join("opencode-service.json");
     assert!(f.read("create-args").contains(&format!(
-        "type=bind,src={},dst={config}/service.json\n",
+        "type=bind,src={},dst={config}/service.json,nosuid,nodev\n",
         private.display()
     )));
     assert_eq!(
@@ -1662,7 +1759,7 @@ fn linked_dotfiles_do_not_expose_logins_or_the_service_file() {
     f.ok(&["up"]);
     let args = f.read("create-args");
     assert!(
-        args.contains(&format!(",dst={all}/opencode/service.json\n")),
+        args.contains(&format!(",dst={all}/opencode/service.json,nosuid,nodev\n")),
         "{args}"
     );
     f.ok(&["unshare", all]);
@@ -1737,7 +1834,7 @@ fn share_and_unshare_apply_at_once_unless_work_is_running() {
     assert!(f.take_calls().contains("rm dungeon-default"));
     assert!(
         f.read("create-args")
-            .contains("dst=/workspace/lib,readonly")
+            .contains("dst=/workspace/lib,nosuid,nodev,readonly")
     );
 
     // Naming it again changes the access; nothing happens when it is the same.

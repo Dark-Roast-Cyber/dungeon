@@ -9,8 +9,9 @@ Dungeon is an engineering preview and has not had an independent security audit.
 ## What Dungeon is
 
 A guest is an ordinary rootless-Podman or Docker container. Its isolation is the
-engine's standard namespace and cgroup isolation. Dungeon adds no syscall,
-filesystem or network policy. Outbound network access is the engine default, which is unrestricted.
+engine's standard namespace and cgroup isolation, on this computer's own kernel. The engine's
+default seccomp profile applies; [one option](#nested-containers) narrows it. Dungeon adds no
+network policy. Outbound network access is the engine default, which is unrestricted.
 Treat the agent, project content, downloaded code and guest-written files as untrusted.
 Trust the host administrator, the Dungeon binary and its private configuration,
 the engine, and the selected base image.
@@ -47,7 +48,10 @@ running `dungeon reload`.
   copy for untrusted changes, and keep secrets out of everything the guest can read.
 - **Mounts.** Dungeon mounts one home volume at the path of the host home, explicitly
   selected projects and optional read-only snapshots. It shares no host home,
-  engine socket, SSH agent or credential store.
+  engine socket, SSH agent or credential store. With Podman every mount from the host is
+  `nosuid,nodev`, so set-user-ID programs and device files in it have no effect. Docker
+  has no such option for bind mounts; there `no-new-privileges` and the missing
+  capabilities do that work alone, as they also do with Podman.
 - **Networking.** The engine publishes only `127.0.0.1:PORT -> 2222`.
   Other local users can reach that socket; [SSH](#ssh) requires a key.
   Dungeon places no restriction on outbound traffic. That includes your local
@@ -55,6 +59,30 @@ running `dungeon reload`.
   gateway, Podman's `host.containers.internal`), and a cloud instance's metadata
   address. Exact reach depends on the engine's network mode; host services on
   `127.0.0.1` are normally out of reach.
+
+### Nested containers
+
+With Podman, a program in the guest can by default create a user namespace, and in it
+its own mount and network namespaces. It gains no rights on the host that way, but it is
+root inside them and can use parts of the kernel that are otherwise closed to it, such as
+mounting file systems, nftables and raw sockets. Many kernel vulnerabilities need exactly that.
+Docker's default profile refuses namespaces.
+
+`dungeon init --no-nested-containers` (stored as `"no_nested_containers": true`) refuses
+them with both engines:
+
+- Podman gets a copy of its own seccomp profile, made when the container is, that refuses
+  `unshare`, `clone` with a namespace flag, and `clone3`, whose flags a filter cannot
+  read. If the profile cannot be read, or allows calls it does not name, no container is made.
+- Docker is told to use its built-in profile, even if its daemon is set to another one.
+- After each start by Dungeon it tries to make a user namespace in the guest. If that works or
+  cannot be checked, it stops the dungeon with an error. `status` checks again.
+  An engine that restarts the container by itself keeps the profile but skips this check.
+
+It is off by default because it breaks programs that sandbox themselves: Codex runs
+commands in a sandbox made this way and fails without it. Turning Codex's sandbox off leaves the
+dungeon as the only boundary. It lowers the exposure to kernel bugs and does not replace
+kernel updates: install them, and restart into them, whether it is on or not.
 
 ### SELinux troubleshooting
 
@@ -335,7 +363,8 @@ The service listens on guest loopback and its password stays in the guest.
 
 ## Remaining risks
 
-- Container escape via kernel or engine bugs is out of scope for this boundary.
+- Container escape via kernel or engine bugs is out of scope for this boundary. Keep the
+  host kernel updated; [`--no-nested-containers`](#nested-containers) closes a common way to them.
 - Without `--git-guard`, guest code can plant commands in a live repository's
   `.git` that host Git runs as you ([Git in live projects](#git-in-live-projects)).
 - No egress control: the agent can send project data or guest credentials anywhere

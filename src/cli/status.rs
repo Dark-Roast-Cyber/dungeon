@@ -256,6 +256,16 @@ pub(super) fn status(guest: &Guest<'_>) -> Result<i32> {
     if env.config.projects.is_empty() {
         row("Shares", "nothing");
     }
+    if env.config.no_nested_containers {
+        let missing = running && !guest.nesting_blocked();
+        row(
+            "Limits",
+            &format!(
+                "no containers or sandboxes of its own{}",
+                if missing { " (not in effect)" } else { "" }
+            ),
+        );
+    }
     let mut sign_in = None;
     let mut reachable = true;
     if running {

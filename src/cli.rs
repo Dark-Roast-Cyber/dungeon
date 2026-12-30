@@ -93,11 +93,8 @@ pub(crate) fn run() -> Result<i32> {
             projects,
             image,
             ssh_port,
-            pids_limit,
-            git_guard,
-        } => init(
-            &name, engine, projects, image, ssh_port, pids_limit, git_guard,
-        ),
+            limits,
+        } => init(&name, engine, projects, image, ssh_port, limits),
         Cmd::List => list(),
         Cmd::Config { change } => configure(change),
         Cmd::Status { outdated: true, .. } => outdated(),
