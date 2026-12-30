@@ -72,6 +72,11 @@ case "$1" in
           printf 'eth0 %02X%02X%02X%02X 0109590A 0003 0 0 0 %02X%02X%02X%02X\n' "$d" "$c" "$b" "$a" \
             $((mask & 255)) $((mask >> 8 & 255)) $((mask >> 16 & 255)) $((mask >> 24))
         done ;;
+      *'cd "$1" && '*" sh /workspace/"*)
+        while [ "$1" != -c ]; do shift; done
+        [ ! -e "$s/pack" ] || case "$2" in *bundle*) echo "guest noise" >&2; cat "$s/pack"; exit 0 ;; esac
+        script=$2 dir="$HOME/.config/dungeon/envs/default/copies/${4##*/}"; shift 4
+        sh -c "$script" sh "$dir" "$@" ;;
       *"unshare --user"*) [ ! -e "$s/nesting-works" ] || exit 4 ;;
       *"service stop"*) ;;
       *"service restart"*|*"service start"*) [ ! -e "$s/service-failed" ] ;;

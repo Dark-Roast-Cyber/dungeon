@@ -19,6 +19,7 @@ does not apply.
 | File ownership and access (read/write, read-only) | 2026-12-27 | 2026-12-27 | 2026-12-23, read/write only |
 | Git and worktrees in a shared folder | 2026-12-22 | No | 2026-12-23, no worktree |
 | Safe mode: `diff`, `apply`, conflicts, `discard` | 2026-12-27 | 2026-12-27, making the copy | No |
+| Safe mode: commits as a branch, from a stand-in agent | 2026-12-30 | No | No |
 | `share`, `unshare`, `reload`, also with work running | 2026-12-27 | 2026-12-27, `reload` only | 2026-12-23, `share` only |
 | `update` | 2026-12-27 | No | No |
 | Upgrade a dungeon made with 0.4.0: files, SSH, settings kept, old image removed | 2026-12-30 | No | – |
@@ -115,6 +116,7 @@ program against fake `podman`, `docker`, `ssh` and `wsl.exe` programs. They chec
 commands Dungeon runs and the state it keeps. They say nothing about a real engine, an app
 or how well a container isolates.
 
-The [0.4.0 release archive](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.0)
-for Linux x64 matched its checksums and ran a full lifecycle on Fedora 45 with Podman 6.2.1.
+The [0.4.1 release archives](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.1)
+matched their checksums. The one for Linux x64 passed `scripts/live-check.sh` on Fedora 44 with
+Podman.
 The macOS build is only compiled and asked for its version.

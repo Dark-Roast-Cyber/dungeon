@@ -247,12 +247,12 @@ pub(super) enum Cmd {
         #[arg(add = ArgValueCandidates::new(copies))]
         project: Option<String>,
     },
-    /// Safe mode: write a copy's reviewed changes to the original folder
+    /// Safe mode: bring a copy's changes back, as a branch if the agent made commits
     Apply {
         /// Copy (default: the copy of this folder, or the only copy)
         #[arg(add = ArgValueCandidates::new(copies))]
         project: Option<String>,
-        /// Write without prompting
+        /// Write the changed files without prompting; commits stay in the copy
         #[arg(short = 'y', long)]
         yes: bool,
     },

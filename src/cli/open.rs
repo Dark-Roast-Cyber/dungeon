@@ -310,6 +310,7 @@ pub(super) fn open(
         }
         let project = env.add_project(dir, None, Mode::Copy)?.clone();
         stopping = approve_copy(&env, &project, existed, &state, yes)?;
+        let start = host_commit(&project.path, "HEAD");
         let report = copy::copy_project(&project.path, &env.copy_dir(&project))?;
         unsaved.0 = Some((
             name.into(),
@@ -318,6 +319,7 @@ pub(super) fn open(
             baseline_path(&env, &project),
         ));
         save_baseline(&env, &project, &report.baseline)?;
+        save_start(&env, &project, start.as_deref())?;
         eprintln!(
             "Copied {}. Left out {}: names that look like credentials, links and special files.",
             ui::count(report.files, "file"),
@@ -445,6 +447,9 @@ pub(super) fn open(
     } else if state != State::Running || spec != guest.spec()? {
         guest.up()?;
     }
+    if let Some(project) = &safe_project {
+        ignore_left_out(&env, project);
+    }
     ensure_installed(&guest, &wanted)?;
     if let Some(choice) = auth_choice(&env, harness, auth)? {
         if choice == Auth::Skip {
@@ -486,7 +491,7 @@ pub(super) fn open(
 /// Where the container has a folder of this computer, or a safe `copy`. Asked of the
 /// container itself: with changes waiting for a restart, `expected` may have the files
 /// of another folder, or the real ones instead of the copy.
-fn in_guest(
+pub(super) fn in_guest(
     env: &Env,
     source: &Path,
     expected: &str,
@@ -568,6 +573,7 @@ impl Drop for Unsaved {
         if !saved {
             let _ = std::fs::remove_dir_all(dir);
             let _ = std::fs::remove_file(baseline);
+            let _ = std::fs::remove_file(baseline.with_extension("start"));
         }
     }
 }

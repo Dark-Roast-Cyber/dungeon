@@ -116,10 +116,23 @@ impl Engine {
 
 /// Run a command with a deadline, returning its status and bounded stdout.
 pub(crate) fn capture(
-    mut command: Command,
+    command: Command,
     stdin: Option<&[u8]>,
     seconds: u64,
 ) -> Result<(ExitStatus, String)> {
+    let (status, bytes) = capture_into(command, stdin, seconds, 1 << 20, Vec::new())?;
+    Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+/// Write at most `limit` bytes of the command's output to `out`. What it says on
+/// standard error is dropped: a guest could control the terminal with it.
+fn capture_into<W: Write + Send + 'static>(
+    mut command: Command,
+    stdin: Option<&[u8]>,
+    seconds: u64,
+    limit: u64,
+    mut out: W,
+) -> Result<(ExitStatus, W)> {
     command
         .stdin(if stdin.is_some() {
             Stdio::piped()
@@ -131,13 +144,14 @@ pub(crate) fn capture(
     let mut child = command.spawn()?;
     if let Some(bytes) = stdin {
         let mut pipe = child.stdin.take().expect("piped stdin");
-        pipe.write_all(bytes)?;
+        let bytes = bytes.to_vec();
+        // Not here: a guest that never reads would keep this from timing out.
+        std::thread::spawn(move || pipe.write_all(&bytes));
     }
-    let mut stdout = child.stdout.take().expect("piped stdout");
+    let stdout = child.stdout.take().expect("piped stdout");
     let reader = std::thread::spawn(move || {
-        let mut buffer = Vec::new();
-        let _ = (&mut stdout).take(1 << 20).read_to_end(&mut buffer);
-        buffer
+        std::io::copy(&mut stdout.take(limit), &mut out)?;
+        Ok::<W, std::io::Error>(out)
     });
     let deadline = Instant::now() + Duration::from_secs(seconds);
     let status = loop {
@@ -151,8 +165,10 @@ pub(crate) fn capture(
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    let bytes = reader.join().unwrap_or_default();
-    Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
+    let out = reader
+        .join()
+        .map_err(|_| Error::new("could not read what the engine said"))??;
+    Ok((status, out))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1063,6 +1079,64 @@ impl<'a> Guest<'a> {
         Ok(command)
     }
 
+    /// Have Git in the safe copy at `dir` not report `files` as deleted.
+    pub(crate) fn copy_ignore(&self, dir: &str, files: &[&str]) -> Result<bool> {
+        let list = files.join("\0") + "\0";
+        let done = self.script(COPY_IGNORE, &[dir], Some(list.as_bytes()), 60)?;
+        Ok(done.0.success())
+    }
+
+    /// Commits in the safe copy at `dir` that neither `start` nor `known` has.
+    pub(crate) fn copy_commits(&self, dir: &str, start: &str, known: &str) -> Result<Commits> {
+        let (status, out) = self.script(COPY_COMMITS, &[dir, start, known], None, 60)?;
+        let mut lines = out.lines().map(str::trim);
+        let mut next = || lines.next().filter(|_| status.success());
+        let found = (|| {
+            Some(Commits {
+                head: next().filter(|id| commit_id(id))?.into(),
+                count: next()?.parse().ok()?,
+                uncommitted: next()?.parse().ok()?,
+                newest: vec![],
+            })
+        })();
+        let mut found = found.ok_or_else(|| Error::new("Git in the safe copy failed"))?;
+        found.newest = lines.take(10).map(String::from).collect();
+        Ok(found)
+    }
+
+    /// Write the commits from `start` to `head` to `file` as a Git bundle. The guest's
+    /// Git reads the copy's repository, so the host's never does.
+    pub(crate) fn pack_commits(
+        &self,
+        dir: &str,
+        start: &str,
+        head: &str,
+        file: std::fs::File,
+    ) -> Result<()> {
+        use std::io::{Seek, SeekFrom};
+        let argv = ["sh", "-c", PACK_COMMITS, "sh", dir, start, head].map(String::from);
+        let command = self.exec_command(&argv, "/")?;
+        let (status, mut file) = capture_into(command, None, 600, PACK_LIMIT, file)?;
+        if file.metadata()?.len() >= PACK_LIMIT {
+            return Err(Error::new(
+                "the commits in the safe copy are larger than 1 GB",
+            ));
+        }
+        // Git takes a file that is not a bundle for a path to a repository.
+        let mut kind = [0; 16];
+        file.seek(SeekFrom::Start(0))?;
+        let read = file.read_exact(&mut kind).is_ok();
+        if !status.success()
+            || !read
+            || ![b"# v2 git bundle\n", b"# v3 git bundle\n"].contains(&&kind)
+        {
+            return Err(Error::new(
+                "Git in the safe copy could not pack the commits",
+            ));
+        }
+        Ok(())
+    }
+
     /// A fixed guest script with bounded output. Arguments are passed as `$1..`.
     pub(crate) fn script(
         &self,
@@ -1083,6 +1157,36 @@ impl<'a> Guest<'a> {
 }
 
 const SERVICE_FILE: &str = "service.json";
+
+/// `update-index` stops at a file the copy does not track, so `ls-files` picks.
+const COPY_IGNORE: &str = r#"cd "$1" && [ -d .git ] || exit 1
+xargs -0r git --literal-pathspecs ls-files -z --deleted -- |
+  git update-index -z --skip-worktree --stdin"#;
+
+/// The newest commit, how many there are, how many files changed outside them, and
+/// the subjects of the last ones.
+const COPY_COMMITS: &str = r#"cd "$1" && [ -d .git ] && head=$(git rev-parse -q --verify "HEAD^{commit}") || exit 1
+git cat-file -e "$3^{commit}" 2>/dev/null && set -- "$1" "$2" "$3" || set -- "$1" "$2" "$2"
+echo "$head"
+git rev-list --count "$head" --not "$2" "$3" -- &&
+  git status --porcelain | wc -l &&
+  git log --no-color --format='%h %s' -n 10 "$head" --not "$2" "$3" --"#;
+
+const PACK_COMMITS: &str = r#"cd "$1" && git update-ref refs/dungeon/pack "$3" &&
+  exec git bundle create -q - refs/dungeon/pack --not "$2""#;
+const PACK_LIMIT: u64 = 1 << 30;
+
+/// What an agent committed in a safe copy. All of it is the agent's word.
+pub(crate) struct Commits {
+    pub(crate) head: String,
+    pub(crate) count: usize,
+    pub(crate) uncommitted: usize,
+    pub(crate) newest: Vec<String>,
+}
+
+pub(crate) fn commit_id(text: &str) -> bool {
+    [40, 64].contains(&text.len()) && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
 
 /// Succeeds only when a namespace was tried and refused. Full paths: the guest
 /// cannot change these files, but it can put others first on its `PATH`.
