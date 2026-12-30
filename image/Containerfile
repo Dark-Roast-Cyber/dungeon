@@ -34,7 +34,8 @@ COPY tmux.conf /etc/tmux.conf
 COPY entrypoint /usr/local/bin/dungeon-entrypoint
 COPY session /usr/local/bin/dungeon-session
 RUN sed -i "s#/home/dungeon#$DUNGEON_HOME#g" /etc/dungeon/sshd_config \
-    && chmod 0644 /etc/dungeon/sshd_config /etc/tmux.conf \
+    && git config --system include.path "$DUNGEON_HOME/.dungeon/gitconfig" \
+    && chmod 0644 /etc/dungeon/sshd_config /etc/tmux.conf /etc/gitconfig \
     && chmod 0755 /usr/local/bin/dungeon-entrypoint /usr/local/bin/dungeon-session
 
 ENV HOME=$DUNGEON_HOME \

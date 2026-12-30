@@ -363,6 +363,9 @@ not parse the login terminal stream or log redirect URLs.
   in the guest home volume, which persists across recreation and is deleted by `destroy`.
   Dungeon does not read, copy, refresh or synchronize them. `status` uses only the
   vendor CLIs' status exit codes.
+- Git in the guest gets the user's Git name and email, unless `git_identity = false`. Commits by
+  agents then look like the user's, and agents can send both anywhere. Nothing else from the host's
+  Git settings is passed, and no signing key, so agents' commits are unsigned.
 - Anything running in the guest, including the agent, can read the guest's
   credentials and everything in mounted projects.
 - `dungeon import opencode` copies only allowlisted static entries after explicit

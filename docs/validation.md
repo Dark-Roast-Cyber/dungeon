@@ -19,7 +19,8 @@ does not apply.
 | File ownership and access (read/write, read-only) | 2026-12-27 | 2026-12-27 | 2026-12-23, read/write only |
 | Git and worktrees in a shared folder | 2026-12-22 | No | 2026-12-23, no worktree |
 | Safe mode: `diff`, `apply`, conflicts, `discard` | 2026-12-27 | 2026-12-27, making the copy | No |
-| Safe mode: commits as a branch, from a stand-in agent | 2026-12-30 | No | No |
+| Safe mode: commits as a branch, with Claude Code signed in | 2026-12-30 | No | No |
+| Your Git name on commits, over `exec` and SSH, and turned off | 2026-12-30 | No | No |
 | `share`, `unshare`, `reload`, also with work running | 2026-12-27 | 2026-12-27, `reload` only | 2026-12-23, `share` only |
 | `update` | 2026-12-27 | No | No |
 | Upgrade a dungeon made with 0.4.0: files, SSH, settings kept, old image removed | 2026-12-30 | No | – |

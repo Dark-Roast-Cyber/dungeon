@@ -446,6 +446,8 @@ pub(super) fn open(
         ));
     } else if state != State::Running || spec != guest.spec()? {
         guest.up()?;
+    } else {
+        guest.share_identity();
     }
     if let Some(project) = &safe_project {
         ignore_left_out(&env, project);
