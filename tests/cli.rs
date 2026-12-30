@@ -2258,6 +2258,45 @@ fn a_prompt_left_open_does_not_undo_what_another_terminal_changed() {
 }
 
 #[test]
+fn work_that_starts_after_the_answer_is_not_stopped() {
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["up"]);
+    // Nothing runs when it asks; something does when it is about to restart.
+    let (asked, sessions) = (f.fake.join("asked"), f.fake.join("sessions"));
+    let change = format!(
+        "if [ -e '{asked}' ]; then echo '143 0 pts/0 01:02 claude' > '{sessions}'; fi; : > '{asked}'",
+        asked = asked.display(),
+        sessions = sessions.display()
+    );
+    fs::write(f.fake.join("meanwhile"), change).unwrap();
+    f.take_calls();
+    let said = f.err(&["--agent", "claude", "--yes", &f.work("lib")]);
+    assert!(said.contains("work is still running"), "{said}");
+    assert!(!f.take_calls().contains("rm dungeon-default"));
+}
+
+#[test]
+fn a_command_does_not_change_a_new_dungeon_of_the_same_name() {
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["up"]);
+    let (dir, old) = (f.env_dir(), f.fake.join("old"));
+    let config = dir.join("config.json");
+    let before = fs::read_to_string(&config).unwrap();
+    let change = format!(
+        "[ -e '{old}' ] || {{ /usr/bin/mv '{dir}' '{old}'; /usr/bin/mkdir '{dir}'; cat '{old}/config.json' > '{config}'; }}",
+        old = old.display(),
+        dir = dir.display(),
+        config = config.display()
+    );
+    fs::write(f.fake.join("meanwhile"), change).unwrap();
+    let said = f.err(&["--agent", "claude", "--yes", &f.work("lib")]);
+    assert!(said.contains("saved nothing"), "{said}");
+    assert_eq!(fs::read_to_string(&config).unwrap(), before);
+}
+
+#[test]
 fn settings_are_checked_and_kept_whatever_way_a_dungeon_is_chosen() {
     let f = Fixture::new();
     f.set("[limit]\n");

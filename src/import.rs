@@ -437,7 +437,7 @@ pub(crate) fn refresh(env: &mut Env) -> Result<bool> {
     Ok(changed)
 }
 
-/// Review, approve and publish a new snapshot. Takes effect on recreation.
+/// Review, approve, publish and save a new snapshot. Takes effect on recreation.
 pub(crate) fn import(env: &mut Env, requested: &[String], yes: bool, add: bool) -> Result<()> {
     if shared(env) {
         return Err(Error::new(
@@ -564,6 +564,11 @@ fn publish(
         .prefix(".staging-")
         .tempdir_in(&parent)?;
     copy(source, &selection, staging.path())?;
+    // Saved first: if another command chose other settings meanwhile, that fails and
+    // the files stay those that the other one chose.
+    let lock = crate::settings::lock()?;
+    env.config.opencode_import = selection.entries;
+    env.save_locked(&lock)?;
     let target = snapshot_dir(env);
     let old = parent.join(".previous");
     let _ = fs::remove_dir_all(&old);
@@ -572,13 +577,14 @@ fn publish(
     }
     fs::rename(staging.keep(), &target)?;
     let _ = fs::remove_dir_all(&old);
-    env.config.opencode_import = selection.entries;
     ui::ok("Copied your OpenCode settings.");
     Ok(true)
 }
 
 pub(crate) fn remove(env: &mut Env) -> Result<()> {
+    let lock = crate::settings::lock()?;
     env.config.opencode_import.clear();
+    env.save_locked(&lock)?;
     match fs::remove_dir_all(snapshot_dir(env)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}

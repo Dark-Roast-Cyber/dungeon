@@ -1334,7 +1334,7 @@ mod tests {
                 auth_setup: vec![],
                 connect_offered: false,
             },
-            saved: None,
+            saved: Default::default(),
             network: Default::default(),
             limits: Default::default(),
         }

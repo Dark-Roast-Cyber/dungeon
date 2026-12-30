@@ -20,10 +20,11 @@
   the file and offers to restart running dungeons. The file is optional. It replaces
   `defaults.json`, which is converted once and kept as `defaults.json.old`. See the
   [guide](docs/guide.md#settings).
-- `y` is enough to answer a question. Stopping running work and deleting still take the whole
-  word `yes`.
+- `y` is enough to answer a question. Stopping running work, and deleting a dungeon or safe
+  copy, still take the whole word `yes`.
 - Two commands at the same time no longer undo each other's changes to a dungeon, such as a
-  folder shared in one terminal while another was signing in.
+  folder shared in one terminal while another was signing in. If both change the same thing, the
+  second one says so and changes nothing.
 - `ssh` and `code` start a stopped dungeon. `dungeon -v --safe PATH` names the files left
   out of the copy.
 - SSH names include the computer, as in `dungeon-default.xps15`, so apps can use dungeons

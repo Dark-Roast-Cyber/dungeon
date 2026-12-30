@@ -40,7 +40,8 @@ if [ -n "$claude$editor$opencode" ]; then
   [ -z "$opencode" ] || echo "  OpenCode Desktop  copy $name to the clipboard, to paste there"
   printf "Type y to do this, or press Enter to skip: "
   read -r answer || answer=
-  if [ "$answer" = y ] || [ "$answer" = yes ]; then
+  case $answer in [yY] | [yY][eE][sS]) answer=yes ;; esac
+  if [ "$answer" = yes ]; then
     echo
     if [ -n "$claude" ]; then
       if claude add "$name"; then

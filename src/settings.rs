@@ -441,9 +441,12 @@ fn fill_in(doc: &mut DocumentMut, key: &str) {
     }
     let text = doc.to_string();
     let hint = format!("#{key} = ");
-    let top = text.lines().take_while(|line| !line.starts_with('['));
+    let top = text
+        .lines()
+        .take_while(|line| !line.trim_start().starts_with('['));
     if let Some(line) = top.into_iter().find(|line| line.starts_with(&hint))
-        && let Ok(new) = text.replacen(line, &line[1..], 1).parse()
+        && let Ok(new) = text.replacen(line, &line[1..], 1).parse::<DocumentMut>()
+        && new.contains_key(key)
     {
         *doc = new;
     }
@@ -842,6 +845,12 @@ mod tests {
         );
         assert!(!text.contains("#agent = "), "{text}");
         assert!(text.contains("#default_dungeon = "), "{text}");
+
+        // An example below a heading, however it is written, is not a general one.
+        let text = "  [folder.\"/src\"]\n#agent = \"opencode\"\n";
+        let mut doc: DocumentMut = text.parse().unwrap();
+        fill_in(&mut doc, "agent");
+        assert_eq!(doc.to_string(), text);
     }
 
     #[test]

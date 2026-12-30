@@ -132,6 +132,7 @@ pub(crate) fn run() -> Result<i32> {
             let project = pick_copy(&env, project)?;
             let index = find_copy(&env, &project)?;
             let pending = pending(&env, &env.config.projects[index]);
+            let version = copy_version(&env, &env.config.projects[index]);
             if let Some(count) = pending.filter(|count| *count > 0) {
                 ui::warn(&format!(
                     "This loses {} you have not applied. See what changed with {}.",
@@ -143,6 +144,11 @@ pub(crate) fn run() -> Result<i32> {
                 && !import::confirm_loss(&format!("Type yes to delete the safe copy {project}: "))?
             {
                 return Err(Error::new("cancelled; nothing changed"));
+            }
+            if version != copy_version(&env, &env.config.projects[index]) {
+                return Err(Error::new(format!(
+                    "another command changed the safe copy {project} just now, so nothing was deleted. Run this again"
+                )));
             }
             discard(&mut env, index)?;
             Ok(0)
@@ -156,17 +162,16 @@ pub(crate) fn run() -> Result<i32> {
             remove,
         } => {
             let mut env = Env::load(&name)?;
-            if remove {
-                import::remove(&mut env)?;
-            } else {
-                import::import(&mut env, &entries, yes, add)?;
-            }
             env.config.opencode_config = Some(if remove {
                 ConfigMode::None
             } else {
                 ConfigMode::Copy
             });
-            env.save()?;
+            if remove {
+                import::remove(&mut env)?;
+            } else {
+                import::import(&mut env, &entries, yes, add)?;
+            }
             apply_import(&env, yes)?;
             Ok(0)
         }
@@ -597,26 +602,35 @@ fn edit_settings() -> Result<i32> {
     };
     ui::ok("Your settings are saved.");
     let _ = IMPLICIT.set(implicit_name(&settings, None));
+    let mut code = 0;
     for name in crate::env::list()? {
-        // One that cannot be checked now says why when it is used.
-        if let Err(e) = offer_settings(&name) {
-            ui::warn(&format!("dungeon {name:?} was not restarted: {e}"));
+        match offer_settings(&name) {
+            Ok(true) => {}
+            Ok(false) => code = 1,
+            // It says so again when it is used.
+            Err(e) => ui::warn(&format!("dungeon {name:?} could not be checked: {e}")),
         }
     }
-    Ok(0)
+    Ok(code)
 }
 
 /// Offer a running dungeon the settings just edited. A stopped one shows them when
-/// it is opened.
-fn offer_settings(name: &str) -> Result<()> {
+/// it is opened. False if a restart failed.
+fn offer_settings(name: &str) -> Result<bool> {
     let env = Env::load(name)?;
     let guest = Guest::new(&env);
     let (state, spec) = guest.state()?;
     if state == State::Absent || spec == guest.spec()? {
-        return Ok(());
+        return Ok(true);
     }
     if state == State::Running && approve_drift(&guest, &spec, false)? {
-        restart(&guest)?;
+        if let Err(e) = restart(&guest) {
+            ui::failed(&format!(
+                "Dungeon {name:?} did not restart: {e}. Try again with {}.",
+                hint(name, "reload")
+            ));
+            return Ok(false);
+        }
         ui::ok(&format!(
             "Restarted dungeon {name:?}. Reconnect any open apps."
         ));
@@ -626,7 +640,7 @@ fn offer_settings(name: &str) -> Result<()> {
             hint(name, "reload")
         ));
     }
-    Ok(())
+    Ok(true)
 }
 
 fn interactive() -> bool {

@@ -67,7 +67,7 @@ The npm package is a launcher for the native binary and implements no behavior.
 combines the general and the dungeon's own limits when an `Env` is loaded, and edits the file in
 place. The limits are not copied to `config.json`: the container's spec digest already tells
 whether they are in effect. A command that saves `config.json` keeps what another one changed in it
-since it was read (`Env::save`).
+since it was read, and refuses if both changed the same thing (`Env::save`).
 
 `auth_setup` names harnesses whose setup was skipped or whose login command
 succeeded. It does not record credentials or indicate current login status.

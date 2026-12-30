@@ -178,12 +178,28 @@ impl Config {
     }
 }
 
-/// `ours` with what `theirs` changed since `before`. In lists, entries added or
-/// removed on either side count. `None` if both changed something else.
+/// The value that one of two commands changed; `None` if both did, differently.
+fn pick<T: PartialEq + Clone>(before: &T, ours: &T, theirs: &T) -> Option<T> {
+    if ours == before || ours == theirs {
+        Some(theirs.clone())
+    } else if theirs == before {
+        Some(ours.clone())
+    } else {
+        None
+    }
+}
+
+/// `ours` with what `theirs` changed since `before`. `None` if both changed the
+/// same thing: a setting, a shared folder, or what is copied from OpenCode.
 fn merge(before: &Config, ours: &Config, theirs: &Config) -> Result<Option<Config>> {
     let before = serde_json::to_value(before)?;
     let ours = serde_json::to_value(ours)?;
     let theirs = serde_json::to_value(theirs)?;
+    // These two only make sense together.
+    let import = |c: &Value| [c["opencode_import"].clone(), c["opencode_config"].clone()];
+    if pick(&import(&before), &import(&ours), &import(&theirs)).is_none() {
+        return Ok(None);
+    }
     let mut merged = serde_json::Map::new();
     let keys: BTreeSet<&String> = [&ours, &theirs]
         .iter()
@@ -193,28 +209,60 @@ fn merge(before: &Config, ours: &Config, theirs: &Config) -> Result<Option<Confi
     for key in keys {
         // A setting that is left out reads as null.
         let (b, o, t) = (&before[key], &ours[key], &theirs[key]);
-        let value = if o == b || o == t {
-            t.clone()
-        } else if t == b {
-            o.clone()
-        } else if ["projects", "harnesses", "auth_setup"].contains(&key.as_str()) {
-            let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
-            let (b, o, mut both) = (list(b), list(o), list(t));
-            both.retain(|entry| o.contains(entry) || !b.contains(entry));
-            for entry in o {
-                if !b.contains(&entry) && !both.contains(&entry) {
-                    both.push(entry);
-                }
-            }
-            both.into()
+        let value = if ["projects", "harnesses", "auth_setup"].contains(&key.as_str()) {
+            merge_list(b, o, t)
         } else {
-            return Ok(None);
+            pick(b, o, t)
         };
-        if !value.is_null() {
-            merged.insert(key.clone(), value);
+        match value {
+            None => return Ok(None),
+            Some(Value::Null) => {}
+            Some(value) => {
+                merged.insert(key.clone(), value);
+            }
         }
     }
     Ok(Some(serde_json::from_value(merged.into())?))
+}
+
+/// Each entry is decided by itself. A shared folder is the same one with another
+/// name or access; anything else is a different entry when it differs at all.
+fn merge_list(before: &Value, ours: &Value, theirs: &Value) -> Option<Value> {
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    let (before, ours, theirs) = (list(before), list(ours), list(theirs));
+    let id = |entry: &Value| match entry["mode"].as_str() {
+        Some("live" | "readonly") => entry["path"].clone(),
+        _ => entry.clone(),
+    };
+    let find = |list: &[Value], wanted: &Value| list.iter().find(|e| id(e) == *wanted).cloned();
+    let mut merged: Vec<Value> = vec![];
+    for wanted in theirs.iter().chain(&ours).map(id) {
+        if find(&merged, &wanted).is_none() {
+            merged.extend(pick(
+                &find(&before, &wanted),
+                &find(&ours, &wanted),
+                &find(&theirs, &wanted),
+            )?);
+        }
+    }
+    Some(merged.into())
+}
+
+/// `config.json` as this command last read or wrote it.
+#[derive(Default)]
+pub(crate) struct Saved {
+    config: Option<Config>,
+    /// Tells a dungeon from a later one of the same name.
+    dir: Option<(u64, Option<std::time::SystemTime>)>,
+    /// Another command changed it meanwhile. A restart would apply that too, so it
+    /// must be shown first.
+    pub(crate) merged: bool,
+}
+
+fn identity(dir: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(dir).ok()?;
+    Some((meta.ino(), meta.created().ok()))
 }
 
 /// One dungeon: what Dungeon recorded about it, and the limits `config.toml` sets.
@@ -222,8 +270,7 @@ pub(crate) struct Env {
     pub(crate) name: String,
     pub(crate) dir: PathBuf,
     pub(crate) config: Config,
-    /// `config` as last read or written; `None` for a dungeon not saved yet.
-    pub(crate) saved: Option<Config>,
+    pub(crate) saved: Saved,
     pub(crate) network: Network,
     pub(crate) limits: Limits,
 }
@@ -257,25 +304,30 @@ impl Env {
             name: name.into(),
             dir: Self::dir_for(name)?,
             config,
-            saved: None,
+            saved: Saved::default(),
             network: settings.network(name),
             limits: settings.limits(name),
         })
     }
 
     pub(crate) fn load(name: &str) -> Result<Self> {
+        let dir = identity(&Self::dir_for(name)?);
         let config = Self::read(name)?.ok_or_else(|| {
             Error::new(format!(
                 "dungeon {name:?} does not exist. Create it with `dungeon -d {name}`, or see `dungeon list`"
             ))
         })?;
         let mut env = Self::new(name, config)?;
-        env.saved = Some(env.config.clone());
+        env.saved = Saved {
+            config: Some(env.config.clone()),
+            dir,
+            merged: false,
+        };
         env.validate()?;
         Ok(env)
     }
 
-    fn read(name: &str) -> Result<Option<Config>> {
+    pub(crate) fn read(name: &str) -> Result<Option<Config>> {
         let file = Self::dir_for(name)?.join("config.json");
         let bytes = match fs::read(&file) {
             Ok(bytes) => bytes,
@@ -318,15 +370,21 @@ impl Env {
     }
 
     /// Write `config.json`, keeping what other commands changed in it since this one
-    /// read it, perhaps while it waited for an answer. True if there was any such
-    /// change: a restart would apply it too, so it must be shown first.
-    pub(crate) fn save(&mut self) -> Result<bool> {
+    /// read it, perhaps while it waited for an answer.
+    pub(crate) fn save(&mut self) -> Result<()> {
+        let lock = crate::settings::lock()?;
+        self.save_locked(&lock)
+    }
+
+    /// `save` for a caller that changes files along with it.
+    pub(crate) fn save_locked(&mut self, _lock: &fs::File) -> Result<()> {
         self.validate()?;
-        let _lock = crate::settings::lock()?;
         let now = Self::read(&self.name)?;
-        let changed = now != self.saved;
-        if changed {
-            let both = match (&self.saved, &now) {
+        if self.saved.config.is_some() && self.saved.dir != identity(&self.dir) {
+            return Err(self.changed_elsewhere());
+        }
+        if now != self.saved.config {
+            let both = match (&self.saved.config, &now) {
                 (Some(before), Some(now)) => merge(before, &self.config, now)?,
                 _ => None,
             };
@@ -336,12 +394,14 @@ impl Env {
                 self.config = ours;
                 return Err(self.changed_elsewhere());
             }
+            self.saved.merged = true;
         }
         let mut bytes = serde_json::to_vec_pretty(&self.config)?;
         bytes.push(b'\n');
         write_private(&self.dir.join("config.json"), &bytes)?;
-        self.saved = Some(self.config.clone());
-        Ok(changed)
+        self.saved.config = Some(self.config.clone());
+        self.saved.dir = identity(&self.dir);
+        Ok(())
     }
 
     fn changed_elsewhere(&self) -> Error {
@@ -735,7 +795,7 @@ mod tests {
                 auth_setup: vec![],
                 connect_offered: false,
             },
-            saved: None,
+            saved: Default::default(),
             network: Default::default(),
             limits: Default::default(),
         }
@@ -770,7 +830,52 @@ mod tests {
             both,
             config(vec![live("b"), live("c")], vec![Harness::Codex])
         );
-        // Another image each: neither may win silently.
+        // The same folder on both sides: neither may win silently.
+        let other = |name: &str, mode| Project {
+            name: name.into(),
+            mode,
+            ..live("a")
+        };
+        let with = |a: Option<Project>| config(a.into_iter().chain([live("b")]).collect(), vec![]);
+        let start = with(Some(live("a")));
+        let clash = |ours: Option<Project>, theirs: Option<Project>| {
+            merge(&start, &with(ours), &with(theirs)).unwrap().is_none()
+        };
+        assert!(clash(None, Some(other("a", Mode::Readonly))));
+        assert!(clash(Some(other("a", Mode::Readonly)), None));
+        assert!(clash(
+            Some(other("x", Mode::Live)),
+            Some(other("y", Mode::Live))
+        ));
+        let (x, y) = (other("x", Mode::Live), other("y", Mode::Readonly));
+        assert!(
+            merge(&with(None), &with(Some(x)), &with(Some(y)))
+                .unwrap()
+                .is_none()
+        );
+        // Safe copies of one folder are separate from it and from each other.
+        let copies = (other("x", Mode::Copy), other("y", Mode::Copy));
+        let both = merge(
+            &start,
+            &config(vec![live("a"), live("b"), copies.0], vec![]),
+            &config(vec![live("b"), copies.1], vec![]),
+        )
+        .unwrap()
+        .unwrap();
+        let names: Vec<_> = both.projects.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["b", "y", "x"]);
+        // Nor may one stop copying settings while the other chooses which.
+        let import = |entries: &[&str], mode| Config {
+            opencode_import: entries.iter().map(|e| e.to_string()).collect(),
+            opencode_config: mode,
+            ..before.clone()
+        };
+        let (none, some) = (
+            import(&[], Some(ConfigMode::None)),
+            import(&["agents"], None),
+        );
+        assert!(merge(&before, &none, &some).unwrap().is_none());
+        // Another image each.
         let image = |name: &str| Config {
             image: Some(name.into()),
             ..before.clone()

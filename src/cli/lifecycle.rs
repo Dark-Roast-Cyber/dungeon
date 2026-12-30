@@ -239,7 +239,18 @@ pub(super) fn approve_drift(guest: &Guest<'_>, spec: &str, yes: bool) -> Result<
         return Ok(false);
     }
     show_drift(guest, spec)?;
-    approve_stop(yes, &guest.sessions()?, "restart it with these changes")
+    let sessions = guest.sessions()?;
+    Ok(
+        approve_stop(yes, &sessions, "restart it with these changes")?
+            && approve_new_work(guest, sessions.len())?,
+    )
+}
+
+/// Ask again right before a restart if more work runs than the `approved` sessions,
+/// as an answer may have taken a while.
+pub(super) fn approve_new_work(guest: &Guest<'_>, approved: usize) -> Result<bool> {
+    let now = guest.sessions()?;
+    Ok(now.len() <= approved || approve_stop(true, &now, "restart the dungeon")?)
 }
 
 /// The same changes as the engine gets them, for `--verbose`.
@@ -521,7 +532,11 @@ pub(super) fn destroy(guest: &Guest<'_>, yes: bool) -> Result<i32> {
     guest.remove_networks(None);
     guest.remove_volume()?;
     ssh::shut_out(env, None)?;
-    std::fs::remove_dir_all(&env.dir)?;
+    {
+        // So that a command saving right now does not bring part of it back.
+        let _lock = settings::lock()?;
+        std::fs::remove_dir_all(&env.dir)?;
+    }
     crate::windows::ssh::refresh();
     ui::ok(&format!("Deleted dungeon {:?}.", env.name));
     if settings::forget(&env.name)? {

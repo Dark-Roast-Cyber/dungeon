@@ -86,7 +86,8 @@ pub(super) fn share(
     if !yes && !import::confirm("Type y to share it: ")? {
         return Err(Error::new("cancelled; nothing changed"));
     }
-    let drifted = env.save()? || drifted;
+    env.save()?;
+    let drifted = drifted || env.saved.merged;
     if !existed {
         created(&env);
     }
@@ -130,7 +131,8 @@ pub(super) fn unshare(name: &str, target: &str) -> Result<i32> {
     }
     let drifted = drifted(&env)?;
     let removed = env.config.projects.remove(index);
-    let drifted = env.save()? || drifted;
+    env.save()?;
+    let drifted = drifted || env.saved.merged;
     let done = format!(
         "Stopped sharing {}. Your files stay as they are.",
         crate::paths::tilde(&removed.path)
@@ -155,6 +157,21 @@ pub(super) fn find_copy(env: &Env, target: &str) -> Result<usize> {
         )));
     }
     Ok(index)
+}
+
+/// Differs once a copy was made again or its state was saved, so that an answer
+/// about one copy does not delete another of the same name.
+pub(super) fn copy_version(
+    env: &Env,
+    project: &crate::env::Project,
+) -> (Option<u64>, Option<std::time::SystemTime>) {
+    use std::os::unix::fs::MetadataExt;
+    let dir = std::fs::metadata(env.copy_dir(project)).ok();
+    let baseline = std::fs::metadata(baseline_path(env, project)).ok();
+    (
+        dir.map(|meta| meta.ino()),
+        baseline.and_then(|meta| meta.modified().ok()),
+    )
 }
 
 /// Delete a safe copy and whatever was not applied from it.
