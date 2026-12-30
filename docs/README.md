@@ -1,6 +1,8 @@
 # Dungeon documentation
 
-- [Quick start, projects and authentication](../README.md#quick-start)
+- [Quick start](../README.md#quick-start)
+- [Guide: sharing, safe mode, connecting, sign-in, settings](guide.md)
+- [Windows](guide.md#windows)
 - [Distribution and uninstall](distribution.md)
 - [Security boundary](../SECURITY.md)
 - [Architecture and state](architecture.md)

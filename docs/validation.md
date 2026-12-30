@@ -1,409 +1,113 @@
 # Validation
 
-What has actually been exercised for the direct-container redesign. Unit and
-synthetic-engine tests check arguments and state handling. They do not establish
-live container, platform or containment behavior. OpenShell-era evidence is in git
-history at `5c68719` and does not apply to this implementation.
+What has been tried on real systems, and what has not. Update the row you retest instead
+of adding a section; older results are in this file's Git history.
 
-## [0.4.0 engineering preview](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.0)
+## Results
 
-The [release workflow](https://github.com/Dark-Roast-Cyber/dungeon/actions/runs/50560704667)
-passed quality checks at `4e95dca`, built and version-checked Linux x64,
-macOS arm64 and x64, and Windows x64 binaries, then published four archives
-and `SHA256SUMS`. Guest lifecycle testing here covers Linux only.
+Each cell is the last date something passed there. **No** means not tried; **–** means it
+does not apply.
 
-On Fedora 45 x86-64 with rootless Podman 6.2.1, the Linux archive matched
-`SHA256SUMS` and GitHub's asset digest. Installed into a temporary prefix,
-`dungeon --version` reported 0.4.0. With an isolated configuration and two
-synthetic projects:
+- **Linux**: Fedora 44, rootless Podman 5.8, SELinux enforcing.
+- **Docker**: 29.1.3, rootful, in a disposable Ubuntu 26.04 system. Never as a daily engine.
+- **In CI**: Docker CE and rootless Podman on GitHub's Ubuntu runner, on every change.
+- **Windows**: Windows 11 Pro x64 with WSL 3.0.5, one computer, an administrator account.
 
-- `up` published SSH on 127.0.0.1. SSH connected as `dungeon`.
-- Podman reported `RW=false` for the read-only project and `RW=true` for
-  the private copy. An edit to the copy left its source unchanged.
-- The edit and a guest home marker survived `recreate` and `down` / `up`.
-  After `destroy`, the container, home volume and environment directory were gone.
+| What | Linux | Docker | Windows |
+| --- | --- | --- | --- |
+| First run: choose an agent, share, build, install, open | 2026-12-27 | 2026-12-27, build and install only | 2026-12-23 |
+| File ownership and access (read/write, read-only) | 2026-12-27 | 2026-12-27 | 2026-12-23, read/write only |
+| Git and worktrees in a shared folder | 2026-12-22 | No | 2026-12-23, no worktree |
+| Safe mode: `diff`, `apply`, conflicts, `discard` | 2026-12-27 | 2026-12-27, making the copy | No |
+| `share`, `unshare`, `reload`, also with work running | 2026-12-27 | 2026-12-27, `reload` only | 2026-12-23, `share` only |
+| `update` | 2026-12-27 | No | No |
+| `stop`, then `ssh` starts it again | 2026-12-28 | No | No |
+| SSH with Dungeon's key, key rotation | 2026-12-27 | 2026-12-27 | 2026-12-23, no rotation |
+| Your own SSH key: add, use, revoke | 2026-12-27 | No | No |
+| `tunnel`, also to a server on `::1` | 2026-12-28 | In CI | No |
+| Git guard, process limit, no capabilities (`scripts/live-check.sh`) | 2026-12-28 | In CI | No |
+| `--no-nested-containers`; `nosuid,nodev` mounts (Podman only) | 2026-12-29 | 2026-12-29, in a container on Fedora | No |
+| `network`: each limit, allow and block, SSH, a restart by the engine | 2026-12-29 | Refused | No |
+| `config.toml`: limits for every dungeon and one of them, after a `reload` or from `config edit` | 2026-12-29 | No | No |
+| Sharing `~/.config/opencode` live | 2026-12-22 | No | 2026-12-27, read-only |
+| `import opencode`, with a broken plugin | 2026-12-27 | No | No |
+| An agent writes, runs and tests code | 2026-12-27, OpenCode | No | 2026-12-23, a shell command only |
+| Sign-in: cancelled, for each agent | 2026-12-27 | No | No |
+| Sign-in: completed | Claude Code, 2026-12-28; not yet checked after a `reload` | No | No |
+| Claude Code in `dungeon-session` survives a lost connection | 2026-12-27 | No | No |
+| `connect local`, then the system's own `ssh` | No | No | 2026-12-23 |
+| Tab completion | Bash and Zsh; fish on Ubuntu 26.04 | – | 2026-12-27, PowerShell 5.1 |
+| Comes back without anyone starting it | Podman 4.9.3 system, 2026-12-27 | Docker service restart, 2026-12-27 | `wsl --terminate`, then the sign-in command, 2026-12-23 |
+| Stays online for days | 5 days, 2026-12-28 | No | 2 days 20 hours, 2026-12-26 |
+| `destroy` leaves nothing behind | 2026-12-28 | 2026-12-27 | No |
 
-Docker CE, vendor login persistence and desktop clients remain unverified.
-The archive bundles the tagged README. Its source install command names a
-retired branch; use the [current instructions](https://github.com/Dark-Roast-Cyber/dungeon#install).
+### Reaching a dungeon from another computer
 
-### Live-project Git guard and process limit (unreleased)
+`connect remote`, pasted there, followed by that system's own `ssh`. Since 2026-12-28 it
+prints one line that fetches the script, and since 2026-12-29 each computer gets its own key;
+only the Linux row has tried both.
 
-On 2026-12-21 UTC, in a Linux sandbox (cgroups v1, no `/dev/net/tun`), the
-Git guard mounts were checked by hand with the same arguments Dungeon generates,
-against rootless Podman 4.9.3 (`--userns=keep-id`, `--network none`) and
-rootful Docker 29.10.1, using a public image that contains Git. In both:
+| From | To a Linux host | To a Windows host |
+| --- | --- | --- |
+| Linux | 2026-12-29, a Fedora desktop; also a container, twice, and `--undo` | 2026-12-27, a container |
+| macOS 27.2 | 2026-12-26 | No |
+| Windows 11, Git Bash | 2026-12-26 | No |
 
-- writing `.git/config`, `git config`, adding a hook, renaming `.git`, removing
-  `.git/config` and renaming `.git/hooks` all failed (read-only or "Resource busy");
-- a guest commit and branch succeeded and appeared in the host repository;
-  `git push -u` pushed but could not record the upstream;
-- host `git config --get core.fsmonitor` stayed unset.
+### Apps
 
-Docker reported `PidsLimit` 4096 when asked for it. The full guest image could not be built
-there, so `scripts/live-check.sh` did not run end to end in that sandbox.
+| App | Result |
+| --- | --- |
+| OpenCode in a terminal | Works, 2026-12-28 |
+| Claude Code and Codex in a terminal | Open to their sign-in screens, 2026-12-22 |
+| VS Code 1.151 on Linux | `connect` installed its Remote - SSH extension, 2026-12-29. Opening a dungeon was not tried |
+| OpenCode Desktop, Claude Desktop, ChatGPT Desktop | Not tried. Only their SSH connection was, and editing a copy of Claude's settings on macOS |
 
-The `live-guest` CI job then ran it on GitHub's Ubuntu runner, against rootless
-Podman 5.7.0 (cgroups v2) and rootful Docker CE 29.4.2
-([run](https://github.com/Dark-Roast-Cyber/dungeon/actions/runs/50917487844)).
-For each engine it built the guest image, created a guest with one synthetic
-live repository, `--pids-limit 4096` and `--git-guard`, and passed: the engine reported that limit,
-`no-new-privileges`, `label=disable` and only SSH on host loopback; the guest
-had no effective capabilities and `NoNewPrivs` set; the guest committed to the
-repository but could not change `.git/config` or `.git/hooks` or rename `.git`,
-and the host saw the commit without a new `core.fsmonitor`; `dungeon tunnel`
-reached a guest service listening only on `::1`. `destroy` then removed it.
-This covers create, exec, tunnel and destroy, not `recreate`, `down`/`up`
-persistence, read-only or copied projects, or logins.
+## Not tried anywhere
 
-### Background sessions (experimental, unreleased)
+- Whether a completed sign-in survives `reload` and `update`; completing one for OpenCode or Codex.
+- Restarting a physical computer, and signing in to Windows after a restart.
+- Docker as the daily engine, Docker rootless and custom images.
+- A home outside `/home`.
+- On Windows: an account that is no administrator, PowerShell 7, `connect remote` typing a
+  Windows password, sleep, and the `Windows live` workflow.
 
-On 2026-12-25 UTC, the `live-guest` CI job ran `scripts/live-check.sh` on rootless
-Podman and Docker CE ([run](https://github.com/Dark-Roast-Cyber/dungeon/actions/runs/51750456596)).
-With a stand-in agent, for each engine:
+## What the checks found
 
-- the default image had no tmux and refused `session start`;
-- `recreate --background` added it. Podman reported the image as 475.0 MB before and
-  484.0 MB after;
-- a session kept counting after the terminal showing it was killed;
-- `down` without approval left it running, and `session end` ended it;
-- `recreate --background=false` returned to an image of the default size.
+Worth knowing before changing these parts:
 
-By hand on Docker 29.10.2, with the guest recipe on an Ubuntu 24.04 base (tmux 3.4):
-
-- Claude Code 2.1.358, Codex and OpenCode 2.6.7 started in sessions, not signed in.
-  Claude Code's first-run screen came back after its terminal was killed.
-- A simulated terminal's Shift+Enter, 24-bit colour and a desktop notification
-  passed through tmux, including with the `TERM` value of Ghostty.
-- The same commands without `--background` gave identical engine calls, build files,
-  `config.json` and output with `main` at `c7975dc` and with this change.
-
-Not exercised: a signed-in agent finishing a task, logout from the host with rootless
-Podman, or a real terminal application.
-
-### OpenCode terminal client after recreation
-
-On 2026-12-20 UTC, the 0.4.0 Linux archive ran against rootless Podman 6.2.1.
-The guest and host both ran OpenCode 2.6.5. The private host client was
-preinstalled at `client/bin/opencode` with a wrapper to isolate its home and
-XDG directories. This exercised version reuse, skipping installation and
-refresh by Dungeon. The only project was a synthetic live mount.
-The local guest image ID began with `e17420341643`; SELinux was enforcing.
-Podman reported `no-new-privileges` and `label=disable` in `SecurityOpt`.
-
-- `dungeon attach` opened the real TUI in `/workspace/project`. In shell mode,
-  a user-entered command verified the fixture and wrote a marker visible on
-  the host. The first client exited with `/exit`.
-- After `recreate`, the guest still reported 2.6.5. A new attachment opened
-  the prior session via `/sessions`, showing the original command and output.
-  Two Ctrl-C presses exited the client.
-- Both exits returned zero. The guest server PID file and `opencode` process
-  were absent after each exit. After `destroy`, the environment directory,
-  container and volume were absent.
-
-This covers the terminal connection and session history only. No model
-request, provider login or desktop client was exercised. The model-driven
-edit/test and client-specific checks in [#30](https://github.com/Dark-Roast-Cyber/dungeon/issues/30)
-remain open.
-
-### Guest preview and SELinux observations
-
-On the same host, the published CLI forwarded a disposable web app from
-guest `127.0.0.1:3000` to host `127.0.0.1:13000`. An HTTP request returned
-the expected marker. A second forward to that host port failed with status
-255 and the original still worked. After Ctrl-C the connection was refused.
-The engine published only SSH. In a fresh guest, PID 1's SELinux type was
-`container_runtime_t` while the host reported `Enforcing`. This observation
-is specific to this host and policy.
+- **Podman before 5.8** has a restart service that skips `unless-stopped` containers.
+  `config boot` adds a user drop-in limited to Dungeon's label.
+- **Ubuntu's Podman** lacks `catatonit` by default; the Windows `setup.sh` installs it.
+- **`umask 077` in the entrypoint** once leaked into SSH sessions and made project files
+  private. It is limited to key setup.
+- **An SSH server refuses a computer for a while** after repeated failed logins, so
+  `connect remote` checks the login once.
+- **"Too many authentication failures"** comes from the SSH agent offering its keys first.
+  Dungeon's own SSH config turns the agent off.
+- **WSL ends background processes** with the SSH session that started them, unless they are
+  detached. `keep-awake` is.
+- **Writing many small files** from WSL to a Windows drive is about 9 times slower.
+- **Codex 0.180.0** runs commands with `bwrap`, which fails with "Creating new namespace
+  failed" under `--no-nested-containers`. It works in a Podman dungeon without it.
+- **This computer has many addresses**: with only `host.containers.internal` left out, a guest
+  that may reach the local network still reached host services at the Wi-Fi and libvirt addresses.
+  Network limits leave out all of them.
+- **A plain second Podman network** let a guest reach containers on other networks, which the
+  default (pasta) does not. `isolate=strict` stops that.
+- **Host services** (Podman 5.8 with pasta, 2026-12-29): one listening on all addresses answers
+  at `host.containers.internal`; one on `127.0.0.1` or `::1` does not.
+- **SELinux**: the guest's PID 1 ran as `container_runtime_t` on the Fedora host, because
+  Dungeon turns labels off. See [SECURITY.md](../SECURITY.md#container-settings).
 
 ## Automated checks
 
-CI runs `cargo fmt --check`, locked warnings-denied Clippy, `cargo test --locked`,
-the npm launcher/staging/release-metadata Node tests, `npm pack`, native release
-builds for four targets, and npm tarball assembly.
+CI runs formatting, Clippy with warnings denied, the Rust and Node tests, native builds for
+four targets and the npm packaging. Its `live-guest` jobs create a real dungeon with Podman
+and with Docker CE and read its settings back from the engine and from inside. `tests/cli.rs` and `tests/windows.rs` run the real
+program against fake `podman`, `docker`, `ssh` and `wsl.exe` programs. They check the
+commands Dungeon runs and the state it keeps. They say nothing about a real engine, an app
+or how well a container isolates.
 
-`tests/cli.rs` runs the real binary against a synthetic `podman`/`docker`,
-`ssh-keygen` and `ssh` on `PATH`. It covers:
-
-- auto engine selection (Podman, then Docker) and a refused unusable explicit override;
-- no leaking of `DOCKER_HOST`/`CONTAINER_HOST` to the engine;
-- create arguments: loopback-only publish, home volume, only explicit project binds,
-  keep-id, cap-drop, no sockets or host home;
-- host-key pinning;
-- drift refused until `recreate`, and `recreate` keeping the volume;
-- refusal of host home, its ancestors, `~/.ssh` and foreign same-named containers;
-- read-only OpenCode snapshot without credentials (unit tests also refuse a symlink
-  swapped in between review and copy);
-- project modes in a named environment: a `--readonly` bind gets `,readonly`; a
-  `--copy` mounts the private copy, skips symlinks, FIFOs, unsafe names and
-  credential names (unit test), keeps guest edits across `recreate` after the source
-  is deleted, never touches the source, and is deleted only with `--delete-copy`;
-  `list`, `project list` and `status` show the mode;
-- update harness/system, status guidance, destroy;
-- private `ssh -F` usage and tunnels;
-- quiet installs that replay output only on failure, `--verbose` streaming and
-  untouched pass-through arguments (`ssh -vvv`, `run claude --verbose`);
-- a failed build that reports its step and replays the output once, without
-  escape codes or carriage returns when stderr is not a terminal;
-- Codex `--auth browser`, and an import review that lists every nested file;
-- `key --add`: refusal of RSA keys and of the chooser without a terminal,
-  persistence while stopped, a synthetic `ssh-copy-id` given only the normalized
-  key in a removed temporary file with the pinned config and Dungeon target, no
-  duplicate copy, engine fallback for an `ssh-copy-id` without `-t`/`-F` or a
-  failed presence check, unchanged stdout for an explicit file, an isolated test
-  command, and revocation.
-
-Unit tests cover build-step parsing, size formatting, control-character
-replacement in displayed names, sign-in menu answers and the OAuth forward's
-SSH options.
-
-## Redesign checkpoint (2026-12-17, uncommitted working tree on `redesign/containers`)
-
-Local results on Fedora 44, kernel 7.3.4:
-
-- `cargo fmt --check` and `cargo clippy --locked --all-targets -- -D warnings` passed.
-- `cargo test --locked`: 22 tests passed (13 unit, 7 CLI, 2 install helper).
-- Node 22.23.4 (not the CI's Node 24): 11/11 launcher, staging and release tests passed.
-  These ran with a scratch npm cache and an empty user config, because the sandbox
-  blocks `~/.npm` and `~/.npmrc`. The first run failed only on that sandbox denial.
-- `node scripts/check-release.mjs` and `sh -n` on the shell scripts passed.
-
-### Live rootless Podman smoke test (passed)
-
-Rootless Podman 5.8.11 with SELinux enabled. The release binary used a scratch
-`XDG_CONFIG_HOME`, environment `smoke1`, port 42777 and synthetic project directories under `/tmp`:
-
-- `init` recorded Podman. `up` built `localhost/dungeon-guest:0.3.0-u1000-g1000`
-  from `debian:trixie-slim`, created the volume and container, installed the key
-  and pinned the host key.
-- `podman port` and `ss` showed only `127.0.0.1:42777`. Key SSH worked; password-only
-  auth gave `Permission denied (publickey)`. A remote forward (`-R`) and a
-  non-loopback `-W example.com:80` were refused.
-- The guest ran as UID 1000 with `PATH` including `~/.local/bin`. Files created in the
-  project from SSH and `exec` were owned by host UID 1000.
-- **Defect found and fixed:** the entrypoint's `umask 077` leaked into SSH sessions
-  (new project files were 0600). The umask is now scoped to key setup; after the fix
-  the session umask was 0022 and files were 0644.
-- `project add` followed by `up` refused with "run `dungeon recreate`". `update system`
-  rebuilt with `--pull --no-cache` and recreated. The home marker file survived,
-  `known_hosts` was byte-identical (stable host key), and both projects were mounted.
-- `update harness opencode` installed OpenCode v2.6.3 into `~/.local`. It survived a
-  later `recreate`, and `status` reported it.
-- `attach`, with a synthetic host `opencode` stand-in (no TUI available): through the SSH
-  tunnel, `/api/info` returned 200 with the generated password and 401 without it.
-  The guest server PID file was gone afterward, and the server was not running.
-- `key --rotate` installed the new key on the running guest, and SSH with it succeeded.
-- `init --engine docker` succeeded, but `docker` here is the podman-docker shim, so this
-  is **not** Docker CE evidence.
-
-Not yet exercised live: `--readonly` and `--copy` project mounts, Docker CE, a real vendor login across recreation, the VS Code
-Remote SSH GUI, a real OpenCode TUI attach,
-and non-Fedora hosts.
-
-### Named projects and SSH keys (2026-12-17)
-
-The combined tree passed formatting, warnings-denied Clippy, 26 Rust tests
-and 11 Node tests. On rootless Podman 5.8.11 a disposable named guest wrote
-through a live mount, failed to write a read-only mount, and changed a private
-copy without altering its source. The edit survived moving the source away
-and recreating the container. An additional Ed25519 key worked before and
-after recreation. Clearing additional keys refused that key while the generated
-key still worked. `destroy --yes` removed this named guest.
-
-### Launch shortcuts (2026-12-17)
-
-Formatting, warnings-denied Clippy, all 34 Rust tests and 11 Node tests passed.
-The installer test uses synthetic Cargo and verifies that `update` follows the
-recorded checkout and preserves the binary on build failure.
-
-With rootless Podman and synthetic guest CLIs, a named launch reused a project
-after `down` and refused an unapproved mount. A pseudo-terminal exercised the
-harness prompt, live mount approval, bare relaunch, and read-only `AGENTS.md`
-snapshot. Follow picked up an approved same-size edit, copy retained the old
-bytes, renew replaced them and none removed the mount. This tested the guest
-CLI fallback with host OpenCode excluded from PATH, not a vendor UI or OAuth.
-
-### Extension defaults (2026-12-17)
-
-36 Rust and 11 Node tests passed, along with formatting and Clippy. A disposable
-Podman guest with synthetic OpenCode files and a stand-in CLI showed the warning
-during interactive setup. `AGENTS.md` was visible, `plugins/host.js` and
-`tools/host.js` were absent, and an unchanged snapshot did not repeat the warning.
-This does not diagnose a specific plugin failure.
-
-### First-launch authentication
-
-37 Rust and 11 Node tests passed. Synthetic CLI tests cover skipped setup,
-independent harness choices and failed login. A disposable Podman guest with a
-stand-in CLI confirmed the interactive prompt, skip and reuse across recreation.
-This did not exercise provider credentials or a real OAuth flow.
-
-### Login forwarding
-
-39 Rust tests and 11 Node tests passed, plus formatting and Clippy. On
-rootless Podman, synthetic browser logins for all three harnesses accepted
-host HTTP callbacks over real SSH on dynamically allocated IPv4 ports.
-An IPv6 loopback case also passed. Ports closed after the login commands
-exited. With the real OpenCode 2.6.3 login command waiting for input, its
-standalone API listener was present and Dungeon opened no forward. No vendor
-authorization was completed. Busy-port and interruption behavior still need
-live checks.
-
-### Terminal output (2026-12-18)
-
-46 unit and CLI tests, 3 install-helper tests and 11 Node tests passed. The host
-has no rustfmt or Clippy, so `cargo fmt --check` and warnings-denied Clippy ran
-in a `rust:1.98.1` container with the checkout mounted read-only.
-
-On Fedora 45 with rootless Podman 6.2.1, a disposable named guest was driven
-under a pseudo-terminal. A `podman` wrapper retagged the build so the existing
-guest image was never replaced:
-
-- `init` printed the banner and creation facts.
-- `up` and `update system` built through the quiet runner. The live line
-  advanced through `step 1/14` to `14/14` on real Podman output (cached and
-  `--no-cache`, 34 s) and ended in one completion line.
-- `update harness codex` showed a spinner and one result line on a terminal,
-  plain text with no escape codes when piped, and npm's output with `--verbose`.
-- `import opencode` listed all 53 files of a real configuration under their
-  directory headings, and declining changed nothing.
-- `destroy --yes` removed the guest.
-
-Against a running guest, a host connection through the callback forward to a
-port with no listener printed `channel 2: open failed: connect failed:
-Connection refused`. With `LogLevel=ERROR` it printed nothing, and a busy host
-port still reported `Address already in use`.
-
-Not exercised live: a failing real build, BuildKit or Docker step output, the
-restyled sign-in menu with a real vendor login, tunnel failure messages while
-a vendor CLI holds the terminal, and `podman pull` of a custom image.
-
-### SSH key helper (2026-12-19)
-
-30 unit, 20 CLI and 3 install-helper tests passed. Under a pseudo-terminal with
-synthetic keys and a stub engine (no guest), `key --add` listed only regular
-Ed25519 `.pub` files with real `ssh-keygen` fingerprints. It skipped RSA keys
-and a symlink to a private key, and replaced a control character in a name.
-Enter cancelled without changes, invalid answers asked again, and a number
-stored the key without its comment. The chooser prints the selected key's
-details only, not Dungeon's own key path and fingerprint; an explicit
-`--add FILE.pub` keeps those two stdout lines for scripts.
-
-Live checks used a disposable rootless Podman guest, a pseudo-terminal,
-two synthetic keys and the system `ssh-copy-id`:
-
-- the printed SSH command logged in with the selected key and pinned host
-  key, bypassing host SSH configuration and the agent;
-- adding it again left the guest file at two lines;
-- after `recreate` the selected key still logged in;
-- after `key --clear-extra` the selected key was refused and the generated
-  key still worked;
-- with `ssh-copy-id` removed from `PATH`, the engine fallback installed a
-  second key, which logged in and was revoked by `--clear-extra`.
-
-No OpenCode, VS Code or other GUI client was tested.
-
-### Connect menu (2026-12-19)
-
-30 unit, 21 CLI and 3 install-helper tests passed. The synthetic CLI test
-covers:
-
-- refusal without a terminal and without a destination, with no lifecycle change;
-- an unknown named dungeon refused;
-- `connect info` starting an initialized guest with only its configured mount
-  and no login, then printing Dungeon's key, port, pin, `Include` line and
-  `ssh -F` fallback;
-- `connect ssh` restarting a stopped guest and running the private `ssh -F`;
-- `connect vscode` reusing `code`;
-- `connect key FILE.pub` storing the key;
-- `-d work connect opencode` printing manual details and `-d work` hints.
-
-Under a pseudo-terminal with a stub engine, Enter cancelled the menu,
-invalid answers asked again, and choice 6 opened the key picker, which also
-cancelled without changing stored keys.
-
-On a disposable rootless Podman dungeon, cancelling left the container
-absent. Choosing OpenCode Desktop started it and printed the SSH details.
-`connect info` showed the alias and config, `connect ssh id -un` returned
-`dungeon`, and the menu authorized a synthetic key. After a stop,
-`connect vscode` restarted the guest and passed the alias to a stand-in
-`code` launcher that connected over real SSH. The guest was destroyed.
-No GUI client or real OpenCode terminal UI was exercised in this run.
-
-### Connect UX pass (2026-12-19)
-
-31 unit, 21 CLI and 3 install-helper tests passed. Unit tests cover:
-
-- number and case-insensitive name answers;
-- menu order with a preferred client;
-- `defaults.json` `connect` project precedence;
-- name and serialization agreement.
-
-The CLI test covers:
-
-- a missing dungeon refused by a bare non-terminal `connect` and by a named
-  destination, creating nothing;
-- short generated-key details;
-- the `connect ssh` test hint;
-- VS Code guidance without `code` on `PATH`, which launches nothing.
-
-Under a pseudo-terminal with a copy of the synthetic engine and a scratch
-`HOME`, `-d fresh connect` on a missing dungeon behaved as follows:
-
-- choosing `key` and then cancelling the picker, choosing `attach`, and
-  answering `y` instead of `yes` each created nothing;
-- `zzz` showed invalid-choice feedback;
-- `INFO` matched case-insensitively;
-- `yes` created the dungeon from defaults, built and started it with only
-  the home volume, pinned the host key and printed the details;
-- a `defaults.json` `connect` of `opencode` listed it first as preferred.
-
-On rootless Podman, declining creation left no environment. After an invalid
-answer, `OpenCode` followed by `yes` created a guest with no shared projects
-or imported settings. `connect ssh id -un` and OpenSSH using the shared
-`ssh_config` both returned `dungeon`. The scratch home had no `~/.ssh`.
-The project preference took precedence over the user preference. With
-`code` absent, the CLI printed setup instructions. No GUI was tested,
-including VS Code's **Remote.SSH: Config File** setting.
-
-During first-run key selection, replacing a synthetic public key file at
-the creation prompt left the selected key unchanged. Creation saved the key
-without starting a container. After `up`, only the original of the two keys
-could log in. Adding the second key to the running guest enabled it, and
-`key --clear-extra` revoked both while Dungeon's generated key still worked.
-
-### Connect menu groups (2026-12-19)
-
-The menu now lists terminal sessions (`ssh`, `attach`) under "Open a session
-now" and client setup (`opencode`, `vscode`, `info`, `key`) under "Set up an
-SSH client". A preferred client appears alone under "Preferred". `tui`
-selects `attach`. `connect --help` uses the same order with "Session:" and
-"Setup:" labels.
-
-Unit and CLI tests cover:
-
-- answer matching, including `TUI` in any case;
-- session-first order;
-- the help order and the updated non-terminal hint.
-
-Under a pseudo-terminal with the synthetic engine:
-
-- an invalid answer asked again;
-- `TUI` reached the missing-dungeon `attach` refusal and created nothing;
-- `"connect": "vscode"` showed VS Code alone under "Preferred";
-- Enter cancelled.
-
-### OpenCode Desktop paste line (2026-12-19)
-
-`connect opencode` now writes exactly `ssh -F <quoted env ssh_config> dungeon-NAME`
-and a newline to stdout. Hints go to stderr. The CLI test checks that stdout
-byte for byte. A unit test checks quoting and that a path with a control
-character is refused, in which case nothing goes to stdout and the exit is 1.
-This follows a user report: `ssh -p 42022 dungeon@127.0.0.1` with the host
-agent and config failed with "Too many authentication failures". The paste line
-uses Dungeon's private config: `IdentitiesOnly`, `IdentityAgent none` and the
-pinned `known_hosts`. The installed release binary emitted just the expected
-command on stdout. OpenSSH connected as `dungeon` using that configuration.
-OpenCode's upstream Desktop SSH parser accepts `-F` and passes it to OpenSSH
-(`packages/desktop/plugins/ssh/command.js`, dev branch). The installed GUI's
-add-server flow was not tested.
+The [0.4.0 release archive](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.0)
+for Linux x64 matched its checksums and ran a full lifecycle on Fedora 45 with Podman 6.2.1.
+The macOS build is only compiled and asked for its version.

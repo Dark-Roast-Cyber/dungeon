@@ -2,14 +2,20 @@
 //! Nothing here is read from a project checkout.
 
 use crate::engine::Engine;
+use crate::network::Network;
+use crate::paths::{
+    check_project_path, free_in_guest, guest_home, host_home, real_folder, root, safe_path_text,
+    user_home, write_private,
+};
+use crate::settings::{Limits, Settings};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 pub(crate) const SCHEMA: u32 = 3;
-pub(crate) const GUEST_HOME: &str = "/home/dungeon";
 pub(crate) const GUEST_WORKSPACE: &str = "/workspace";
 
 /// How a project reaches the guest.
@@ -28,17 +34,18 @@ pub(crate) enum Mode {
 impl Mode {
     pub(crate) fn describe(self) -> &'static str {
         match self {
-            Mode::Live => "live, read/write",
-            Mode::Readonly => "live, read-only",
-            Mode::Copy => "isolated copy, read/write",
+            Mode::Live => "read/write",
+            Mode::Readonly => "read-only",
+            Mode::Copy => "safe copy",
         }
     }
 
-    pub(crate) fn label(self) -> &'static str {
+    /// What the dungeon may do with the files, in plain words.
+    pub(crate) fn access(self) -> &'static str {
         match self {
-            Mode::Live => "live",
-            Mode::Readonly => "readonly",
-            Mode::Copy => "copy",
+            Mode::Live => "read/write",
+            Mode::Readonly => "read-only",
+            Mode::Copy => "private copy",
         }
     }
 }
@@ -121,18 +128,6 @@ pub(crate) struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) image: Option<String>,
     pub(crate) ssh_port: u16,
-    /// Optional cap on guest processes and threads (`--pids-limit`). Absent:
-    /// the engine's own default applies.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) pids_limit: Option<u32>,
-    /// Keep live projects' `.git/config` and `.git/hooks` read-only in the guest
-    /// (`init --git-guard`). Off by default.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) git_guard: bool,
-    /// Experimental: build the guest image with tmux for background sessions
-    /// (`init --background`, `recreate --background`). Off by default.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) background: bool,
     #[serde(default)]
     pub(crate) projects: Vec<Project>,
     /// Reviewed top-level OpenCode entries mounted read-only from the private snapshot.
@@ -147,6 +142,13 @@ pub(crate) struct Config {
     /// Completed setup prompts, not a claim about current login status.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) auth_setup: Vec<Harness>,
+    /// `dungeon` offered to connect this or another computer's apps.
+    #[serde(
+        default,
+        alias = "desktop_offered",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub(crate) connect_offered: bool,
 }
 
 impl Config {
@@ -168,166 +170,101 @@ impl Config {
     }
 }
 
-/// A `dungeon connect` destination; also the `connect` value in `defaults.json`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Client {
-    Opencode,
-    Attach,
-    Vscode,
-    Ssh,
-    Info,
-    Key,
-}
-
-impl Client {
-    /// Menu order: sessions, then client setup. A preferred client moves first.
-    pub(crate) const ALL: [Client; 6] = [
-        Client::Ssh,
-        Client::Attach,
-        Client::Opencode,
-        Client::Vscode,
-        Client::Info,
-        Client::Key,
-    ];
-
-    /// Menu answers besides the number; the first is the CLI name.
-    pub(crate) fn names(self) -> &'static [&'static str] {
-        match self {
-            Client::Ssh => &["ssh"],
-            Client::Attach => &["attach", "tui"],
-            Client::Opencode => &["opencode"],
-            Client::Vscode => &["vscode"],
-            Client::Info => &["info"],
-            Client::Key => &["key"],
-        }
-    }
-
-    /// True for clients that open a live session in this terminal.
-    pub(crate) fn is_session(self) -> bool {
-        matches!(self, Client::Ssh | Client::Attach)
-    }
-
-    pub(crate) fn name(self) -> &'static str {
-        self.names()[0]
-    }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Client::Ssh => "SSH shell in this terminal",
-            Client::Attach => "OpenCode TUI in this terminal (or type tui)",
-            Client::Opencode => "OpenCode Desktop: print a line to paste as the server",
-            Client::Vscode => "VS Code Remote SSH: open it, or show setup",
-            Client::Info => "Other SSH clients: show details and optional alias",
-            Client::Key => "Optional: authorize your own SSH key",
-        }
+/// The value that one of two commands changed; `None` if both did, differently.
+fn pick<T: PartialEq + Clone>(before: &T, ours: &T, theirs: &T) -> Option<T> {
+    if ours == before || ours == theirs {
+        Some(theirs.clone())
+    } else if theirs == before {
+        Some(ours.clone())
+    } else {
+        None
     }
 }
-/// User defaults in Dungeon's private `defaults.json`. `projects` holds
-/// overrides keyed by canonical host directory; the most specific one applies
-/// to that directory and everything below it. Values are data only.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Defaults {
-    /// Image for newly created dungeons; an existing dungeon's image never changes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) image: Option<String>,
-    /// Harness that `dungeon` opens.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) harness: Option<Harness>,
-    /// Additional harnesses installed with it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) harnesses: Vec<Harness>,
-    /// Client listed first (marked preferred) by `dungeon connect`; never launched automatically.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) connect: Option<Client>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub(crate) projects: std::collections::BTreeMap<PathBuf, Defaults>,
-}
 
-impl Defaults {
-    pub(crate) fn path() -> Result<PathBuf> {
-        Ok(root()?.join("defaults.json"))
+/// `ours` with what `theirs` changed since `before`. `None` if both changed the
+/// same thing: a setting, a shared folder, or what is copied from OpenCode.
+fn merge(before: &Config, ours: &Config, theirs: &Config) -> Result<Option<Config>> {
+    let before = serde_json::to_value(before)?;
+    let ours = serde_json::to_value(ours)?;
+    let theirs = serde_json::to_value(theirs)?;
+    // These two only make sense together.
+    let import = |c: &Value| [c["opencode_import"].clone(), c["opencode_config"].clone()];
+    if pick(&import(&before), &import(&ours), &import(&theirs)).is_none() {
+        return Ok(None);
     }
-
-    pub(crate) fn load() -> Result<Self> {
-        let path = Self::path()?;
-        let defaults: Self = match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|e| Error::new(format!("{}: {e}", path.display())))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(e.into()),
+    let mut merged = serde_json::Map::new();
+    let keys: BTreeSet<&String> = [&ours, &theirs]
+        .iter()
+        .filter_map(|config| config.as_object())
+        .flat_map(|config| config.keys())
+        .collect();
+    for key in keys {
+        // A setting that is left out reads as null.
+        let (b, o, t) = (&before[key], &ours[key], &theirs[key]);
+        let value = if ["projects", "harnesses", "auth_setup"].contains(&key.as_str()) {
+            merge_list(b, o, t)
+        } else {
+            pick(b, o, t)
         };
-        let image = |d: &Defaults| d.image.as_deref().map_or(Ok(()), validate_image);
-        image(&defaults)?;
-        for (dir, project) in &defaults.projects {
-            if !dir.is_absolute() || !project.projects.is_empty() {
-                return Err(Error::new(format!(
-                    "{}: project key {} must be an absolute path without nested projects",
-                    path.display(),
-                    dir.display()
-                )));
+        match value {
+            None => return Ok(None),
+            Some(Value::Null) => {}
+            Some(value) => {
+                merged.insert(key.clone(), value);
             }
-            image(project)?;
         }
-        Ok(defaults)
     }
-
-    pub(crate) fn save(&self) -> Result<()> {
-        let mut bytes = serde_json::to_vec_pretty(self)?;
-        bytes.push(b'\n');
-        write_private(&Self::path()?, &bytes)
-    }
-
-    /// The defaults with the most specific project override for `dir` applied.
-    pub(crate) fn resolve(&self, dir: Option<&Path>) -> Defaults {
-        let mut resolved = Defaults {
-            image: self.image.clone(),
-            harness: self.harness,
-            harnesses: self.harnesses.clone(),
-            connect: self.connect,
-            projects: Default::default(),
-        };
-        let found = dir.and_then(|dir| {
-            self.projects
-                .iter()
-                .filter(|(key, _)| dir.starts_with(key))
-                .max_by_key(|(key, _)| key.components().count())
-        });
-        if let Some((_, project)) = found {
-            resolved.image = project.image.clone().or(resolved.image);
-            resolved.harness = project.harness.or(resolved.harness);
-            resolved.connect = project.connect.or(resolved.connect);
-            resolved.harnesses.extend(&project.harnesses);
-        }
-        resolved.harnesses.sort();
-        resolved.harnesses.dedup();
-        resolved
-    }
+    Ok(Some(serde_json::from_value(merged.into())?))
 }
 
+/// Each entry is decided by itself. A shared folder is the same one with another
+/// name or access; anything else is a different entry when it differs at all.
+fn merge_list(before: &Value, ours: &Value, theirs: &Value) -> Option<Value> {
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    let (before, ours, theirs) = (list(before), list(ours), list(theirs));
+    let id = |entry: &Value| match entry["mode"].as_str() {
+        Some("live" | "readonly") => entry["path"].clone(),
+        _ => entry.clone(),
+    };
+    let find = |list: &[Value], wanted: &Value| list.iter().find(|e| id(e) == *wanted).cloned();
+    let mut merged: Vec<Value> = vec![];
+    for wanted in theirs.iter().chain(&ours).map(id) {
+        if find(&merged, &wanted).is_none() {
+            merged.extend(pick(
+                &find(&before, &wanted),
+                &find(&ours, &wanted),
+                &find(&theirs, &wanted),
+            )?);
+        }
+    }
+    Some(merged.into())
+}
+
+/// `config.json` as this command last read or wrote it.
+#[derive(Default)]
+pub(crate) struct Saved {
+    config: Option<Config>,
+    /// Tells a dungeon from a later one of the same name.
+    dir: Option<(u64, Option<std::time::SystemTime>)>,
+    /// Another command changed it meanwhile. A restart would apply that too, so it
+    /// must be shown first.
+    pub(crate) merged: bool,
+}
+
+fn identity(dir: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(dir).ok()?;
+    Some((meta.ino(), meta.created().ok()))
+}
+
+/// One dungeon: what Dungeon recorded about it, and the limits `config.toml` sets.
 pub(crate) struct Env {
     pub(crate) name: String,
     pub(crate) dir: PathBuf,
     pub(crate) config: Config,
-}
-
-pub(crate) fn home() -> Result<PathBuf> {
-    match std::env::var_os("HOME").map(PathBuf::from) {
-        Some(home) if home.is_absolute() => Ok(home),
-        _ => Err(Error::new("HOME must be an absolute path")),
-    }
-}
-
-pub(crate) fn config_home() -> Result<PathBuf> {
-    match std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from) {
-        Some(path) if path.is_absolute() => Ok(path),
-        _ => Ok(home()?.join(".config")),
-    }
-}
-
-pub(crate) fn root() -> Result<PathBuf> {
-    Ok(config_home()?.join("dungeon"))
+    pub(crate) saved: Saved,
+    pub(crate) network: Network,
+    pub(crate) limits: Limits,
 }
 
 pub(crate) fn validate_name(name: &str) -> Result<()> {
@@ -341,31 +278,9 @@ pub(crate) fn validate_name(name: &str) -> Result<()> {
         Ok(())
     } else {
         Err(Error::new(format!(
-            "invalid environment name {name:?}: use 1-32 lowercase letters, digits or '-'"
+            "invalid dungeon name {name:?}: use 1-32 lowercase letters, digits or '-'"
         )))
     }
-}
-
-pub(crate) fn private_dir(path: &Path) -> Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(path)?;
-    Ok(())
-}
-
-/// Write a private file atomically within its directory.
-pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| Error::new("private file has no parent"))?;
-    private_dir(parent)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    file.write_all(bytes)?;
-    file.as_file().sync_all()?;
-    file.persist(path).map_err(|e| Error::new(e.to_string()))?;
-    Ok(())
 }
 
 impl Env {
@@ -374,20 +289,59 @@ impl Env {
         Ok(root()?.join("envs").join(name))
     }
 
+    /// With the limits `config.toml` has for it now.
+    pub(crate) fn new(name: &str, config: Config) -> Result<Self> {
+        let settings = Settings::load()?;
+        Ok(Self {
+            name: name.into(),
+            dir: Self::dir_for(name)?,
+            config,
+            saved: Saved::default(),
+            network: settings.network(name),
+            limits: settings.limits(name),
+        })
+    }
+
     pub(crate) fn load(name: &str) -> Result<Self> {
-        let dir = Self::dir_for(name)?;
-        let file = dir.join("config.json");
+        let dir = identity(&Self::dir_for(name)?);
+        let config = Self::read(name)?.ok_or_else(|| {
+            Error::new(format!(
+                "dungeon {name:?} does not exist. Create it with {}, or see `dungeon list`",
+                crate::cli::hint(name, "")
+            ))
+        })?;
+        let mut env = Self::new(name, config)?;
+        env.saved = Saved {
+            config: Some(env.config.clone()),
+            dir,
+            merged: false,
+        };
+        env.validate()?;
+        Ok(env)
+    }
+
+    pub(crate) fn read(name: &str) -> Result<Option<Config>> {
+        let file = Self::dir_for(name)?.join("config.json");
         let bytes = match fs::read(&file) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(Error::new(format!(
-                    "dungeon {name:?} does not exist; create it with `dungeon -d {name}` or `dungeon -d {name} init`"
-                )));
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        let config: Config = serde_json::from_slice(&bytes)
-            .map_err(|e| Error::new(format!("{}: {e}", file.display())))?;
+        let config: Config = serde_json::from_slice(&bytes).map_err(|e| {
+            // Never released there, but not to be dropped silently either.
+            let moved = ["git_guard", "pids_limit", "no_nested_containers", "network"]
+                .iter()
+                .any(|key| e.to_string().contains(&format!("unknown field `{key}`")));
+            Error::new(format!(
+                "{}: {e}{}",
+                file.display(),
+                if moved {
+                    ". Remove it there and set it with `dungeon config edit` instead"
+                } else {
+                    ""
+                }
+            ))
+        })?;
         if config.schema != SCHEMA {
             return Err(Error::new(format!(
                 "{} has schema {}, expected {SCHEMA}; configurations from older Dungeon releases are not migrated",
@@ -395,37 +349,94 @@ impl Env {
                 config.schema
             )));
         }
-        let env = Self {
-            name: name.into(),
-            dir,
-            config,
-        };
-        env.validate()?;
-        Ok(env)
+        Ok(Some(config))
     }
 
     pub(crate) fn create(name: &str, config: Config) -> Result<Self> {
         let dir = Self::dir_for(name)?;
         if dir.join("config.json").exists() {
-            return Err(Error::new(format!(
-                "environment {name:?} already exists; use `dungeon project add` or `dungeon destroy` first"
-            )));
+            return Err(Error::new(format!("dungeon {name:?} already exists")));
         }
-        let env = Self {
-            name: name.into(),
-            dir,
-            config,
-        };
-        env.validate()?;
+        let mut env = Self::new(name, config)?;
         env.save()?;
         Ok(env)
     }
 
-    pub(crate) fn save(&self) -> Result<()> {
+    /// Write `config.json`, keeping what other commands changed in it since this one
+    /// read it, perhaps while it waited for an answer.
+    pub(crate) fn save(&mut self) -> Result<()> {
+        let lock = crate::settings::lock()?;
+        self.save_locked(&lock)
+    }
+
+    /// `save` for a caller that changes files along with it.
+    pub(crate) fn save_locked(&mut self, _lock: &fs::File) -> Result<()> {
         self.validate()?;
+        let now = Self::read(&self.name)?;
+        if self.saved.config.is_some() && self.saved.dir != identity(&self.dir) {
+            return Err(self.changed_elsewhere());
+        }
+        if now != self.saved.config {
+            let both = match (&self.saved.config, &now) {
+                (Some(before), Some(now)) => merge(before, &self.config, now)?,
+                _ => None,
+            };
+            let both = both.ok_or_else(|| self.changed_elsewhere())?;
+            let ours = std::mem::replace(&mut self.config, both);
+            if self.validate().is_err() {
+                self.config = ours;
+                return Err(self.changed_elsewhere());
+            }
+            self.saved.merged = true;
+        }
         let mut bytes = serde_json::to_vec_pretty(&self.config)?;
         bytes.push(b'\n');
-        write_private(&self.dir.join("config.json"), &bytes)
+        write_private(&self.dir.join("config.json"), &bytes)?;
+        self.saved.config = Some(self.config.clone());
+        self.saved.dir = identity(&self.dir);
+        Ok(())
+    }
+
+    fn changed_elsewhere(&self) -> Error {
+        Error::new(format!(
+            "another command changed dungeon {:?} at the same time, so this one saved nothing. Run it again",
+            self.name
+        ))
+    }
+
+    /// Refuse to go on with settings that were changed while this command waited for
+    /// an answer: it would undo them, and nobody was shown that.
+    pub(crate) fn check_current(&self) -> Result<()> {
+        let now = Self::load(&self.name)?;
+        if now.network == self.network && now.limits == self.limits && now.config == self.config {
+            return Ok(());
+        }
+        Err(Error::new(format!(
+            "the settings of dungeon {:?} changed while this command ran, so it was not restarted. See what waits with {}",
+            self.name,
+            crate::cli::hint(&self.name, "status")
+        )))
+    }
+
+    /// Refuse to start with network limits the engine cannot keep. Not part of
+    /// loading: limits for every dungeon must not keep one from being deleted.
+    pub(crate) fn check_network(&self) -> Result<()> {
+        if self.network.is_open() || self.config.engine == Engine::Podman {
+            return Ok(());
+        }
+        // The command cannot take an address off the list for every dungeon.
+        let lift = if self.network.block.is_empty() && self.dir.exists() {
+            crate::cli::hint(
+                &self.name,
+                "network --localhost on --local-network on --internet on",
+            )
+        } else {
+            "`dungeon config edit`".into()
+        };
+        Err(Error::new(format!(
+            "network limits need Podman, and dungeon {:?} uses Docker, which has no way to keep them across restarts. Lift them for this dungeon with {lift}",
+            self.name
+        )))
     }
 
     fn validate(&self) -> Result<()> {
@@ -441,7 +452,7 @@ impl Env {
             check_project_path(&project.path)?;
             if !names.insert(&project.name) {
                 return Err(Error::new(format!(
-                    "duplicate guest project name {:?}",
+                    "duplicate folder name {:?}",
                     project.name
                 )));
             }
@@ -452,8 +463,109 @@ impl Env {
         Ok(())
     }
 
-    pub(crate) fn guest_path(project: &Project) -> String {
-        format!("{GUEST_WORKSPACE}/{}", project.name)
+    /// Where a project appears in the guest: at its host path, so paths and Git
+    /// worktrees work on both sides, otherwise at `/workspace/NAME`.
+    pub(crate) fn guest_path(&self, project: &Project) -> String {
+        self.mirrored(project)
+            .unwrap_or_else(|| workspace_path(project))
+    }
+
+    fn mirrored(&self, project: &Project) -> Option<String> {
+        let path = &project.path;
+        // The guest home is at another path than the Windows one, so the settings
+        // OpenCode reads need their place there by name.
+        if crate::windows::home().is_some()
+            && project.mode != Mode::Copy
+            && crate::import::source_dir()
+                .and_then(|dir| Ok(dir.canonicalize()?))
+                .is_ok_and(|dir| dir == *path)
+        {
+            return Some(crate::import::guest_dir());
+        }
+        // A copy must not cover, or appear inside, another project's files.
+        let overlaps = |other: &Project| {
+            !std::ptr::eq(other, project)
+                && (other.path.starts_with(path) || path.starts_with(&other.path))
+        };
+        if project.mode == Mode::Copy
+            && self
+                .config
+                .projects
+                .iter()
+                .any(|other| other.name != project.name && overlaps(other))
+        {
+            return None;
+        }
+        path.to_str()
+            .filter(|_| free_in_guest(path, &host_home()))
+            .map(str::to_string)
+    }
+
+    /// `~/PATH` names for a guest home at another path than the host's, as (path
+    /// below home, target), so `~` paths match the host too. Hidden directories hold the guest's own
+    /// settings, and a project inside another one is already reachable.
+    fn home_links(&self) -> Vec<(String, String)> {
+        let home = user_home();
+        if Path::new(guest_home()) == home {
+            return vec![];
+        }
+        self.config
+            .projects
+            .iter()
+            .filter_map(|project| {
+                let target = self.mirrored(project)?;
+                let below = project.path.strip_prefix(&home).ok()?.to_str()?;
+                let inside = self
+                    .config
+                    .projects
+                    .iter()
+                    .any(|p| p.path != project.path && project.path.starts_with(&p.path));
+                (!below.starts_with('.') && !inside).then(|| (below.into(), target))
+            })
+            .collect()
+    }
+
+    /// Arguments for the guest's link script: `TARGET LINK` pairs.
+    pub(crate) fn guest_links(&self) -> Vec<String> {
+        let workspace = self.config.projects.iter().filter_map(|project| {
+            let target = self.mirrored(project)?;
+            Some((workspace_path(project), target))
+        });
+        let home = self
+            .home_links()
+            .into_iter()
+            .map(|(below, target)| (format!("{}/{below}", guest_home()), target));
+        workspace
+            .chain(home)
+            .flat_map(|(link, target)| [target, link])
+            .collect()
+    }
+
+    /// Projects mounted inside the guest home, which need a directory there.
+    pub(crate) fn home_mounts(&self) -> Vec<String> {
+        let paths: Vec<String> = self
+            .config
+            .projects
+            .iter()
+            .map(|p| self.guest_path(p))
+            .collect();
+        let within = |path: &str, dir: &str| path != dir && Path::new(path).starts_with(dir);
+        paths
+            .iter()
+            .filter(|path| within(path, guest_home()))
+            .filter(|path| !paths.iter().any(|other| within(path, other)))
+            .cloned()
+            .collect()
+    }
+
+    /// The project that supplies a guest path, with the host path behind it.
+    pub(crate) fn supplier(&self, guest: &str) -> Option<(&Project, PathBuf)> {
+        self.config.projects.iter().find_map(|project| {
+            let rest = Path::new(guest)
+                .strip_prefix(self.guest_path(project))
+                .ok()?;
+            Some((project, self.mount_source(project).join(rest)))
+        })
     }
 
     /// Where a copied project's private, guest-writable bytes live.
@@ -472,13 +584,33 @@ impl Env {
     /// The guest path of a host directory inside the most specific live or
     /// read-only project. A copy's source is not the copy, so it never maps.
     pub(crate) fn mapped(&self, dir: &Path) -> Option<String> {
+        Some(self.within(dir, false)?.1)
+    }
+
+    /// The most specific shared folder that contains `dir`.
+    pub(crate) fn sharing(&self, dir: &Path) -> Option<&Project> {
+        Some(self.within(dir, false)?.0)
+    }
+
+    pub(crate) fn shared_mode(&self, dir: &Path) -> Option<Mode> {
+        Some(self.sharing(dir)?.mode)
+    }
+
+    /// The safe copy made from `dir` or a directory above it, with the guest
+    /// path of `dir` inside that copy.
+    pub(crate) fn copied(&self, dir: &Path) -> Option<(Project, String)> {
+        let (project, path) = self.within(dir, true)?;
+        Some((project.clone(), path))
+    }
+
+    fn within(&self, dir: &Path, copies: bool) -> Option<(&Project, String)> {
         let project = self
             .config
             .projects
             .iter()
-            .filter(|p| p.mode != Mode::Copy && dir.starts_with(&p.path))
+            .filter(|p| (p.mode == Mode::Copy) == copies && dir.starts_with(&p.path))
             .max_by_key(|p| p.path.components().count())?;
-        let mut path = Self::guest_path(project);
+        let mut path = self.guest_path(project);
         for component in dir.strip_prefix(&project.path).ok()?.components() {
             let Component::Normal(part) = component else {
                 return None;
@@ -486,7 +618,7 @@ impl Env {
             path.push('/');
             path.push_str(part.to_str().filter(|s| safe_path_text(s))?);
         }
-        Some(path)
+        Some((project, path))
     }
 
     /// Map the host working directory into the guest; never adds a mount.
@@ -495,8 +627,8 @@ impl Env {
             return path;
         }
         match self.config.projects.as_slice() {
-            [only] => Self::guest_path(only),
-            _ => GUEST_HOME.into(),
+            [only] => self.guest_path(only),
+            _ => guest_home().into(),
         }
     }
 
@@ -506,11 +638,7 @@ impl Env {
         name: Option<&str>,
         mode: Mode,
     ) -> Result<&Project> {
-        let path =
-            fs::canonicalize(path).map_err(|e| Error::new(format!("{}: {e}", path.display())))?;
-        if !path.is_dir() {
-            return Err(Error::new(format!("{} is not a directory", path.display())));
-        }
+        let path = real_folder(path)?;
         check_project_path(&path)?;
         // One live mount per host directory; copies of it may coexist under other names.
         if mode != Mode::Copy
@@ -520,10 +648,7 @@ impl Env {
                 .iter()
                 .any(|p| p.path == path && p.mode != Mode::Copy)
         {
-            return Err(Error::new(format!(
-                "{} is already a live project",
-                path.display()
-            )));
+            return Err(Error::new(format!("{} is already shared", path.display())));
         }
         let name = match name {
             Some(name) => name.to_string(),
@@ -546,32 +671,53 @@ impl Env {
         validate_project_name(&name)?;
         if self.config.projects.iter().any(|p| p.name == name) {
             return Err(Error::new(format!(
-                "guest name {name:?} is already used; choose another with `dungeon project add PATH --name NAME`"
+                "another shared folder is already named {name:?}. Give this one its own name with `dungeon share PATH --name NAME`"
             )));
         }
         self.config.projects.push(Project { path, name, mode });
         Ok(self.config.projects.last().expect("pushed"))
     }
 
-    /// Find a project by guest name, or by host path when that is unambiguous.
-    pub(crate) fn find_project(&self, target: &str) -> Result<usize> {
+    fn names(&self, projects: impl Iterator<Item = usize>) -> String {
+        let names: Vec<&str> = projects
+            .map(|i| self.config.projects[i].name.as_str())
+            .collect();
+        names.join(", ")
+    }
+
+    /// Find a project by guest name, or by host path. When a folder is both shared and
+    /// copied, `copy` says which one the command is about.
+    pub(crate) fn find_project(&self, target: &str, copy: bool) -> Result<usize> {
         if let Some(index) = self.config.projects.iter().position(|p| p.name == target) {
             return Ok(index);
         }
         let canonical = fs::canonicalize(target).unwrap_or_else(|_| PathBuf::from(target));
-        let matches: Vec<usize> = (0..self.config.projects.len())
+        let mut matches: Vec<usize> = (0..self.config.projects.len())
             .filter(|&i| self.config.projects[i].path == canonical)
             .collect();
+        let meant = |&i: &usize| (self.config.projects[i].mode == Mode::Copy) == copy;
+        if matches.iter().any(meant) {
+            matches.retain(meant);
+        }
         match matches.as_slice() {
             [index] => Ok(*index),
+            [] if self.config.projects.is_empty() => {
+                Err(Error::new("this dungeon has no shared folders"))
+            }
             [] => Err(Error::new(format!(
-                "{target:?} is not a project of this environment"
+                "{target:?} is not shared with this dungeon. It has: {}",
+                self.names(0..self.config.projects.len())
             ))),
-            _ => Err(Error::new(format!(
-                "{target:?} matches several projects; use the guest name"
+            several => Err(Error::new(format!(
+                "{target:?} is shared more than once. Use one of these names: {}",
+                self.names(several.iter().copied())
             ))),
         }
     }
+}
+
+pub(crate) fn workspace_path(project: &Project) -> String {
+    format!("{GUEST_WORKSPACE}/{}", project.name)
 }
 
 fn validate_project_name(name: &str) -> Result<()> {
@@ -583,7 +729,7 @@ fn validate_project_name(name: &str) -> Result<()> {
             .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
     {
         return Err(Error::new(format!(
-            "invalid guest project name {name:?}: use letters, digits, '.', '_' or '-'"
+            "invalid folder name {name:?}: use letters, digits, '.', '_' or '-'"
         )));
     }
     Ok(())
@@ -598,48 +744,6 @@ pub(crate) fn validate_image(image: &str) -> Result<()> {
             .all(|c| c.is_ascii_alphanumeric() || "./:@_-".contains(c))
     {
         return Err(Error::new(format!("invalid image reference {image:?}")));
-    }
-    Ok(())
-}
-
-/// Text that can be passed safely inside an engine `--mount` value.
-pub(crate) fn safe_path_text(text: &str) -> bool {
-    !text.is_empty() && !text.chars().any(|c| c.is_control() || c == ',' || c == '"')
-}
-
-/// Projects are explicit live directories. Refuse the host home, its ancestors,
-/// and Dungeon's own private state so a project cannot become host-home sharing.
-pub(crate) fn check_project_path(path: &Path) -> Result<()> {
-    let text = path.to_str().filter(|t| safe_path_text(t)).ok_or_else(|| {
-        Error::new(format!(
-            "{} must be UTF-8 without commas, quotes or control characters",
-            path.display()
-        ))
-    })?;
-    if !path.is_absolute() || text == "/" {
-        return Err(Error::new(format!("refusing project path {text}")));
-    }
-    let home = home()?;
-    if home.starts_with(path) {
-        return Err(Error::new(format!(
-            "refusing {text}: it is the host home or one of its ancestors; add a project directory instead"
-        )));
-    }
-    let root = root()?;
-    if path.starts_with(&root) || root.starts_with(path) {
-        return Err(Error::new(format!(
-            "refusing {text}: it contains Dungeon's private configuration"
-        )));
-    }
-    for sensitive in [
-        ".ssh", ".gnupg", ".aws", ".config", ".local", ".cache", ".codex", ".claude", ".docker",
-        ".kube",
-    ] {
-        if path.starts_with(home.join(sensitive)) {
-            return Err(Error::new(format!(
-                "refusing {text}: host configuration and credential directories are not projects"
-            )));
-        }
     }
     Ok(())
 }
@@ -694,62 +798,16 @@ mod tests {
                 engine: Engine::Podman,
                 image: None,
                 ssh_port: 42022,
-                pids_limit: None,
-                git_guard: false,
-                background: false,
                 projects,
                 opencode_import: vec![],
                 opencode_config: None,
                 harnesses: vec![],
                 auth_setup: vec![],
+                connect_offered: false,
             },
-        }
-    }
-
-    #[test]
-    fn defaults_apply_the_most_specific_project_override() {
-        let d: Defaults = serde_json::from_str(
-            r#"{"image":"localhost/base:1","harness":"opencode","harnesses":["codex"],
-                "projects":{"/src":{"harness":"claude"},
-                            "/src/app":{"image":"localhost/app:1","harnesses":["claude"]}}}"#,
-        )
-        .unwrap();
-        let app = d.resolve(Some(Path::new("/src/app/sub")));
-        assert_eq!(app.image.as_deref(), Some("localhost/app:1"));
-        assert_eq!(app.harness, Some(Harness::Opencode));
-        assert_eq!(app.harnesses, [Harness::Claude, Harness::Codex]);
-        assert_eq!(
-            d.resolve(Some(Path::new("/src/lib"))).harness,
-            Some(Harness::Claude)
-        );
-        assert_eq!(d.resolve(Some(Path::new("/srcx"))), d.resolve(None));
-        assert!(serde_json::from_str::<Defaults>(r#"{"command":"x"}"#).is_err());
-    }
-
-    #[test]
-    fn preferred_connect_client_follows_project_precedence() {
-        let d: Defaults = serde_json::from_str(
-            r#"{"connect":"ssh","projects":{"/src":{"connect":"vscode"},"/src/app":{}}}"#,
-        )
-        .unwrap();
-        assert_eq!(d.resolve(None).connect, Some(Client::Ssh));
-        assert_eq!(
-            d.resolve(Some(Path::new("/src/lib"))).connect,
-            Some(Client::Vscode)
-        );
-        assert_eq!(
-            d.resolve(Some(Path::new("/src/app"))).connect,
-            Some(Client::Ssh)
-        );
-        assert!(serde_json::from_str::<Defaults>(r#"{"connect":"browser"}"#).is_err());
-        for client in Client::ALL {
-            use clap::ValueEnum;
-            let name = client.to_possible_value().unwrap();
-            assert_eq!(name.get_name(), client.name());
-            assert_eq!(
-                serde_json::to_string(&client).unwrap(),
-                format!("\"{}\"", client.name())
-            );
+            saved: Default::default(),
+            network: Default::default(),
+            limits: Default::default(),
         }
     }
 
@@ -764,6 +822,79 @@ mod tests {
         assert!(e.config.select(&[Harness::Codex, Harness::Claude]));
         assert!(!e.config.select(&[Harness::Claude]));
         assert_eq!(e.config.harnesses, [Harness::Claude, Harness::Codex]);
+    }
+
+    #[test]
+    fn changes_made_by_two_commands_are_combined() {
+        let config = |projects: Vec<Project>, harnesses: Vec<Harness>| Config {
+            harnesses,
+            ..env(projects).config
+        };
+        let live = |name: &str| project(&format!("/src/{name}"), name, Mode::Live);
+        let before = config(vec![live("a"), live("b")], vec![]);
+        // This one shares c while another stops sharing a and adds an agent.
+        let ours = config(vec![live("a"), live("b"), live("c")], vec![]);
+        let theirs = config(vec![live("b")], vec![Harness::Codex]);
+        let both = merge(&before, &ours, &theirs).unwrap().unwrap();
+        assert_eq!(
+            both,
+            config(vec![live("b"), live("c")], vec![Harness::Codex])
+        );
+        // The same folder on both sides: neither may win silently.
+        let other = |name: &str, mode| Project {
+            name: name.into(),
+            mode,
+            ..live("a")
+        };
+        let with = |a: Option<Project>| config(a.into_iter().chain([live("b")]).collect(), vec![]);
+        let start = with(Some(live("a")));
+        let clash = |ours: Option<Project>, theirs: Option<Project>| {
+            merge(&start, &with(ours), &with(theirs)).unwrap().is_none()
+        };
+        assert!(clash(None, Some(other("a", Mode::Readonly))));
+        assert!(clash(Some(other("a", Mode::Readonly)), None));
+        assert!(clash(
+            Some(other("x", Mode::Live)),
+            Some(other("y", Mode::Live))
+        ));
+        let (x, y) = (other("x", Mode::Live), other("y", Mode::Readonly));
+        assert!(
+            merge(&with(None), &with(Some(x)), &with(Some(y)))
+                .unwrap()
+                .is_none()
+        );
+        // Safe copies of one folder are separate from it and from each other.
+        let copies = (other("x", Mode::Copy), other("y", Mode::Copy));
+        let both = merge(
+            &start,
+            &config(vec![live("a"), live("b"), copies.0], vec![]),
+            &config(vec![live("b"), copies.1], vec![]),
+        )
+        .unwrap()
+        .unwrap();
+        let names: Vec<_> = both.projects.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["b", "y", "x"]);
+        // Nor may one stop copying settings while the other chooses which.
+        let import = |entries: &[&str], mode| Config {
+            opencode_import: entries.iter().map(|e| e.to_string()).collect(),
+            opencode_config: mode,
+            ..before.clone()
+        };
+        let (none, some) = (
+            import(&[], Some(ConfigMode::None)),
+            import(&["agents"], None),
+        );
+        assert!(merge(&before, &none, &some).unwrap().is_none());
+        // Another image each.
+        let image = |name: &str| Config {
+            image: Some(name.into()),
+            ..before.clone()
+        };
+        assert!(merge(&before, &image("a"), &image("b")).unwrap().is_none());
+        assert_eq!(
+            merge(&before, &image("a"), &before).unwrap(),
+            Some(image("a"))
+        );
     }
 
     #[test]
@@ -792,22 +923,40 @@ mod tests {
         ]);
         assert_eq!(
             e.guest_cwd(Path::new("/src/app/sub/dir")),
-            "/workspace/app/sub/dir"
+            "/src/app/sub/dir"
         );
-        assert_eq!(e.guest_cwd(Path::new("/src/lib")), "/workspace/lib");
-        assert_eq!(e.guest_cwd(Path::new("/src/scratch")), GUEST_HOME);
-        assert_eq!(e.guest_cwd(Path::new("/elsewhere")), GUEST_HOME);
+        assert_eq!(e.guest_cwd(Path::new("/src/lib")), "/src/lib");
+        assert_eq!(e.guest_cwd(Path::new("/src/scratch")), guest_home());
+        assert_eq!(e.guest_cwd(Path::new("/elsewhere")), guest_home());
         let nested = env(vec![
             project("/src", "src", Mode::Live),
             project("/src/app", "app", Mode::Readonly),
         ]);
         assert_eq!(
             nested.mapped(Path::new("/src/app/x")).as_deref(),
-            Some("/workspace/app/x")
+            Some("/src/app/x")
         );
         assert_eq!(nested.mapped(Path::new("/other")), None);
         let one = env(vec![project("/src/app", "app", Mode::Live)]);
-        assert_eq!(one.guest_cwd(Path::new("/elsewhere")), "/workspace/app");
+        assert_eq!(one.guest_cwd(Path::new("/elsewhere")), "/src/app");
+    }
+
+    #[test]
+    fn a_copy_keeps_the_host_path_unless_it_could_be_taken_for_live_files() {
+        let alone = env(vec![project("/src/app", "scratch", Mode::Copy)]);
+        assert_eq!(alone.guest_path(&alone.config.projects[0]), "/src/app");
+        for live in ["/src/app", "/src", "/src/app/sub"] {
+            let e = env(vec![
+                project("/src/app", "scratch", Mode::Copy),
+                project(live, "live", Mode::Live),
+            ]);
+            assert_eq!(
+                e.guest_path(&e.config.projects[0]),
+                "/workspace/scratch",
+                "{live}"
+            );
+            assert_eq!(e.guest_path(&e.config.projects[1]), live);
+        }
     }
 
     #[test]
@@ -825,11 +974,7 @@ mod tests {
     }
 
     #[test]
-    fn mount_unsafe_text_and_images_are_refused() {
-        assert!(!safe_path_text("/a,b"));
-        assert!(!safe_path_text("/a\nb"));
-        assert!(!safe_path_text("/a\"b"));
-        assert!(safe_path_text("/a b/c:d"));
+    fn unusable_image_names_are_refused() {
         assert!(validate_image("localhost/dungeon-guest:0.4.0").is_ok());
         assert!(validate_image("--privileged").is_err());
         assert!(validate_image("a b").is_err());

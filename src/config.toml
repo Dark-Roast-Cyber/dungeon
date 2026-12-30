@@ -1,0 +1,66 @@
+# Your Dungeon settings. You don't need any of them to use Dungeon.
+#
+# Every setting here starts with # and is off. To use one, remove its # and change the
+# value if you like. The text above it says what it does.
+#
+# Dungeons you already have show you what changes before they use it. To start over,
+# delete this file and run `dungeon config edit` again.
+
+# The agent that `dungeon` opens: "opencode", "claude" or "codex". It asks the first time.
+#agent = "opencode"
+
+# Other agents to install as well.
+#agents = ["claude", "codex"]
+
+# The dungeon that commands use when you don't name one with -d.
+#default_dungeon = "work"
+
+# An image of your own for new dungeons, built from Dungeon's.
+#image = "localhost/my-dungeon:dev"
+
+
+# What dungeons can reach. Everything, unless you turn something off. Needs Podman.
+[network]
+
+# Servers on this computer. Those listening only on 127.0.0.1 are never reachable.
+#localhost = false
+
+# Other devices near you: private, VPN (Tailscale) and link-local addresses.
+#local_network = false
+
+# Everything else. Agents need it to work and to be installed.
+#internet = false
+
+# IPv4 addresses and ranges that can be reached even so.
+#allow = ["192.168.1.50", "10.0.0.0/8"]
+
+# And those that never can, even if allowed.
+#block = ["203.0.113.0/24"]
+
+
+# Extra protection. Each has a cost, so none is on by itself.
+[limits]
+
+# Agents cannot change Git settings and hooks in shared folders. Commits still work.
+#git_guard = true
+
+# Programs cannot make containers or sandboxes of their own, which exposes less of this
+# computer's kernel. Codex's own sandbox stops working.
+#no_nested_containers = true
+
+# The most processes and threads a dungeon may run, at least 64.
+#pids_limit = 4096
+
+
+# One dungeon can differ from [network] and [limits] above. Start the line with its name,
+# here "work". Its allow and block lists are added to those above.
+[dungeon]
+#work.network.local_network = true
+#work.network.allow = ["192.168.1.50"]
+#work.limits.git_guard = false
+
+
+# What `dungeon` opens in a folder and in the folders inside it.
+[folder]
+#"~/src/api".dungeon = "work"
+#"~/src/api".agent = "claude"

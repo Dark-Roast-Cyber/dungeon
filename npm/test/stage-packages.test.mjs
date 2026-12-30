@@ -29,6 +29,7 @@ test("staging removes private only from generated platform packages", (t) => {
   const generated = JSON.parse(readFileSync(join(staged, "linux-x64", "package.json"), "utf8"));
   assert.equal(generated.private, undefined);
   assert.equal(generated.version, "0.4.0");
+  assert.equal(readFileSync(join(staged, "win32-x64/bin/dungeon-linux"), "utf8"), "synthetic binary");
 
   const template = JSON.parse(
     readFileSync(new URL("../platform/linux-x64/package.json", import.meta.url), "utf8")

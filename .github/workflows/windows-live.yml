@@ -1,0 +1,78 @@
+# Runs Dungeon on a real Windows with WSL: setup, a shared C: folder, and Windows' own
+# SSH client. The other tests only imitate Windows.
+name: Windows live
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "src/windows/**"
+      - "src/access.rs"
+      - ".github/workflows/windows-live.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  linux-program:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+      - run: cargo build --release --locked
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-program
+          path: target/release/dungeon
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    needs: linux-program
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+      - run: cargo build --release --locked
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-program
+          path: linux-program
+      - name: Use a dungeon from Windows
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force C:\dungeon, C:\src\app | Out-Null
+          Copy-Item target\release\dungeon.exe C:\dungeon\
+          Copy-Item linux-program\dungeon C:\dungeon\dungeon-linux
+          $env:PATH = "C:\dungeon;$env:PATH"
+          wsl --update
+          wsl --version
+          dungeon share C:\src\app --yes
+          dungeon up
+          Set-Location C:\src\app
+          dungeon exec sh -c 'echo "from the dungeon" > made.txt'
+          if ((Get-Content made.txt) -ne "from the dungeon") { throw "the shared folder is not C:\src\app" }
+          dungeon connect local
+          if ((ssh -o BatchMode=yes dungeon-default whoami) -ne "dungeon") { throw "SSH from Windows failed" }
+      - name: Stay online without a terminal
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ErrorActionPreference = "Stop"
+          # Nothing here may wake the distribution, so only SSH is used.
+          Start-Sleep -Seconds 300
+          if ((ssh -o BatchMode=yes dungeon-default whoami) -ne "dungeon") { throw "the dungeon went offline" }
+          C:\dungeon\dungeon.exe destroy --yes
+      - name: Show the state after a failure
+        if: failure()
+        shell: pwsh
+        run: |
+          wsl --list --verbose
+          wsl -d dungeon -u root --exec journalctl -b --no-pager -n 100
