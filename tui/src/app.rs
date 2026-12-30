@@ -31,7 +31,7 @@ pub type Row<'a> = (&'a Dungeon, Option<&'a Folder>);
 pub struct App {
     pub dungeons: Vec<Dungeon>,
     pub list: ListState,
-    /// Set by the first good list.
+    /// Whether the list is current: set by a good one, until a command runs.
     pub ready: bool,
     /// Why the last refresh failed; the previous list stays on screen.
     pub error: Option<String>,
@@ -72,6 +72,12 @@ impl App {
             None => (row.1.is_some_and(|f| self.cwd.starts_with(&f.path)), false),
         };
         let rows = self.rows();
+        // A key must not act on another dungeon than the one that was selected.
+        if let Some((name, _)) = &kept
+            && !rows.iter().any(|row| row.0.name == *name)
+        {
+            return self.list.select(None);
+        }
         // Reversed because the last of equal rows wins.
         let best = (0..rows.len()).rev().max_by_key(|&i| score(rows[i]));
         self.list.select(best);
@@ -95,10 +101,15 @@ impl App {
             dir: None,
             ask: false,
         };
-        let Some((dungeon, folder)) = self.selected() else {
+        if !self.ready {
+            return vec![];
+        }
+        if self.dungeons.is_empty() {
             let create = "create a dungeon and open your agent".to_string();
-            let new = self.ready.then(|| action(KeyCode::Enter, create, &[]));
-            return new.into_iter().collect();
+            return vec![action(KeyCode::Enter, create, &[])];
+        }
+        let Some((dungeon, folder)) = self.selected() else {
+            return vec![];
         };
         // Without a state, every command would only repeat the error.
         let Some(state) = dungeon.state.as_deref() else {
@@ -113,7 +124,14 @@ impl App {
                 dir: Some(folder.path.clone()),
                 ..action(
                     KeyCode::Enter,
-                    format!("open your agent in {}", self.tilde(&folder.path)),
+                    if folder.is_copy() {
+                        format!(
+                            "open your agent in the safe copy of {}",
+                            self.tilde(&folder.path)
+                        )
+                    } else {
+                        format!("open your agent in {}", self.tilde(&folder.path))
+                    },
                     &safe[..if folder.is_copy() { 3 } else { 2 }],
                 )
             },
@@ -152,14 +170,16 @@ impl App {
             return (key.code == KeyCode::Char('y')).then_some(Request::Run(action));
         }
         let at = self.list.selected();
+        let last = self.rows().len().checked_sub(1);
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => return Some(Request::Quit),
             KeyCode::Down | KeyCode::Char('j') => {
-                let last = self.rows().len().saturating_sub(1);
-                self.list.select(at.map(|i| last.min(i + 1)));
+                self.list
+                    .select(last.map(|last| at.map_or(0, |i| last.min(i + 1))));
             }
             KeyCode::Up | KeyCode::Char('k') => {
-                self.list.select(at.map(|i| i.saturating_sub(1)));
+                self.list
+                    .select(last.map(|last| at.map_or(last, |i| i.saturating_sub(1))));
             }
             code => {
                 let action = self.actions().into_iter().find(|a| a.key == code)?;
@@ -309,7 +329,26 @@ pub mod tests {
         assert_eq!(app.selected().unwrap().0.name, "scratch");
         app.update(Err("config.toml has a mistake".into()));
         assert_eq!(app.dungeons.len(), 2);
+        // Deleted elsewhere: nothing is selected, so no key acts on another one.
+        let mut other = app.dungeons.clone();
+        other.remove(0);
+        app.update(Ok(other));
+        assert!(app.selected().is_none() && keys(&app).is_empty());
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.selected().unwrap().0.name, "broken");
         app.update(Ok(vec![]));
-        assert!(app.selected().is_none());
+        assert!(app.selected().is_none() && keys(&app) == "+");
+    }
+
+    #[test]
+    fn after_a_command_no_key_acts_on_the_old_list() {
+        let mut app = app("/home/me", LIST);
+        app.ready = false;
+        assert_eq!(press(&mut app, KeyCode::Char('r')), None);
+        app.update(Ok(serde_json::from_str(LIST).unwrap()));
+        assert_eq!(
+            press(&mut app, KeyCode::Char('r')).unwrap(),
+            "-d default reload"
+        );
     }
 }

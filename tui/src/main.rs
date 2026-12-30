@@ -42,11 +42,10 @@ fn main() -> io::Result<()> {
             let dir = action.dir.unwrap_or_default();
             println!("Could not open {dir:?}: {e}");
         }
-        // It said why; wait before drawing over that.
-        if !ended.is_ok_and(|status| status.success()) {
-            println!("\nPress Enter to go back.");
-            io::stdin().read_line(&mut String::new())?;
-        }
+        // What it said matters also when it worked; wait before drawing over that.
+        println!("\nPress Enter to go back.");
+        io::stdin().read_line(&mut String::new())?;
+        app.ready = false;
     }
     Ok(())
 }

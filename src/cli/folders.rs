@@ -115,7 +115,7 @@ pub(super) fn unshare(name: &str, target: &str) -> Result<i32> {
                     hint(name, &format!("share {} --read-only", shell_word(target)))
                 )),
                 None => {
-                    note_unapplied(&env)?;
+                    let _ = note_unapplied(&env);
                     e
                 }
             });

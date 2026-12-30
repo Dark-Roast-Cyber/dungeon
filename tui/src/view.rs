@@ -13,12 +13,16 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let (title, details) = details(app);
     let keys = keys(app);
     let rows = rows(app);
+    // Room for the whole text, as a long error ends with its reason.
+    let width = frame.area().width.max(1) as usize;
+    let text: usize = details.iter().map(|l| l.width() / width + 1).sum();
+    let about = text.max(3) as u16 + 1;
     // The list gets what it needs, or what is left; it scrolls.
-    let (needed, below) = (rows.len() as u16 + 2, 4 + keys.len() as u16);
+    let (needed, below) = (rows.len() as u16 + 2, about + keys.len() as u16);
     let left = frame.area().height.saturating_sub(below).max(4);
     let [list, info, under] = Layout::vertical([
         Constraint::Length(if rows.is_empty() { 0 } else { needed.min(left) }),
-        Constraint::Length(4),
+        Constraint::Length(about),
         Constraint::Min(0),
     ])
     .areas(frame.area());
@@ -39,7 +43,7 @@ fn titled(title: &str) -> Block<'static> {
         .title(format!(" {title} ").bold())
 }
 
-/// The same facts and words as `dungeon list`, with a line for each folder.
+/// The same words as `dungeon list`, with a line for each folder.
 fn rows(app: &App) -> Vec<Line<'static>> {
     let width = app.dungeons.iter().map(|d| d.name.len()).max().unwrap_or(0);
     let row = |(dungeon, folder): crate::app::Row| {
@@ -62,7 +66,8 @@ fn rows(app: &App) -> Vec<Line<'static>> {
         } else {
             format!(" as {}", folder.name)
         };
-        Line::from(format!("  {path}{alias} ({})", folder.access()))
+        // The access comes first: a narrow window cuts off the end.
+        Line::from(format!("  {:<10}  {path}{alias}", folder.access()))
     };
     app.rows().into_iter().map(row).collect()
 }
@@ -89,7 +94,9 @@ fn details(app: &App) -> (String, Vec<Line<'static>>) {
         return ("Cannot read your dungeons".into(), lines.collect());
     }
     let Some(dungeon) = selected else {
-        let (title, text) = if app.ready {
+        let (title, text) = if !app.dungeons.is_empty() {
+            ("None selected", "Select a dungeon or folder.")
+        } else if app.ready {
             (
                 "No dungeons yet",
                 "A dungeon is a container for your coding agents. They see only the folders you share.",
@@ -160,9 +167,9 @@ mod tests {
         let mut app = app("/home/me/src/docs", LIST);
         let expected = [
             "default  running, changes waiting",
-            "  ~/src/app (read/write)",
-            "  ~/src/app as trial (safe copy)",
-            ">   ~/src/docs (read-only)",
+            "  read/write  ~/src/app",
+            "  safe copy   ~/src/app as trial",
+            ">   read-only   ~/src/docs",
             "scratch  not started yet",
             "broken   not usable",
             "Some changes are waiting for a restart.",
@@ -186,6 +193,9 @@ mod tests {
         assert!(!text.contains('\u{1b}'), "{text}");
         app.update(Err("config.toml has a mistake".into()));
         assert_shows(&screen(&mut app, 80, 24), &["config.toml has a mistake"]);
+        let long = "advice\nline 3\n  |\n3 | agnet = 1\n  | ^^^^^\nunknown setting";
+        app.update(Err(long.into()));
+        assert_shows(&screen(&mut app, 80, 24), &["agnet", "unknown setting"]);
     }
 
     #[test]

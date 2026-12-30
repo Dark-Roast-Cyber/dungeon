@@ -935,12 +935,17 @@ fn an_engine_that_does_not_work_is_an_error_and_nothing_is_forgotten() {
         &["up"],
         &["stop"],
         &["share", &lib, "--yes"],
+        &["update", "agent", "codex"],
+        &["key", "--rotate"],
         &["destroy", "--yes"],
     ] {
         let error = f.err(command);
         assert!(error.contains(problem), "{command:?}: {error}");
     }
     assert_eq!(config(&f.env_dir()), before);
+    // These need no engine, or say what they are about.
+    assert!(f.ok(&["network"]).contains("network --help"));
+    assert!(f.err(&["unshare", "typo"]).contains("is not shared"));
     let revoked = f.err(&["key", "--clear-extra"]);
     assert!(revoked.contains("the change is saved"), "{revoked}");
 

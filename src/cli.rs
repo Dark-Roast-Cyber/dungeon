@@ -186,6 +186,8 @@ pub(crate) fn run() -> Result<i32> {
             } = &command
                 && env.config.select(&or_all(harnesses))
             {
+                // Before it is saved: installing them needs a working engine.
+                Guest::new(&env).state()?;
                 env.save()?;
             }
             if let Cmd::Login { harness, browser } = command {
@@ -423,6 +425,8 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
                 return add_personal_key(&guest, &key, print_own);
             }
             if rotate {
+                // A running dungeon must learn the new key, or apps are locked out.
+                guest.state()?;
                 ssh::rotate(env)?;
             } else {
                 ssh::ensure_key(env)?;
