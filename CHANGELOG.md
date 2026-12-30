@@ -25,6 +25,10 @@
 - Two commands at the same time no longer undo each other's changes to a dungeon, such as a
   folder shared in one terminal while another was signing in. If both change the same thing, the
   second one says so and changes nothing.
+- `dungeon list` says in words whether each dungeon runs and how each folder is shared, as
+  `status` does. Engine and SSH port are in `dungeon status -v`.
+- `unshare`, `diff`, `apply` and `discard` accept the path of a folder that is both shared and
+  copied, and list the choices when they do not find yours.
 - `ssh` and `code` start a stopped dungeon. `dungeon -v --safe PATH` names the files left
   out of the copy.
 - SSH names include the computer, as in `dungeon-default.xps15`, so apps can use dungeons

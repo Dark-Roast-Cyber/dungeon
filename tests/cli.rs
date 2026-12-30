@@ -930,10 +930,16 @@ fn named_env_copy_is_isolated_persistent_and_removed_only_explicitly() {
     assert!(lines.contains(&ro_mount.as_str()), "{args}");
     assert!(!args.contains("dst=/workspace/lib,nosuid,nodev,readonly"));
 
-    assert!(
-        f.ok(&["list"])
-            .contains("work\tpodman\t127.0.0.1:42997\tapp(live) lib(copy) docs(readonly)")
+    let listed = f.ok(&["list"]);
+    let shares = format!(
+        "work  running, shares {} (read/write), {source} (safe copy), {source} as docs (read-only)\n",
+        f.work("app")
     );
+    assert_eq!(listed, shares);
+    // The folder is shared and copied; each command means the one it can act on.
+    assert!(f.ok(&["-e", "work", "diff", &source]).contains("lib"));
+    let unknown = f.err(&["-e", "work", "unshare", "nothing"]);
+    assert!(unknown.contains("It has: app, lib, docs"), "{unknown}");
     let status = f.ok(&["-e", "work", "status", "-v"]);
     assert!(status.contains("at /workspace/lib (safe copy)"), "{status}");
     assert!(
@@ -988,7 +994,7 @@ fn named_env_copy_is_isolated_persistent_and_removed_only_explicitly() {
     fs::write(copy.join("main.rs"), "guest edit").unwrap();
     assert!(env_dir.join("baselines/lib.json").is_file());
 
-    f.ok(&["-e", "work", "unshare", "docs"]);
+    f.ok(&["-e", "work", "unshare", &source]);
     fs::remove_dir_all(&lib).unwrap();
     f.ok(&["-e", "work", "recreate"]);
     assert!(f.read("create-args").lines().any(|l| l == copy_mount));
@@ -2404,6 +2410,8 @@ fn completion_offers_commands_dungeons_and_shared_folders() {
 #[test]
 fn incomplete_and_mistyped_commands_explain_themselves() {
     let f = Fixture::new();
+    assert!(f.ok(&["list"]).contains("no dungeons yet"));
+    assert!(f.err(&["network"]).contains("Create it with `dungeon`,"));
     f.init();
     for args in [
         &["share"][..],
@@ -2430,6 +2438,7 @@ fn incomplete_and_mistyped_commands_explain_themselves() {
     assert!(f.ok(&["status"]).starts_with("default: "));
     for (typed, meant) in [
         ("shar", "share"),
+        ("sahre", "share"),
         ("statsu", "status"),
         ("updaet", "update"),
     ] {

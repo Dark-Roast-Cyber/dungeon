@@ -179,7 +179,7 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
                  computer, importing your settings again leaves it out.",
             );
         }
-        if failed.is_empty() {
+        if failed.is_empty() && env.config.harnesses.contains(&Harness::Opencode) {
             ui::ok("no recent plugin problems in OpenCode");
         }
     }
@@ -193,30 +193,51 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
 }
 
 pub(super) fn list() -> Result<i32> {
-    for name in crate::env::list()? {
-        match Env::load(&name) {
-            Ok(env) => {
-                let projects: Vec<String> = env
-                    .config
-                    .projects
-                    .iter()
-                    .map(|p| format!("{}({})", p.name, p.mode.label()))
-                    .collect();
-                println!(
-                    "{name}\t{}\t127.0.0.1:{}\t{}",
-                    env.config.engine.program(),
-                    env.config.ssh_port,
-                    if projects.is_empty() {
-                        "nothing shared".into()
-                    } else {
-                        projects.join(" ")
-                    }
-                )
-            }
-            Err(e) => println!("{name}\tinvalid: {e}"),
-        }
+    let names = crate::env::list()?;
+    if names.is_empty() {
+        eprintln!("There are no dungeons yet. Create one with `dungeon`.");
     }
+    summaries("", &names);
     Ok(0)
+}
+
+/// Each dungeon on one line.
+fn summaries(indent: &str, names: &[String]) {
+    let width = names.iter().map(String::len).max().unwrap_or(0);
+    for name in names {
+        println!("{indent}{name:<width$}  {}", summary(name));
+    }
+}
+
+fn summary(name: &str) -> String {
+    let line = Env::load(name).and_then(|env| {
+        let state = match Guest::new(&env).state()?.0 {
+            State::Absent => "not started yet".to_string(),
+            State::Running => "running".into(),
+            State::Stopped => "stopped".into(),
+            State::Other(other) => other,
+        };
+        let shares: Vec<String> = env
+            .config
+            .projects
+            .iter()
+            .map(|p| {
+                let (path, mode) = (crate::paths::tilde(&p.path), p.mode.describe());
+                // Commands take this name; say it when the path does not.
+                if p.path.file_name().is_some_and(|f| f == p.name.as_str()) {
+                    format!("{path} ({mode})")
+                } else {
+                    format!("{path} as {} ({mode})", p.name)
+                }
+            })
+            .collect();
+        Ok(if shares.is_empty() {
+            format!("{state}, shares nothing")
+        } else {
+            format!("{state}, shares {}", shares.join(", "))
+        })
+    });
+    line.unwrap_or_else(|e| format!("not usable: {e}"))
 }
 
 /// What limits the dungeon, and whether the running guest really has it.
@@ -373,31 +394,7 @@ pub(super) fn other_dungeons(current: &str) -> Result<()> {
         return Ok(());
     }
     println!("\nOther dungeons (choose one with -d NAME):");
-    for name in others {
-        let line = Env::load(&name).and_then(|env| {
-            let state = match Guest::new(&env).state()?.0 {
-                State::Absent => "not started yet".to_string(),
-                State::Running => "running".into(),
-                State::Stopped => "stopped".into(),
-                State::Other(other) => other,
-            };
-            let shares: Vec<String> = env
-                .config
-                .projects
-                .iter()
-                .map(|p| crate::paths::tilde(&p.path))
-                .collect();
-            Ok(if shares.is_empty() {
-                state
-            } else {
-                format!("{state}, shares {}", shares.join(", "))
-            })
-        });
-        match line {
-            Ok(line) => println!("  {name:<8} {line}"),
-            Err(e) => println!("  {name:<8} not usable: {e}"),
-        }
-    }
+    summaries("  ", &others);
     Ok(())
 }
 

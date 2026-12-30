@@ -101,13 +101,14 @@ pub(super) fn share(
 
 pub(super) fn unshare(name: &str, target: &str) -> Result<i32> {
     let mut env = Env::load(name)?;
-    let index = match env.find_project(target) {
+    let index = match env.find_project(target, false) {
         Ok(index) => index,
         Err(e) => {
             // A folder below a shared one cannot be taken out of it.
             let parent = std::fs::canonicalize(target)
                 .ok()
-                .and_then(|path| env.sharing(&path).map(|p| crate::paths::tilde(&p.path)));
+                .and_then(|path| env.sharing(&path).filter(|p| p.path != path))
+                .map(|p| crate::paths::tilde(&p.path));
             return Err(match parent {
                 Some(parent) => Error::new(format!(
                     "{target} is inside {parent}, which is shared as a whole. Stop sharing {parent}, or keep agents from changing this part with {}",
@@ -143,7 +144,7 @@ pub(super) fn unshare(name: &str, target: &str) -> Result<i32> {
 
 /// The safe copy `target` names, for `discard`.
 pub(super) fn find_copy(env: &Env, target: &str) -> Result<usize> {
-    let index = env.find_project(target)?;
+    let index = env.find_project(target, true)?;
     let found = &env.config.projects[index];
     if found.mode != Mode::Copy {
         return Err(Error::new(format!(
@@ -299,7 +300,7 @@ pub(super) fn refresh_copy(env: &Env, project: &crate::env::Project) -> Result<(
 
 pub(super) fn write_back(env: &Env, target: &str, review: Review) -> Result<i32> {
     use std::io::IsTerminal;
-    let project = &env.config.projects[env.find_project(target)?];
+    let project = &env.config.projects[env.find_project(target, true)?];
     if project.mode != Mode::Copy {
         return Err(Error::new(format!(
             "{} is shared directly ({}), so there is no copy to compare or apply",
