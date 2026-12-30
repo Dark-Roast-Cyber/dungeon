@@ -207,7 +207,7 @@ fn document(path: &Path) -> bool {
 
 pub(crate) fn review(r: &Review<'_>) {
     section(r.title);
-    kv("From", crate::env::tilde(r.source));
+    kv("From", crate::paths::tilde(r.source));
     kv("To", r.destination);
     eprintln!();
     let total: u64 = r.files.iter().map(|(_, bytes)| bytes).sum();
@@ -427,7 +427,7 @@ fn build_step(line: &str) -> Option<(u32, u32)> {
     (n >= 1 && n <= m).then_some((n, m))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

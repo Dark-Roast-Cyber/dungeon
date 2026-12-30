@@ -1,34 +1,13 @@
 //! Command-line arguments and the everyday help text.
 
 use super::*;
+use crate::windows::inside;
+use clap::builder::{OsStringValueParser, TypedValueParser};
 
-/// The everyday commands. `dungeon help --all` lists everything.
-pub(super) const HELP: &str = "\
-A persistent container for your coding agents
-
-Usage: dungeon [PATH]        open your agent, here or in PATH
-
-  share PATH     share a folder with the dungeon (--read-only to protect it)
-  unshare PATH   stop sharing it
-  connect        use it from desktop apps, VS Code or another computer
-  status         what is running, shared and signed in
-  reload         restart it to apply changes
-  update         update the agents and the system
-  stop           stop it; everything is kept
-
-Safe mode, on a private copy of a folder:
-  dungeon --safe PATH, then: diff, apply or discard
-
-Options:
-  -d NAME        use another dungeon, with its own home and logins
-  --agent NAME   open opencode, claude or codex
-  -y, --yes      skip approval prompts; stopping running work still asks
-  -v, --verbose  show full build and install output
-
-Options of one command:  dungeon COMMAND --help
-Everything:              dungeon help --all
-Tab completion:          dungeon completion install
-";
+/// A file or folder; on Windows it may be typed the Windows way.
+fn path_argument() -> impl TypedValueParser<Value = PathBuf> {
+    OsStringValueParser::new().try_map(|text| inside::path_argument(text).map_err(Error::new))
+}
 
 #[derive(Parser)]
 #[command(
@@ -79,7 +58,7 @@ pub(super) struct Cli {
     #[arg(long)]
     pub(super) safe: bool,
     /// Folder to open; it is shared only when named here (or with `share`)
-    #[arg(value_hint = clap::ValueHint::DirPath)]
+    #[arg(value_hint = clap::ValueHint::DirPath, value_parser = path_argument())]
     pub(super) path: Option<PathBuf>,
     #[command(subcommand)]
     pub(super) command: Option<Cmd>,
@@ -100,6 +79,57 @@ pub(super) enum ConfigArg {
     None,
 }
 
+// Restrictions `init` can put on a new dungeon, all off by default. Not a doc
+// comment: clap would show it as the help of `init`.
+#[derive(Default, clap::Args)]
+pub(super) struct LimitArgs {
+    /// Most processes and threads it may run (default: the engine's own limit)
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(64..))]
+    pub(super) pids_limit: Option<u32>,
+    /// Keep agents from changing Git settings and hooks in shared folders, for
+    /// repositories you don't trust
+    #[arg(long)]
+    pub(super) git_guard: bool,
+    /// Keep programs in it from making containers or sandboxes of their own, which
+    /// exposes less of this computer's kernel. Codex's own sandbox stops working
+    #[arg(long)]
+    pub(super) no_nested_containers: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(super) enum Switch {
+    #[value(alias = "true", alias = "yes")]
+    On,
+    #[value(alias = "false", alias = "no")]
+    Off,
+}
+
+// Not a doc comment, as for `LimitArgs`.
+#[derive(clap::Args)]
+pub(super) struct NetworkArgs {
+    /// Servers on this computer. Those listening only on 127.0.0.1 are never reachable
+    #[arg(long, value_enum)]
+    pub(super) localhost: Option<Switch>,
+    /// Other devices near you: private, VPN (Tailscale) and link-local addresses
+    #[arg(long, value_enum)]
+    pub(super) local_network: Option<Switch>,
+    /// Everything else. Agents need it to work and to be installed
+    #[arg(long, value_enum)]
+    pub(super) internet: Option<Switch>,
+    /// Always allow an IPv4 address or range (repeatable)
+    #[arg(long, value_name = "ADDRESS")]
+    pub(super) allow: Vec<Range>,
+    /// Never allow an IPv4 address or range (repeatable)
+    #[arg(long, value_name = "ADDRESS")]
+    pub(super) block: Vec<Range>,
+    /// Take an address or range off both lists (repeatable)
+    #[arg(long, value_name = "ADDRESS")]
+    pub(super) remove: Vec<Range>,
+    /// Forget what was set for this dungeon, before applying the other options
+    #[arg(long)]
+    pub(super) reset: bool,
+}
+
 #[derive(Subcommand)]
 pub(super) enum Cmd {
     /// Share a folder with the dungeon, read/write unless --read-only
@@ -112,7 +142,7 @@ pub(super) enum Cmd {
     )]
     Share {
         /// Folder to share. Share it again to change its access
-        #[arg(value_hint = clap::ValueHint::DirPath)]
+        #[arg(value_hint = clap::ValueHint::DirPath, value_parser = path_argument())]
         path: PathBuf,
         /// Let the dungeon read the folder but not change it
         #[arg(long, alias = "readonly")]
@@ -127,14 +157,27 @@ pub(super) enum Cmd {
     /// Stop sharing a folder; its files are not touched
     #[command(arg_required_else_help = true)]
     Unshare {
-        /// Folder, or its name in `dungeon project list`
-        #[arg(add = ArgValueCandidates::new(shared_folders))]
+        /// Folder, or its name in `dungeon list`
+        #[arg(add = ArgValueCandidates::new(shared_folders), value_parser = inside::folder_argument)]
         path: String,
     },
+    /// Show or choose what the dungeon can reach on the network
+    #[command(
+        after_help = "Without options it shows the current settings. Changing them restarts the dungeon.\n\
+                      Blocked addresses win over allowed ones, and both win over the three settings.\n\n\
+                      Examples:\n\
+                      \x20 dungeon network --localhost off --local-network off    only the internet\n\
+                      \x20 dungeon network --allow 192.168.1.50                   that computer as well\n\
+                      \x20 dungeon network --block 203.0.113.0/24                 never these\n\
+                      \x20 dungeon network --reset                                as for every dungeon\n\n\
+                      This is for one dungeon. To limit all of them, use `dungeon config edit`."
+    )]
+    Network(NetworkArgs),
     /// Use this dungeon from apps and terminals on this or another computer
     #[command(
-        after_help = "Related: `dungeon tunnel PORT` reaches a server in the dungeon, `dungeon key`\n\
-                      manages SSH keys and `dungeon ssh-config` prints the SSH settings."
+        after_help = "Related: `dungeon ssh` opens a shell, `dungeon code` opens VS Code, `dungeon tunnel PORT`\n\
+                      reaches a server in the dungeon, and `dungeon key --add` allows your own SSH key.\n\
+                      `dungeon status -v` shows the SSH details for any other app."
     )]
     Connect {
         #[command(subcommand)]
@@ -228,7 +271,7 @@ pub(super) enum Cmd {
         #[arg(long, value_enum)]
         engine: Option<EngineChoice>,
         /// Folder to share read/write (repeatable)
-        #[arg(long = "project", value_name = "PATH")]
+        #[arg(long = "project", value_name = "PATH", value_parser = path_argument())]
         projects: Vec<PathBuf>,
         /// Use a custom image built FROM Dungeon's own image
         #[arg(long)]
@@ -236,17 +279,9 @@ pub(super) enum Cmd {
         /// Local port for SSH
         #[arg(long)]
         ssh_port: Option<u16>,
-        /// Most processes and threads it may run (default: the engine's own limit)
-        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(64..))]
-        pids_limit: Option<u32>,
-        /// Keep agents from changing Git settings and hooks in shared folders, for
-        /// repositories you don't trust
-        #[arg(long)]
-        git_guard: bool,
+        #[command(flatten)]
+        limits: LimitArgs,
     },
-    /// List shared folders and copies, or add and remove them without restarting
-    #[command(subcommand)]
-    Project(ProjectCmd),
     /// Copy your OpenCode settings into the dungeon, read-only, after a review
     #[command(
         arg_required_else_help = true,
@@ -276,7 +311,8 @@ pub(super) enum Cmd {
     Recreate,
     /// Show or change your default agent, default dungeon and start at boot
     #[command(after_help = "Examples:\n\
-                      \x20 dungeon config                  show your defaults\n\
+                      \x20 dungeon config                  show your settings\n\
+                      \x20 dungeon config edit             change any of them in one file\n\
                       \x20 dungeon config agent claude     what `dungeon` opens\n\
                       \x20 dungeon config default work     what commands use without -d")]
     Config {
@@ -341,10 +377,23 @@ pub(super) enum Cmd {
         #[arg(
             long,
             value_name = "FILE.pub",
+            value_parser = path_argument(),
             num_args = 0..=1,
             conflicts_with_all = ["rotate", "clear_extra"]
         )]
         add: Option<Option<PathBuf>>,
+        /// With --add: also let the key through this computer's SSH server, to this
+        /// dungeon only. `connect remote` uses this
+        #[arg(long, requires = "add")]
+        via_host: bool,
+        /// Revoke one additional key; `-` reads it from standard input
+        #[arg(
+            long,
+            value_name = "FILE.pub",
+            value_parser = path_argument(),
+            conflicts_with_all = ["rotate", "add", "clear_extra"]
+        )]
+        remove: Option<PathBuf>,
         /// Revoke all additional keys, keeping Dungeon's key
         #[arg(long, conflicts_with = "rotate")]
         clear_extra: bool,
@@ -372,12 +421,6 @@ pub(super) enum Cmd {
         #[arg(long)]
         local_port: Option<u16>,
     },
-    /// Use this computer's OpenCode UI with a temporary server in the dungeon
-    Attach {
-        /// Server port in the dungeon
-        #[arg(long, default_value_t = 4096)]
-        port: u16,
-    },
     /// Set up tab completion, or print it for your shell
     #[command(
         arg_required_else_help = true,
@@ -387,7 +430,7 @@ pub(super) enum Cmd {
     )]
     Completion {
         /// `install` sets it up; a shell name prints its script
-        #[arg(value_name = "ACTION", value_parser = ["install", "bash", "zsh", "fish"])]
+        #[arg(value_name = "ACTION", value_parser = ["install", "bash", "zsh", "fish", "powershell"])]
         shell: String,
         /// Install without asking
         #[arg(short = 'y', long)]
@@ -405,6 +448,9 @@ pub(super) enum Cmd {
 
 #[derive(Subcommand)]
 pub(super) enum ConfigCmd {
+    /// Open your settings file, made with every setting explained if there is none.
+    /// Without a terminal it only prints where the file is
+    Edit,
     /// Choose the agent `dungeon` opens
     #[command(arg_required_else_help = true)]
     Agent {
@@ -423,85 +469,26 @@ pub(super) enum ConfigCmd {
     Boot,
 }
 
-#[derive(Subcommand)]
-pub(super) enum ProjectCmd {
-    /// Share a folder at the next `dungeon reload`, read/write by default
-    #[command(arg_required_else_help = true)]
-    Add {
-        /// Folder to share
-        path: PathBuf,
-        /// Name for Dungeon commands (default: folder name)
-        #[arg(long)]
-        name: Option<String>,
-        /// Copy the folder once into private storage; agents write only the copy
-        #[arg(long, visible_alias = "safe", conflicts_with = "readonly")]
-        copy: bool,
-        /// Let the dungeon read the folder but not change it
-        #[arg(long)]
-        readonly: bool,
-    },
-    /// Stop sharing a folder, by name or path, at the next `dungeon reload`
-    #[command(arg_required_else_help = true)]
-    Remove {
-        /// Folder, or its name in `dungeon project list`
-        project: String,
-        /// Required for a copy: delete the copy and any changes in it
-        #[arg(long)]
-        delete_copy: bool,
-    },
-    /// List shared folders and safe copies
-    List,
-}
-
-#[derive(Subcommand)]
+/// Where the apps run. Without one, `connect` asks.
+#[derive(Clone, Copy, PartialEq, Eq, Subcommand)]
 pub(super) enum ConnectCmd {
-    /// Another computer: print one command to paste there. It sets up SSH through
+    /// Another computer: print one line to paste there. It sets up SSH through
     /// this host and shows how to open each agent
-    Remote,
+    Remote {
+        /// Print the setup script itself, which that line fetches and runs
+        #[arg(long)]
+        script: bool,
+        /// Instead, disconnect a computer: revoke its key and remove what was set up
+        #[arg(long)]
+        undo: bool,
+    },
     /// This computer: print one command that sets up SSH here and shows how to open
     /// each agent
-    Local,
-    /// Session: SSH shell in this terminal (same as `ssh`); extra arguments go to ssh
-    Ssh {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
+    Local {
+        /// Instead, remove this dungeon from the apps that were set up
+        #[arg(long)]
+        undo: bool,
     },
-    /// Session: OpenCode TUI in this terminal, attached over SSH (same as `attach`)
-    Attach {
-        /// Server port in the dungeon
-        #[arg(long, default_value_t = 4096)]
-        port: u16,
-    },
-    /// Setup: print an `ssh -F` line to paste into OpenCode Desktop on this computer
-    Opencode,
-    /// Setup: open VS Code Remote SSH, or show its setup without `code` (same as `code`)
-    Vscode {
-        /// Folder in the dungeon (default: the current shared folder)
-        path: Option<String>,
-    },
-    /// Setup: show details and an optional alias for other SSH clients
-    Info,
-    /// Setup (optional): allow your own Ed25519 key (same as `key --add`)
-    Key {
-        /// Public key file (default: choose from ~/.ssh)
-        #[arg(value_name = "FILE.pub")]
-        file: Option<PathBuf>,
-    },
-}
-
-impl From<Client> for ConnectCmd {
-    fn from(client: Client) -> Self {
-        match client {
-            Client::Remote => ConnectCmd::Remote,
-            Client::Local => ConnectCmd::Local,
-            Client::Opencode => ConnectCmd::Opencode,
-            Client::Attach => ConnectCmd::Attach { port: 4096 },
-            Client::Vscode => ConnectCmd::Vscode { path: None },
-            Client::Ssh => ConnectCmd::Ssh { args: vec![] },
-            Client::Info => ConnectCmd::Info,
-            Client::Key => ConnectCmd::Key { file: None },
-        }
-    }
 }
 
 #[derive(Subcommand)]

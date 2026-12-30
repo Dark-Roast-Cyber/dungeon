@@ -2,15 +2,18 @@
 //! Nothing here is read from a project checkout.
 
 use crate::engine::Engine;
+use crate::network::Network;
+use crate::paths::{
+    check_project_path, free_in_guest, guest_home, host_home, real_folder, root, safe_path_text,
+    user_home, write_private,
+};
+use crate::settings::{Limits, Settings};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 pub(crate) const SCHEMA: u32 = 3;
-/// Guest home in older dungeons, and wherever the host path cannot be used.
-const PLAIN_HOME: &str = "/home/dungeon";
 pub(crate) const GUEST_WORKSPACE: &str = "/workspace";
 
 /// How a project reaches the guest.
@@ -131,14 +134,6 @@ pub(crate) struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) image: Option<String>,
     pub(crate) ssh_port: u16,
-    /// Optional cap on guest processes and threads (`--pids-limit`). Absent:
-    /// the engine's own default applies.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) pids_limit: Option<u32>,
-    /// Keep live projects' `.git/config` and `.git/hooks` read-only in the guest
-    /// (`init --git-guard`). Off by default.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) git_guard: bool,
     #[serde(default)]
     pub(crate) projects: Vec<Project>,
     /// Reviewed top-level OpenCode entries mounted read-only from the private snapshot.
@@ -181,180 +176,13 @@ impl Config {
     }
 }
 
-/// A `dungeon connect` destination; also the `connect` value in `defaults.json`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Client {
-    Remote,
-    Local,
-    Ssh,
-    Attach,
-    Opencode,
-    Vscode,
-    Info,
-    Key,
-}
-
-impl Client {
-    /// What the `connect` menu offers; the others are named directly.
-    pub(crate) const MENU: [Client; 3] = [Client::Remote, Client::Local, Client::Ssh];
-
-    /// Menu answers besides the number; the first is the CLI name.
-    pub(crate) fn names(self) -> &'static [&'static str] {
-        match self {
-            Client::Remote => &["remote", "another"],
-            Client::Local => &["local", "this"],
-            Client::Ssh => &["ssh"],
-            Client::Attach => &["attach", "tui"],
-            Client::Opencode => &["opencode"],
-            Client::Vscode => &["vscode"],
-            Client::Info => &["info"],
-            Client::Key => &["key"],
-        }
-    }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Client::Remote => "Another computer",
-            Client::Local => "This computer",
-            Client::Ssh => "A shell in this terminal",
-            Client::Attach => "OpenCode on this computer, attached to the dungeon",
-            Client::Opencode => "OpenCode Desktop on this computer",
-            Client::Vscode => "VS Code on this computer",
-            Client::Info => "SSH details",
-            Client::Key => "Authorize your own SSH key",
-        }
-    }
-}
-/// User defaults in Dungeon's private `defaults.json`. `projects` holds
-/// overrides keyed by canonical host directory; the most specific one applies
-/// to that directory and everything below it. Values are data only.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Defaults {
-    /// Image for newly created dungeons; an existing dungeon's image never changes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) image: Option<String>,
-    /// Harness that `dungeon` opens.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) harness: Option<Harness>,
-    /// Additional harnesses installed with it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) harnesses: Vec<Harness>,
-    /// Client listed first (marked preferred) by `dungeon connect`; never launched automatically.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) connect: Option<Client>,
-    /// Dungeon selected without `-d` or `DUNGEON_ENV`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) dungeon: Option<String>,
-    /// Written by builds that asked about this once; read so their file still loads.
-    #[serde(default, skip_serializing)]
-    pub(crate) start_at_boot: Option<bool>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub(crate) projects: std::collections::BTreeMap<PathBuf, Defaults>,
-}
-
-impl Defaults {
-    /// Drop every selection of a destroyed dungeon, so plain `dungeon` does not
-    /// create it again. True when something changed.
-    pub(crate) fn forget(&mut self, name: &str) -> bool {
-        let mut changed = self.dungeon.take_if(|d| d == name).is_some();
-        self.projects.retain(|_, project| {
-            let forgot = project.forget(name);
-            changed |= forgot;
-            !forgot || serde_json::to_value(&*project).is_ok_and(|v| v != serde_json::json!({}))
-        });
-        changed
-    }
-
-    pub(crate) fn path() -> Result<PathBuf> {
-        Ok(root()?.join("defaults.json"))
-    }
-
-    pub(crate) fn load() -> Result<Self> {
-        let path = Self::path()?;
-        let defaults: Self = match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|e| Error::new(format!("{}: {e}", path.display())))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(e.into()),
-        };
-        let image = |d: &Defaults| {
-            d.dungeon.as_deref().map_or(Ok(()), validate_name)?;
-            d.image.as_deref().map_or(Ok(()), validate_image)
-        };
-        image(&defaults)?;
-        for (dir, project) in &defaults.projects {
-            if !dir.is_absolute() || !project.projects.is_empty() {
-                return Err(Error::new(format!(
-                    "{}: project key {} must be an absolute path without nested projects",
-                    path.display(),
-                    dir.display()
-                )));
-            }
-            image(project)?;
-        }
-        Ok(defaults)
-    }
-
-    pub(crate) fn save(&self) -> Result<()> {
-        let mut bytes = serde_json::to_vec_pretty(self)?;
-        bytes.push(b'\n');
-        write_private(&Self::path()?, &bytes)
-    }
-
-    /// The defaults with the most specific project override for `dir` applied.
-    pub(crate) fn resolve(&self, dir: Option<&Path>) -> Defaults {
-        let mut resolved = Defaults {
-            image: self.image.clone(),
-            harness: self.harness,
-            harnesses: self.harnesses.clone(),
-            connect: self.connect,
-            dungeon: self.dungeon.clone(),
-            start_at_boot: self.start_at_boot,
-            projects: Default::default(),
-        };
-        let found = dir.and_then(|dir| {
-            self.projects
-                .iter()
-                .filter(|(key, _)| dir.starts_with(key))
-                .max_by_key(|(key, _)| key.components().count())
-        });
-        if let Some((_, project)) = found {
-            resolved.image = project.image.clone().or(resolved.image);
-            resolved.harness = project.harness.or(resolved.harness);
-            resolved.connect = project.connect.or(resolved.connect);
-            resolved.dungeon = project.dungeon.clone().or(resolved.dungeon);
-            resolved.harnesses.extend(&project.harnesses);
-        }
-        resolved.harnesses.sort();
-        resolved.harnesses.dedup();
-        resolved
-    }
-}
-
+/// One dungeon: what Dungeon recorded about it, and the limits `config.toml` sets.
 pub(crate) struct Env {
     pub(crate) name: String,
     pub(crate) dir: PathBuf,
     pub(crate) config: Config,
-}
-
-pub(crate) fn home() -> Result<PathBuf> {
-    match std::env::var_os("HOME").map(PathBuf::from) {
-        Some(home) if home.is_absolute() => Ok(home),
-        _ => Err(Error::new("HOME must be an absolute path")),
-    }
-}
-
-pub(crate) fn config_home() -> Result<PathBuf> {
-    match std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from) {
-        Some(path) if path.is_absolute() => Ok(path),
-        _ => Ok(home()?.join(".config")),
-    }
-}
-
-pub(crate) fn root() -> Result<PathBuf> {
-    Ok(config_home()?.join("dungeon"))
+    pub(crate) network: Network,
+    pub(crate) limits: Limits,
 }
 
 pub(crate) fn validate_name(name: &str) -> Result<()> {
@@ -373,32 +201,22 @@ pub(crate) fn validate_name(name: &str) -> Result<()> {
     }
 }
 
-pub(crate) fn private_dir(path: &Path) -> Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(path)?;
-    Ok(())
-}
-
-/// Write a private file atomically within its directory.
-pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| Error::new("private file has no parent"))?;
-    private_dir(parent)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    file.write_all(bytes)?;
-    file.as_file().sync_all()?;
-    file.persist(path).map_err(|e| Error::new(e.to_string()))?;
-    Ok(())
-}
-
 impl Env {
     pub(crate) fn dir_for(name: &str) -> Result<PathBuf> {
         validate_name(name)?;
         Ok(root()?.join("envs").join(name))
+    }
+
+    /// With the limits `config.toml` has for it now.
+    pub(crate) fn new(name: &str, config: Config) -> Result<Self> {
+        let settings = Settings::load()?;
+        Ok(Self {
+            name: name.into(),
+            dir: Self::dir_for(name)?,
+            config,
+            network: settings.network(name),
+            limits: settings.limits(name),
+        })
     }
 
     pub(crate) fn load(name: &str) -> Result<Self> {
@@ -413,8 +231,21 @@ impl Env {
             }
             Err(e) => return Err(e.into()),
         };
-        let config: Config = serde_json::from_slice(&bytes)
-            .map_err(|e| Error::new(format!("{}: {e}", file.display())))?;
+        let config: Config = serde_json::from_slice(&bytes).map_err(|e| {
+            // Never released there, but not to be dropped silently either.
+            let moved = ["git_guard", "pids_limit", "no_nested_containers", "network"]
+                .iter()
+                .any(|key| e.to_string().contains(&format!("unknown field `{key}`")));
+            Error::new(format!(
+                "{}: {e}{}",
+                file.display(),
+                if moved {
+                    ". Remove it there and set it with `dungeon config edit` instead"
+                } else {
+                    ""
+                }
+            ))
+        })?;
         if config.schema != SCHEMA {
             return Err(Error::new(format!(
                 "{} has schema {}, expected {SCHEMA}; configurations from older Dungeon releases are not migrated",
@@ -422,11 +253,7 @@ impl Env {
                 config.schema
             )));
         }
-        let env = Self {
-            name: name.into(),
-            dir,
-            config,
-        };
+        let env = Self::new(name, config)?;
         env.validate()?;
         Ok(env)
     }
@@ -436,11 +263,7 @@ impl Env {
         if dir.join("config.json").exists() {
             return Err(Error::new(format!("dungeon {name:?} already exists")));
         }
-        let env = Self {
-            name: name.into(),
-            dir,
-            config,
-        };
+        let env = Self::new(name, config)?;
         env.validate()?;
         env.save()?;
         Ok(env)
@@ -451,6 +274,44 @@ impl Env {
         let mut bytes = serde_json::to_vec_pretty(&self.config)?;
         bytes.push(b'\n');
         write_private(&self.dir.join("config.json"), &bytes)
+    }
+
+    /// Refuse to go on with settings that were changed while this command waited for
+    /// an answer: it would undo them, and nobody was shown that.
+    pub(crate) fn check_current(&self) -> Result<()> {
+        let now = Self::load(&self.name)?;
+        if now.network == self.network
+            && now.limits == self.limits
+            && serde_json::to_value(&now.config)? == serde_json::to_value(&self.config)?
+        {
+            return Ok(());
+        }
+        Err(Error::new(format!(
+            "the settings of dungeon {:?} changed while this command ran, so it was not restarted. See what waits with {}",
+            self.name,
+            crate::cli::hint(&self.name, "status")
+        )))
+    }
+
+    /// Refuse to start with network limits the engine cannot keep. Not part of
+    /// loading: limits for every dungeon must not keep one from being deleted.
+    pub(crate) fn check_network(&self) -> Result<()> {
+        if self.network.is_open() || self.config.engine == Engine::Podman {
+            return Ok(());
+        }
+        // The command cannot take an address off the list for every dungeon.
+        let lift = if self.network.block.is_empty() && self.dir.exists() {
+            crate::cli::hint(
+                &self.name,
+                "network --localhost on --local-network on --internet on",
+            )
+        } else {
+            "`dungeon config edit`".into()
+        };
+        Err(Error::new(format!(
+            "network limits need Podman, and dungeon {:?} uses Docker, which has no way to keep them across restarts. Lift them for this dungeon with {lift}",
+            self.name
+        )))
     }
 
     fn validate(&self) -> Result<()> {
@@ -481,11 +342,21 @@ impl Env {
     /// worktrees work on both sides, otherwise at `/workspace/NAME`.
     pub(crate) fn guest_path(&self, project: &Project) -> String {
         self.mirrored(project)
-            .map_or_else(|| workspace_path(project), str::to_string)
+            .unwrap_or_else(|| workspace_path(project))
     }
 
-    fn mirrored<'a>(&self, project: &'a Project) -> Option<&'a str> {
+    fn mirrored(&self, project: &Project) -> Option<String> {
         let path = &project.path;
+        // The guest home is at another path than the Windows one, so the settings
+        // OpenCode reads need their place there by name.
+        if crate::windows::home().is_some()
+            && project.mode != Mode::Copy
+            && crate::import::source_dir()
+                .and_then(|dir| Ok(dir.canonicalize()?))
+                .is_ok_and(|dir| dir == *path)
+        {
+            return Some(crate::import::guest_dir());
+        }
         // A copy must not cover, or appear inside, another project's files.
         let overlaps = |other: &Project| {
             !std::ptr::eq(other, project)
@@ -500,14 +371,16 @@ impl Env {
         {
             return None;
         }
-        path.to_str().filter(|_| free_in_guest(path, &host_home()))
+        path.to_str()
+            .filter(|_| free_in_guest(path, &host_home()))
+            .map(str::to_string)
     }
 
     /// `~/PATH` names for a guest home at another path than the host's, as (path
     /// below home, target), so `~` paths match the host too. Hidden directories hold the guest's own
     /// settings, and a project inside another one is already reachable.
     fn home_links(&self) -> Vec<(String, String)> {
-        let home = host_home();
+        let home = user_home();
         if Path::new(guest_home()) == home {
             return vec![];
         }
@@ -522,7 +395,7 @@ impl Env {
                     .projects
                     .iter()
                     .any(|p| p.path != project.path && project.path.starts_with(&p.path));
-                (!below.starts_with('.') && !inside).then(|| (below.into(), target.into()))
+                (!below.starts_with('.') && !inside).then(|| (below.into(), target))
             })
             .collect()
     }
@@ -531,7 +404,7 @@ impl Env {
     pub(crate) fn guest_links(&self) -> Vec<String> {
         let workspace = self.config.projects.iter().filter_map(|project| {
             let target = self.mirrored(project)?;
-            Some((workspace_path(project), target.to_string()))
+            Some((workspace_path(project), target))
         });
         let home = self
             .home_links()
@@ -640,11 +513,7 @@ impl Env {
         name: Option<&str>,
         mode: Mode,
     ) -> Result<&Project> {
-        let path =
-            fs::canonicalize(path).map_err(|e| Error::new(format!("{}: {e}", path.display())))?;
-        if !path.is_dir() {
-            return Err(Error::new(format!("{} is not a folder", path.display())));
-        }
+        let path = real_folder(path)?;
         check_project_path(&path)?;
         // One live mount per host directory; copies of it may coexist under other names.
         if mode != Mode::Copy
@@ -699,7 +568,7 @@ impl Env {
                 "{target:?} is not shared with this dungeon"
             ))),
             _ => Err(Error::new(format!(
-                "{target:?} matches several shared folders or copies. Use its name from `dungeon project list`"
+                "{target:?} matches several shared folders or copies. Use its name from `dungeon list`"
             ))),
         }
     }
@@ -707,95 +576,6 @@ impl Env {
 
 pub(crate) fn workspace_path(project: &Project) -> String {
     format!("{GUEST_WORKSPACE}/{}", project.name)
-}
-
-/// A host path for display, with `~` for the home.
-pub(crate) fn tilde(path: &Path) -> String {
-    let text = match path.strip_prefix(host_home()) {
-        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
-        Ok(rest) => format!("~/{}", rest.display()),
-        Err(_) => path.display().to_string(),
-    };
-    crate::ui::clean(&text)
-}
-
-/// The host home as project paths spell it (they are canonical).
-fn host_home() -> PathBuf {
-    let home = home().unwrap_or_default();
-    fs::canonicalize(&home).unwrap_or(home)
-}
-
-/// The guest's home directory: the same path as the host's, so `~` means the
-/// same on both sides. Only the path is shared; the content is the guest's own.
-pub(crate) fn guest_home() -> &'static str {
-    static HOME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    HOME.get_or_init(|| home_in_guest(&host_home()))
-}
-
-fn home_in_guest(host_home: &Path) -> String {
-    let usable = |text: &&str| {
-        // It becomes part of the image recipe and of PATH.
-        text.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "/._-@+".contains(c))
-            && host_home.components().count() > 2
-            && ![
-                "/root",
-                "/workspace",
-                "/etc",
-                "/usr",
-                "/proc",
-                "/sys",
-                "/dev",
-                "/run",
-            ]
-            .iter()
-            .any(|system| host_home.starts_with(system))
-    };
-    host_home
-        .to_str()
-        .filter(usable)
-        .unwrap_or(PLAIN_HOME)
-        .to_string()
-}
-
-/// True when mounting at `path` hides nothing the guest system needs. In the
-/// guest home a named directory replaces the guest's own, except Dungeon's.
-fn free_in_guest(path: &Path, host_home: &Path) -> bool {
-    const SYSTEM: &[&str] = &[
-        "bin",
-        "boot",
-        "dev",
-        "etc",
-        "lib",
-        "lib32",
-        "lib64",
-        "libx32",
-        "proc",
-        "root",
-        "run",
-        "sbin",
-        "sys",
-        "tmp",
-        "usr",
-        "var",
-        "workspace",
-    ];
-    let guest_home = home_in_guest(host_home);
-    let guest_home = Path::new(&guest_home);
-    if guest_home.starts_with(path) {
-        return false;
-    }
-    if path.starts_with(guest_home) {
-        return guest_home == host_home && !path.starts_with(guest_home.join(".dungeon"));
-    }
-    if path.starts_with(PLAIN_HOME) {
-        return false;
-    }
-    let top = path.components().nth(1).map(|c| c.as_os_str());
-    let system = top.is_none_or(|top| SYSTEM.iter().any(|name| top == *name));
-    let in_home = host_home.components().count() > 1 && path.starts_with(host_home);
-    // Some hosts keep homes in /var/home; /root is the guest's own.
-    !system || (in_home && !path.starts_with("/root"))
 }
 
 fn validate_project_name(name: &str) -> Result<()> {
@@ -824,88 +604,6 @@ pub(crate) fn validate_image(image: &str) -> Result<()> {
         return Err(Error::new(format!("invalid image reference {image:?}")));
     }
     Ok(())
-}
-
-/// Text that can be passed safely inside an engine `--mount` value.
-pub(crate) fn safe_path_text(text: &str) -> bool {
-    !text.is_empty() && !text.chars().any(|c| c.is_control() || c == ',' || c == '"')
-}
-
-/// Projects are explicit live directories. Refuse the host home, its ancestors,
-/// and Dungeon's own private state so a project cannot become host-home sharing.
-pub(crate) fn check_project_path(path: &Path) -> Result<()> {
-    let text = path.to_str().filter(|t| safe_path_text(t)).ok_or_else(|| {
-        Error::new(format!(
-            "{} cannot be shared: its path has a comma, quote or unusual character",
-            path.display()
-        ))
-    })?;
-    let shown = tilde(path);
-    if !path.is_absolute() || text == "/" {
-        return Err(Error::new(format!(
-            "{shown} cannot be shared; name a folder inside it"
-        )));
-    }
-    let home = home()?;
-    if home.starts_with(path) {
-        return Err(Error::new(format!(
-            "{shown} cannot be shared: that would give agents your whole home. Share a folder inside it"
-        )));
-    }
-    // Project paths are canonical, so a login directory that is a link, as with
-    // dotfiles kept elsewhere, is compared at its real place too.
-    let places = |dir: PathBuf| fs::canonicalize(&dir).into_iter().chain([dir]);
-    if places(root()?).any(|root| path.starts_with(&root) || root.starts_with(path)) {
-        return Err(Error::new(format!(
-            "{shown} cannot be shared: it holds Dungeon's own settings and keys"
-        )));
-    }
-    // Refused with everything below and above them: logins, keys and databases.
-    const PRIVATE: &[&str] = &[
-        ".ssh",
-        ".gnupg",
-        ".aws",
-        ".docker",
-        ".kube",
-        ".cache",
-        ".config/gh",
-        ".config/gcloud",
-        ".config/containers",
-        ".local/bin",
-        ".local/lib",
-        ".local/share/opencode",
-        ".local/share/containers",
-        ".local/share/keyrings",
-        ".local/state/opencode",
-    ];
-    // These hold logins themselves; directories below them can be shared.
-    const LOGINS: &[&str] = &[".claude", ".codex"];
-    let homes = [home.clone(), host_home()];
-    let refused = homes.iter().any(|home| {
-        PRIVATE
-            .iter()
-            .flat_map(|dir| places(home.join(dir)))
-            .any(|dir| path.starts_with(&dir) || dir.starts_with(path))
-            || LOGINS
-                .iter()
-                .flat_map(|dir| places(home.join(dir)))
-                .any(|dir| dir.starts_with(path))
-    });
-    if refused {
-        return Err(Error::new(format!(
-            "{shown} cannot be shared: it holds logins, keys or program data. Share only the settings folder you need, such as ~/.config/opencode"
-        )));
-    }
-    Ok(())
-}
-
-/// True for a directory of settings, such as `~/.config/opencode`, that programs
-/// on the host load.
-pub(crate) fn is_settings(path: &Path) -> bool {
-    path.strip_prefix(host_home())
-        .ok()
-        .and_then(|rest| rest.to_str())
-        .is_some_and(|rest| rest.starts_with('.'))
 }
 
 pub(crate) fn list() -> Result<Vec<String>> {
@@ -958,8 +656,6 @@ mod tests {
                 engine: Engine::Podman,
                 image: None,
                 ssh_port: 42022,
-                pids_limit: None,
-                git_guard: false,
                 projects,
                 opencode_import: vec![],
                 opencode_config: None,
@@ -967,53 +663,8 @@ mod tests {
                 auth_setup: vec![],
                 connect_offered: false,
             },
-        }
-    }
-
-    #[test]
-    fn defaults_apply_the_most_specific_project_override() {
-        let d: Defaults = serde_json::from_str(
-            r#"{"image":"localhost/base:1","harness":"opencode","harnesses":["codex"],
-                "projects":{"/src":{"harness":"claude"},
-                            "/src/app":{"image":"localhost/app:1","harnesses":["claude"]}}}"#,
-        )
-        .unwrap();
-        let app = d.resolve(Some(Path::new("/src/app/sub")));
-        assert_eq!(app.image.as_deref(), Some("localhost/app:1"));
-        assert_eq!(app.harness, Some(Harness::Opencode));
-        assert_eq!(app.harnesses, [Harness::Claude, Harness::Codex]);
-        assert_eq!(
-            d.resolve(Some(Path::new("/src/lib"))).harness,
-            Some(Harness::Claude)
-        );
-        assert_eq!(d.resolve(Some(Path::new("/srcx"))), d.resolve(None));
-        assert!(serde_json::from_str::<Defaults>(r#"{"command":"x"}"#).is_err());
-    }
-
-    #[test]
-    fn preferred_connect_client_follows_project_precedence() {
-        use clap::ValueEnum;
-        let d: Defaults = serde_json::from_str(
-            r#"{"connect":"ssh","projects":{"/src":{"connect":"vscode"},"/src/app":{}}}"#,
-        )
-        .unwrap();
-        assert_eq!(d.resolve(None).connect, Some(Client::Ssh));
-        assert_eq!(
-            d.resolve(Some(Path::new("/src/lib"))).connect,
-            Some(Client::Vscode)
-        );
-        assert_eq!(
-            d.resolve(Some(Path::new("/src/app"))).connect,
-            Some(Client::Ssh)
-        );
-        assert!(serde_json::from_str::<Defaults>(r#"{"connect":"browser"}"#).is_err());
-        for client in Client::value_variants() {
-            let name = client.to_possible_value().unwrap();
-            assert_eq!(name.get_name(), client.names()[0]);
-            assert_eq!(
-                serde_json::to_string(&client).unwrap(),
-                format!("\"{}\"", client.names()[0])
-            );
+            network: Default::default(),
+            limits: Default::default(),
         }
     }
 
@@ -1075,22 +726,7 @@ mod tests {
     }
 
     #[test]
-    fn projects_keep_their_host_path_unless_it_hides_guest_files() {
-        let free = |path: &str, home: &str| free_in_guest(Path::new(path), Path::new(home));
-        assert!(free("/home/me/src/app", "/home/me"));
-        assert!(free("/srv/app", "/home/me"));
-        assert!(free("/var/home/me/app", "/var/home/me"));
-        for path in ["/usr/src/app", "/etc/app", "/tmp/app", "/var/lib/app"] {
-            assert!(!free(path, "/home/me"), "{path}");
-        }
-        assert!(!free("/root/app", "/root"));
-        assert!(!free("/home/dungeon/app", "/home/me"));
-        // In the guest home a named directory wins, except over Dungeon's own.
-        assert!(free("/home/me/.config/opencode", "/home/me"));
-        assert!(!free("/home/me/.dungeon", "/home/me"));
-        assert!(!free("/home/me", "/home/me"));
-
-        // A copy keeps the host path only while it cannot be taken for live files.
+    fn a_copy_keeps_the_host_path_unless_it_could_be_taken_for_live_files() {
         let alone = env(vec![project("/src/app", "scratch", Mode::Copy)]);
         assert_eq!(alone.guest_path(&alone.config.projects[0]), "/src/app");
         for live in ["/src/app", "/src", "/src/app/sub"] {
@@ -1104,25 +740,6 @@ mod tests {
                 "{live}"
             );
             assert_eq!(e.guest_path(&e.config.projects[1]), live);
-        }
-    }
-
-    #[test]
-    fn guest_home_has_the_host_path_when_an_image_can_use_it() {
-        let at = |home: &str| home_in_guest(Path::new(home));
-        for home in ["/home/me", "/var/home/me", "/Users/me.x"] {
-            assert_eq!(at(home), home);
-        }
-        for home in [
-            "/",
-            "/data",
-            "/root",
-            "/root/x",
-            "/usr/me",
-            "/home/a b",
-            "/home/$x",
-        ] {
-            assert_eq!(at(home), PLAIN_HOME, "{home}");
         }
     }
 
@@ -1141,11 +758,7 @@ mod tests {
     }
 
     #[test]
-    fn mount_unsafe_text_and_images_are_refused() {
-        assert!(!safe_path_text("/a,b"));
-        assert!(!safe_path_text("/a\nb"));
-        assert!(!safe_path_text("/a\"b"));
-        assert!(safe_path_text("/a b/c:d"));
+    fn unusable_image_names_are_refused() {
         assert!(validate_image("localhost/dungeon-guest:0.4.0").is_ok());
         assert!(validate_image("--privileged").is_err());
         assert!(validate_image("a b").is_err());

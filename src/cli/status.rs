@@ -47,11 +47,11 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
             "Install the OpenSSH client.",
         );
     }
-    match Defaults::load() {
-        Ok(_) => ui::ok("your defaults can be read"),
+    match Settings::load() {
+        Ok(_) => ui::ok("your settings can be read"),
         Err(e) => check(&mut problems, false, &e.to_string(), ""),
     }
-    if remote_session() {
+    if remote_session() && crate::windows::home().is_none() {
         ui::note(&format!(
             "you are connected over SSH. To use apps on the computer you are at, run {}.\n  \
              Signing in with a browser there takes an extra step, which `dungeon login` explains.",
@@ -85,7 +85,7 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
         }
     };
     ui::ok(&format!("{} works", env.config.engine.program()));
-    match crate::engine::boot_missing(env.config.engine) {
+    match crate::boot::missing(env.config.engine) {
         Some(missing) if missing.is_empty() => {
             ui::ok("dungeons you leave running start again after a reboot");
         }
@@ -102,7 +102,7 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
             source.is_dir(),
             &format!(
                 "{} exists ({})",
-                crate::env::tilde(&project.path),
+                crate::paths::tilde(&project.path),
                 project.mode.access()
             ),
             &format!(
@@ -175,8 +175,8 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
                 &mut problems,
                 false,
                 &format!("OpenCode in the dungeon could not load the plugin {file}{looping}"),
-                "It probably needs a file or package that is only on this computer. Importing your\n    \
-                 settings again leaves such plugins out. OpenCode's log in the dungeon has details.",
+                "OpenCode's log in the dungeon says why. If it needs a file that is only on this\n    \
+                 computer, importing your settings again leaves it out.",
             );
         }
         if failed.is_empty() {
@@ -207,7 +207,7 @@ pub(super) fn list() -> Result<i32> {
                     env.config.engine.program(),
                     env.config.ssh_port,
                     if projects.is_empty() {
-                        "no projects".into()
+                        "nothing shared".into()
                     } else {
                         projects.join(" ")
                     }
@@ -217,6 +217,28 @@ pub(super) fn list() -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+/// What limits the dungeon, and whether the running guest really has it.
+fn limits(guest: &Guest<'_>, running: bool) -> Result<Vec<(&'static str, String)>> {
+    let env = guest.env;
+    let mut rows = vec![];
+    if !env.network.is_open() {
+        let mut text = env.network.describe();
+        if running && !guest.network_limited()? {
+            let fix = hint(&env.name, "reload");
+            text.push_str(&format!(" (not in effect; fix it with {fix})"));
+        }
+        rows.push(("Network", text));
+    }
+    if env.limits.no_nested_containers {
+        let mut text = String::from("no containers or sandboxes of its own");
+        if running && !guest.nesting_blocked() {
+            text.push_str(" (not in effect)");
+        }
+        rows.push(("Limits", text));
+    }
+    Ok(rows)
 }
 
 /// One line per fact, then the one next step that matters most.
@@ -243,18 +265,21 @@ pub(super) fn status(guest: &Guest<'_>) -> Result<i32> {
                 format!("safe copy, {} to review", ui::count(count, "change"))
             }
             (Mode::Copy, Some(_)) => "safe copy, no changes to apply".into(),
-            (Mode::Live, _) if crate::env::is_settings(&project.path) => {
+            (Mode::Live, _) if crate::paths::is_settings(&project.path) => {
                 "read/write, also used by your own programs".into()
             }
             (mode, _) => mode.access().to_string(),
         };
         row(
             if i == 0 { "Shares" } else { "" },
-            &format!("{} ({detail})", crate::env::tilde(&project.path)),
+            &format!("{} ({detail})", crate::paths::tilde(&project.path)),
         );
     }
     if env.config.projects.is_empty() {
         row("Shares", "nothing");
+    }
+    for (label, text) in limits(guest, running)? {
+        row(label, &text);
     }
     let mut sign_in = None;
     let mut reachable = true;
@@ -282,12 +307,13 @@ pub(super) fn status(guest: &Guest<'_>) -> Result<i32> {
                 agents.join(", ")
             },
         );
+        ssh::ensure_name(env)?;
         reachable = ssh::config_path(env).exists() && ssh::reachable(env);
         row(
             "SSH",
             &format!(
                 "{}, port {} on this computer only{}",
-                ssh::alias(env),
+                ssh::name(env),
                 env.config.ssh_port,
                 if reachable { "" } else { " (not reachable)" }
             ),
@@ -359,7 +385,7 @@ pub(super) fn other_dungeons(current: &str) -> Result<()> {
                 .config
                 .projects
                 .iter()
-                .map(|p| crate::env::tilde(&p.path))
+                .map(|p| crate::paths::tilde(&p.path))
                 .collect();
             Ok(if shares.is_empty() {
                 state
@@ -429,6 +455,22 @@ pub(super) fn probe(guest: &Guest<'_>) -> Vec<(Harness, String, String)> {
         .collect()
 }
 
+/// What an app on this computer needs to connect without the set-up of `connect local`.
+fn ssh_details(env: &Env) {
+    println!(
+        "             user dungeon, key file {}",
+        ssh::key_path(env).display()
+    );
+    if let Some(pin) = ssh::host_fingerprint(env) {
+        println!("             host key {pin}");
+    }
+    if let Some(config) =
+        shell_path(&ssh::config_path(env)).filter(|_| ssh::config_path(env).exists())
+    {
+        println!("             ssh -F {config} {}", ssh::name(env));
+    }
+}
+
 pub(super) fn status_details(guest: &Guest<'_>) -> Result<i32> {
     let env = guest.env;
     let (state, spec) = guest.state()?;
@@ -493,6 +535,9 @@ pub(super) fn status_details(guest: &Guest<'_>) -> Result<i32> {
             project.mode.describe()
         );
     }
+    for (label, text) in limits(guest, state == State::Running)? {
+        println!("{label:<12} {text}");
+    }
     let imported = if env.config.opencode_import.is_empty() {
         "nothing copied in".to_string()
     } else {
@@ -513,6 +558,9 @@ pub(super) fn status_details(guest: &Guest<'_>) -> Result<i32> {
         env.config.ssh_port,
         ui::count(extra, "key")
     );
+    if crate::windows::home().is_none() {
+        ssh_details(env);
+    }
     if state != State::Running {
         return Ok(0);
     }

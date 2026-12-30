@@ -3,7 +3,8 @@
 //! Credentials, native databases and session state are never selected; guest
 //! login and preferences stay guest-owned. Nothing is written back to the host.
 
-use crate::env::{Env, config_home, private_dir};
+use crate::env::Env;
+use crate::paths::{config_home, private_dir};
 use crate::{Error, Result, ui};
 use std::fs;
 use std::io::BufRead;
@@ -47,7 +48,7 @@ pub(crate) fn snapshot_dir(env: &Env) -> PathBuf {
 
 /// OpenCode's configuration directory in the guest.
 pub(crate) fn guest_dir() -> String {
-    format!("{}/.config/opencode", crate::env::guest_home())
+    format!("{}/.config/opencode", crate::paths::guest_home())
 }
 
 /// The guest uses a shared host directory, so there is nothing to import.
@@ -75,7 +76,10 @@ pub(crate) fn unloadable(env: &Env) -> Vec<String> {
 }
 
 pub(crate) fn source_dir() -> Result<PathBuf> {
-    Ok(config_home()?.join("opencode"))
+    Ok(match crate::windows::home() {
+        Some(home) => home.join(".config/opencode"),
+        None => config_home()?.join("opencode"),
+    })
 }
 
 /// Names that are never copied, wherever they appear.
@@ -121,7 +125,7 @@ impl Selection {
     /// is not shared with the guest. OpenCode would retry loading it forever.
     /// Only literal imports are found; nothing is executed.
     fn leave_out_broken(&mut self, source: &Path, env: &Env) -> Result<()> {
-        let home = crate::env::home()?;
+        let home = crate::paths::user_home();
         let mut broken = std::collections::BTreeMap::new();
         for (rel, _) in &self.files {
             let mut parts = rel.components();
@@ -298,13 +302,10 @@ fn copy(source: &Path, selection: &Selection, staging: &Path) -> Result<()> {
                 rel.display()
             )));
         }
-        crate::env::write_private(&target, &bytes)?;
+        crate::paths::write_private(&target, &bytes)?;
         if executable {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&target, fs::Permissions::from_mode(0o700))?;
-            }
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o700))?;
         }
     }
     Ok(())
@@ -319,6 +320,7 @@ fn read_no_follow(root: &Path, rel: &Path) -> Result<Vec<u8>> {
 fn read_with_mode(root: &Path, rel: &Path) -> Result<(Vec<u8>, bool)> {
     use crate::copy::{fd_path, open_dir, open_file};
     use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
     let mut parent = open_dir(root)?;
     for part in rel.parent().expect("selected relative file").iter() {
         parent = open_dir(&fd_path(&parent).join(part))?;
@@ -332,11 +334,7 @@ fn read_with_mode(root: &Path, rel: &Path) -> Result<(Vec<u8>, bool)> {
     }
     let mut bytes = Vec::new();
     file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
-    #[cfg(unix)]
-    let executable = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o100 != 0;
-    #[cfg(not(unix))]
-    let executable = false;
-    Ok((bytes, executable))
+    Ok((bytes, meta.permissions().mode() & 0o100 != 0))
 }
 
 pub(crate) fn confirm(prompt: &str) -> Result<bool> {
@@ -572,7 +570,7 @@ pub(crate) fn remove(env: &mut Env) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

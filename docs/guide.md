@@ -44,7 +44,56 @@ dungeon -d untrusted init --git-guard
 
 Agents can still commit, branch, fetch and push. `git remote add` and local `git config` run
 on the host. See [what it covers](../SECURITY.md#git-in-live-projects). `init --pids-limit N`
-also caps how many processes the dungeon may run.
+also caps how many processes the dungeon may run. To set either for an existing dungeon or for
+all of them, see [settings](#settings).
+
+### Exposing less of your computer's kernel
+
+A dungeon shares your computer's kernel. With Podman, programs in it can make containers and
+sandboxes of their own, which opens more of that kernel to them. If you don't need that:
+
+```sh
+dungeon -d untrusted init --no-nested-containers
+```
+
+For an existing dungeon, set `no_nested_containers = true` with
+[`dungeon config edit`](#settings) and run `dungeon -d NAME reload`. `dungeon status` shows
+whether it is in effect.
+
+It is off by default because some programs need it. **Codex cannot run commands** until you turn
+its own sandbox off, for example with `codex --sandbox danger-full-access`; the dungeon
+is then all that contains it. Podman or Docker inside the dungeon stops working too. Docker dungeons have
+this limit anyway. See [what it does](../SECURITY.md#nested-containers).
+
+## Limit the network
+
+A dungeon can reach what your computer can: the internet, your local network and servers on
+this computer. With Podman you can turn each off:
+
+```sh
+dungeon network                                        # show the settings
+dungeon network --localhost off --local-network off    # only the internet
+dungeon network --allow 192.168.1.50                   # but this one, always
+dungeon network --block 203.0.113.0/24                 # and these never
+dungeon network --remove 192.168.1.50                  # take it off its list
+dungeon network --reset                                # as for every dungeon
+```
+
+A change restarts the dungeon. If work is running, Dungeon asks first or waits for the next
+`dungeon reload`. `dungeon status` shows the limits. To limit a dungeon before it first starts, run
+`dungeon -d NAME network ...` with a new name.
+
+- **localhost** means servers on this computer, at `host.containers.internal` in the dungeon. A
+  server must listen on more than `127.0.0.1`: for Ollama, set `OLLAMA_HOST=0.0.0.0`, which
+  also opens it to your local network unless a firewall stops that.
+- **internet off** also stops agents from being installed, updated, signed in and, unless their
+  model runs somewhere the dungeon can reach, from working. Names such as `example.com` stop working
+  unless you allow a DNS server's address.
+- Lists take IPv4 addresses and ranges, not names. A dungeon with limits has no IPv6.
+- Connecting to the dungeon, with `ssh`, `connect` or `tunnel`, works whatever the limits.
+
+These commands are for one dungeon. To limit all of them, use [`dungeon config edit`](#settings).
+Docker dungeons cannot be limited. See [what this does not stop](../SECURITY.md#network-limits).
 
 ## Safe mode
 
@@ -67,18 +116,18 @@ applying. `diff`, `apply` and `discard` take a copy name when a dungeon has
 more than one. Copies made before this release have no recorded starting point and
 cannot be applied.
 
-`dungeon project add PATH --safe --name scratch` adds a copy without opening it or
-restarting. Run `dungeon reload` to apply it.
-
 ## Connect apps and other computers
 
-Every app connects the same way: over SSH, using the name `dungeon-NAME`. Set
-that up once per computer:
+Every app connects the same way: over SSH. The name says which dungeon and
+which computer it is on, `dungeon-NAME.COMPUTER`: `dungeon-work.xps15` is the dungeon `work`
+on the computer `xps15`. So you can use dungeons on several computers side by side. The
+prompt inside shows both too, as `dungeon-work-xps15`. Set the name up once per computer
+you connect from:
 
 ```sh
-dungeon -d work connect          # choose: another computer, this one, or a shell
-dungeon -d work connect remote   # print one command to paste on another computer
-dungeon -d work connect local    # the same for this computer
+dungeon -d work connect          # choose: another computer or this one
+dungeon -d work connect remote   # print one line to paste on another computer
+dungeon -d work connect local    # print a block to paste on this computer
 ```
 
 The pasted command sets up SSH, tests it and lists how to open each agent in
@@ -90,7 +139,7 @@ this dungeon. `dungeon` offers it once when you first open a dungeon.
 | Claude Desktop | Code tab, environment menu, **Add SSH connection** | Nothing: it installs Claude Code and signs in itself |
 | ChatGPT Desktop | **Settings > Connections** | Codex, signed in |
 | VS Code | Remote - SSH | Nothing |
-| OpenCode, Claude Code or Codex in a terminal | `ssh -t dungeon-work dungeon-session claude ~/src/app` | That agent, signed in |
+| OpenCode, Claude Code or Codex in a terminal | `ssh -t dungeon-work.xps15 dungeon-session claude ~/src/app` | That agent, signed in |
 
 Dungeon has not been tested with Claude Desktop or ChatGPT Desktop yet. Claude
 Desktop from the Microsoft Store may not support the jump host this uses.
@@ -107,63 +156,71 @@ hold Shift while selecting to use its own selection. Pasting images isn't
 supported this way; use a desktop app. tmux shows no status bar and has no prefix key.
 Put your own settings in `~/.tmux.conf` in the dungeon.
 
-On another computer (macOS, Linux, or Git Bash on Windows), the command:
+On another computer (macOS, Linux, or Git Bash on Windows), the line fetches a setup
+script from this host over SSH and runs it. To read the script first, run
+`dungeon connect remote --script` here. The script:
 
-1. sends that computer's Ed25519 public key to the dungeon through this host's
-   SSH server, creating a key there first if it has none,
-2. writes `dungeon-NAME.conf` and `dungeon-NAME.known_hosts` in its `~/.ssh` and
-   adds one `Include` line to `~/.ssh/config`.
+1. makes an SSH key there for this dungeon only, `~/.ssh/dungeon-NAME.COMPUTER.key`. It
+   has no passphrase, because desktop apps cannot type one,
+2. sends the public half here with your normal login. The dungeon accepts it, and one line
+   in `~/.ssh/authorized_keys` lets it through this host's SSH server to that dungeon. The
+   key cannot open a shell, run commands, copy files or reach anything else on this host,
+3. writes `dungeon-NAME.COMPUTER.conf` and `.known_hosts` in its `~/.ssh`, adds one
+   `Include` line to `~/.ssh/config` and tests the login,
+4. offers to set up the desktop apps it finds, and changes nothing unless you type `yes`:
+
+   | App | What it does |
+   | --- | --- |
+   | Claude Desktop | Adds the connection to `~/.claude/settings.json`, after saving a copy as `settings.json.before-dungeon` |
+   | VS Code | Installs the Remote - SSH extension if it is missing |
+   | OpenCode Desktop | Copies the name, for you to paste under **Add SSH server** |
+   | ChatGPT Desktop | Nothing: it lists the name under **Settings > Connections**, where you turn it on |
+
+The offer lists only apps that are installed and still need something. To add one later:
+
+1. Install [Claude Desktop](https://claude.com/download) or
+   [VS Code](https://code.visualstudio.com/download). Open Claude once. For VS Code, check
+   that `code --version` works in a terminal.
+2. Paste the same line again and type `yes`.
+
+If that computer already uses the name for a dungeon elsewhere, it stops and says so.
+On the dungeon's own computer the short `dungeon-NAME` works as well.
 
 It tries this host's DNS name first, if it has one that resolves back to it, and
 then its IP address. The dungeon's own SSH port stays on host loopback. Running it again is safe,
-and refreshes the port and host key. To undo it, delete the two files there and run
-`dungeon -d NAME key --clear-extra` here, which revokes every added key.
+and refreshes the port and host key.
 
-Other destinations, usable in scripts:
+To disconnect a computer, run `dungeon -d NAME connect remote --undo` here and paste its
+line there. It revokes the key and removes what was set up. `key --clear-extra` and
+`destroy` here also revoke the keys of all connected computers.
+
+Computers connected before this version used their own SSH key, which may open your whole
+account here. Paste the new line on them, then run `key --clear-extra` here, paste the line
+once more, and remove their old lines from `~/.ssh/authorized_keys` if you added any.
+
+Connecting starts the dungeon if needed. It never shares folders or signs in to a
+provider. If the dungeon does not exist, `dungeon connect` on a terminal offers to create
+an empty one.
+
+### SSH details
 
 ```sh
-dungeon -d work connect ssh             # SSH shell (same as `ssh`)
-dungeon -d work connect attach          # OpenCode TUI attached over SSH (same as `attach`)
-dungeon -d work connect opencode        # `ssh -F` line for OpenCode Desktop on this computer
-dungeon -d work connect vscode          # Open VS Code Remote SSH (same as `code`)
-dungeon -d work connect info            # SSH details
-dungeon -d work connect key [FILE.pub]  # Authorize your own Ed25519 key (same as `key --add`)
+dungeon -d work ssh                      # a shell, or: dungeon -d work ssh -- uname -a
+dungeon -d work code                     # open VS Code in the shared folder you are in
+dungeon -d work status -v                # address, key file, host key and an `ssh -F` line
 ```
 
-Connecting starts the configured dungeon if needed. `connect key` can save a key
-while the dungeon is stopped; the next `up` installs it. Connecting never adds projects
-or signs in to a provider. On a terminal, the menu can create a missing dungeon
-after you type `yes`. The new dungeon has no shared projects and its own generated
-key. Named destinations refuse a missing dungeon.
+To use OpenCode Desktop on this computer without changing `~/.ssh`, paste the `ssh -F` line
+from `status -v` into its "Host or SSH command" field. That line uses Dungeon's key and
+pinned host key and leaves your SSH agent out, which avoids the "Too many authentication
+failures" of a plain `ssh -p PORT dungeon@127.0.0.1`.
 
-`connect opencode` prints only `ssh -F …/envs/work/ssh_config dungeon-work` on
-stdout, so you can pipe it to a clipboard tool, for example
-`dungeon -d work connect opencode | wl-copy`. Paste it into OpenCode Desktop's
-"Host or SSH command" field; `dungeon-work` is a suggested server name. The line
-uses Dungeon's key and pinned host key and disables your SSH agent. This avoids
-"Too many authentication failures" from a plain `ssh -p PORT dungeon@127.0.0.1`.
-Dungeon doesn't register the server. If a client won't accept `-F`, run
-`connect info`. It prints the host, port, user, key file and pinned host-key
-fingerprint, plus an optional `Include` alias.
+`dungeon code` needs VS Code's `code` command and the Remote - SSH extension. Then add the
+line below, or set the extension's **Remote.SSH: Config File** setting to
+`~/.config/dungeon/ssh_config`.
 
-`connect key` shows the same fields for your own key, with the private key path
-inferred from the `.pub` name and a self-contained `ssh` test command. On a
-running dungeon it installs the key with `ssh-copy-id` when available, otherwise
-through the engine.
-
-Without VS Code's `code` command, `connect vscode` explains the setup instead.
-Install Remote - SSH, then add the `Include` line below or set the extension's
-**Remote.SSH: Config File** setting to `~/.config/dungeon/ssh_config`.
-
-`attach` connects the host OpenCode UI to a separate, temporary server in the dungeon over
-SSH. Plain `dungeon` doesn't need it. With host
-npm, Dungeon installs its own stable client and refreshes it on a version
-mismatch. It leaves your global installation alone. Attaching from a second
-terminal replaces the first one's server.
-
-For VS Code Remote SSH or plain `ssh dungeon-work`, add this line
-once near the top of `~/.ssh/config`, before any `Host` or `Match` block. Adjust it if you
-use a custom `XDG_CONFIG_HOME`:
+For VS Code Remote SSH or plain `ssh`, add this line once near the top of `~/.ssh/config`,
+before any `Host` or `Match` block. Adjust it if you use a custom `XDG_CONFIG_HOME`:
 
 ```text
 Include ~/.config/dungeon/ssh_config
@@ -173,9 +230,13 @@ SSH keeps the first value it reads for each setting, so after a `Host *` block t
 settings, such as `ForwardAgent`, override Dungeon's.
 
 ```sh
-dungeon -d work ssh-config               # Print the private SSH configuration
-dungeon -d work key --clear-extra        # Revoke additional keys
+dungeon -d work ssh-config               # print the SSH configuration
+dungeon -d work key --add [FILE.pub]     # allow your own Ed25519 key
+dungeon -d work key --clear-extra        # revoke additional keys
 ```
+
+`key --add` without a file lets you choose from `~/.ssh`, then prints the settings for an SSH
+app that uses that key. A stopped dungeon accepts the key the next time it starts.
 
 SSH is key-only and listens on host loopback. Additional keys grant access
 to the same account in the dungeon, including its credentials and writable projects.
@@ -272,38 +333,110 @@ or use `--yes`, to apply it later with `dungeon reload`.
 To drop imported plugins, rerun `dungeon import opencode` without entry names,
 review the defaults, then reload.
 
-## Defaults
+## Settings
 
-`dungeon config` shows your defaults. For anything beyond the default agent, edit
-`${XDG_CONFIG_HOME:-~/.config}/dungeon/defaults.json`:
+You don't need a settings file: `dungeon` works without one. To change something for every
+dungeon, or to see all there is to change, open it:
 
-```json
-{
-  "harness": "opencode",
-  "harnesses": ["codex"],
-  "connect": "opencode",
-  "projects": {
-    "/home/me/src/api": {
-      "dungeon": "work",
-      "harness": "claude",
-      "image": "localhost/my-dungeon:dev"
-    }
-  }
-}
+```sh
+dungeon config edit
 ```
 
-`harness` selects what opens. `harnesses` lists additional agents to install.
-`connect` lists that client first in the `dungeon connect` menu. It never opens
-anything by itself. Valid values: `remote`, `local`, `ssh`,
-`opencode`, `vscode`, `attach`, `info`, `key`.
-`dungeon` names the dungeon that commands without `-d` use in that directory
-and below; at the top level it replaces `default` everywhere. `-d` and
-`DUNGEON_ENV` take precedence. `dungeon -d work ~/src/api` records this entry
-for you. These settings live only in this file. Nothing is read from a project
-checkout, so a repository cannot choose its own dungeon, image or harness.
-Use absolute paths; the closest matching directory wins. A custom image applies
-only to a new dungeon and must derive from the [Dungeon image](../image/Containerfile),
-built with `--build-arg DUNGEON_HOME=$HOME`.
+This makes `~/.config/dungeon/config.toml` the first time, with every setting explained and
+set to what Dungeon does anyway. Keep only the lines you want. For example:
+
+```toml
+agent = "opencode"            # what `dungeon` opens
+agents = ["codex"]            # installed too
+
+[network]                     # for every dungeon
+local_network = false
+allow = ["192.168.1.50"]      # the model server
+
+[limits]
+git_guard = true
+
+[dungeon.work.network]        # only the dungeon "work"
+local_network = true
+
+[folder."~/src/api"]          # this folder and those in it
+dungeon = "work"
+agent = "claude"
+```
+
+- **The most specific setting wins.** `[dungeon.NAME.network]` and `[dungeon.NAME.limits]` win over
+  `[network]` and `[limits]`. Addresses in `allow` and `block` are added together instead. For
+  folders, the closest one wins.
+- **Limits belong to dungeons.** Folders in one dungeon share its limits. A project that needs
+  its own gets its own dungeon.
+- **Nothing changes by itself.** A dungeon that exists keeps its limits until you run
+  `dungeon reload`. If another command, such as `share`, needs a restart, it shows these changes
+  too and asks. `dungeon status` shows what would change, and `dungeon network` where each
+  network setting comes from.
+- **Mistakes stop Dungeon.** A misspelled setting is an error, not ignored. Only
+  `dungeon config edit` works until it is corrected.
+- **Commands write here too** and keep your comments: `dungeon network`, `dungeon config agent`,
+  `dungeon config default`, and `dungeon -d work ~/src/api`, which makes that folder open in
+  `work`. `dungeon destroy` removes what is set for that dungeon.
+
+`-d` and `DUNGEON_ENV` win over the file. Dungeon reads no settings from project folders, because
+agents can change those: a repository cannot choose its own dungeon, image or limits. For the
+same reason `config.toml` cannot be a link.
+
+`image` applies only to new dungeons. The image must derive from the
+[Dungeon image](../image/Containerfile), built with `--build-arg DUNGEON_HOME=$HOME`.
+
+If you have a `defaults.json` from an earlier version, Dungeon turns it into `config.toml` once
+and keeps the old file as `defaults.json.old`.
 
 Dungeon tries Podman before Docker. To choose explicitly, run
 `dungeon -d work init --engine docker` before the first launch.
+
+## Windows
+
+Status: new, and tried on one Windows 11 computer. See
+[validation](validation.md#results).
+
+You need Windows 11 on x64 with WSL. If WSL is missing, Dungeon shows the command that
+installs it. Unpack the Windows archive into a folder of its own, keep `dungeon.exe` and
+`dungeon-linux` together, and add that folder to your `PATH`.
+
+Then use `dungeon` in any terminal, as on Linux. The first run asks, then adds a WSL
+distribution named `dungeon` with Podman, and an entry that starts it when you sign in.
+Your other WSL distributions stay as they are; without any, plain `wsl` opens this one.
+If Windows must restart first, Dungeon says so. Commands take Windows paths:
+
+```powershell
+dungeon share C:\src\app
+dungeon                      # in C:\src\app
+dungeon connect              # SSH names for OpenCode Desktop, VS Code and terminals
+```
+
+What differs from Linux:
+
+- **Paths.** `C:\src\app` is `/mnt/c/src/app` in the dungeon. Folders in your home are
+  also at `~`: `C:\Users\you\src` is `~/src`.
+- **Speed.** Folders on Windows drives are slower (about 9 times when writing many small
+  files), and agents can miss changes you make
+  there. For big repositories, keep the code in `\\wsl.localhost\dungeon\home\dungeon`,
+  which Explorer and editors can open.
+- **Staying online.** Dungeons run while you are signed in to Windows and it is awake.
+  After a restart they come back when you sign in, including ones you had stopped.
+- **`connect`** writes the SSH settings itself, in `.ssh\dungeon`, and adds one `Include`
+  line to `.ssh\config`. There is nothing to paste.
+- **From another computer.** `dungeon connect remote` works as on Linux and goes through
+  Windows' own SSH server, which you turn on under **Settings > System > Optional
+  features > OpenSSH Server**. Keep Dungeon in a folder without spaces in its path. The
+  other computer logs in twice, once for the dungeon and once to let its key through your
+  Windows account to that dungeon; for administrators Windows keeps those keys in `C:\ProgramData\ssh\administrators_authorized_keys`.
+- **Tab completion.** `dungeon completion install` prints two lines to run in PowerShell.
+
+To remove everything, including all dungeons and any code kept in that distribution:
+
+```powershell
+wsl --unregister dungeon
+reg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v Dungeon /f
+Remove-Item -Recurse $env:LOCALAPPDATA\dungeon, $HOME\.ssh\dungeon
+```
+
+Then delete the `Include dungeon/config` line from `.ssh\config`.

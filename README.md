@@ -19,12 +19,11 @@ Dungeon 0.4.0 is a [Linux engineering preview](https://github.com/Dark-Roast-Cyb
 (a GitHub prerelease). Dungeons need a Linux host with:
 
 - your normal, non-root user;
-- **rootless Podman** (preferred) or **Docker CE**;
-- an OpenSSH client (`ssh`, `ssh-keygen`);
-- optionally npm, if you want Dungeon to manage the host OpenCode client for `attach`.
+- **rootless Podman** (preferred) or **Docker CE**; and
+- an OpenSSH client (`ssh`, `ssh-keygen`).
 
-Only Linux hosts are supported. CI builds the macOS and Windows binaries
-and checks their versions. The Linux x64 archive requires glibc 2.39 or
+Windows support is new and not yet released; see [Windows](docs/guide.md#windows).
+macOS is not supported; CI only builds that binary and checks its version. The Linux x64 archive requires glibc 2.39 or
 newer. On older systems, use the source build below.
 
 **Linux x64 release archive.** Paste this whole block. It stops at the first
@@ -114,7 +113,7 @@ are not yours, unless you share a folder such as `~/.config/opencode` by name. S
 dungeon connect
 ```
 
-Choose another computer or this one, then paste the command it prints there. It sets up
+Choose another computer or this one, then paste what it prints there. It sets up
 SSH and shows how to open each agent: OpenCode Desktop, Claude Desktop, ChatGPT Desktop,
 VS Code or a terminal. See [connecting](docs/guide.md#connect-apps-and-other-computers).
 
@@ -150,9 +149,12 @@ shows whether this is on.
 | Check status or list dungeons | `dungeon status` (`-v` for details) · `dungeon list` |
 | Find setup problems (changes nothing) | `dungeon doctor` |
 | Share or stop sharing a folder | `dungeon share PATH` · `dungeon unshare PATH` |
+| [Limit what it can reach](docs/guide.md#limit-the-network) | `dungeon network --localhost off --local-network off` |
 | Choose another agent, once or always | `dungeon --agent codex` · `dungeon config agent codex` |
 | Open a shell or run a command | `dungeon shell` · `dungeon exec -- git status` |
-| Connect a client | `dungeon connect` · `dungeon ssh` · `dungeon code` · `dungeon attach` |
+| Set up apps on this or another computer | `dungeon connect` |
+| Open an SSH shell or VS Code | `dungeon ssh` · `dungeon code` |
+| Sign an agent in | `dungeon login claude` |
 | [Preview a web app](docs/guide.md#preview-a-web-app) | `dungeon tunnel 3000` in another terminal |
 | Stop or resume | `dungeon stop` · `dungeon start` (also `down` · `up`) |
 | Apply changed settings | `dungeon reload` |
@@ -171,7 +173,8 @@ Run `dungeon help --all` for the full command list.
 - [Sign in, also from another computer](docs/guide.md#sign-in)
 - [Import OpenCode settings](docs/guide.md#import-opencode-settings) or
   [share them live](docs/guide.md#shared-folders)
-- [Defaults per user or folder](docs/guide.md#defaults)
+- [Settings for every dungeon, one dungeon or a folder](docs/guide.md#settings), in one file:
+  `dungeon config edit`
 - Tab completion: `dungeon completion install`
 - Something wrong? `dungeon doctor`
 

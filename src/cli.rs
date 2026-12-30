@@ -1,18 +1,22 @@
+//! Runs the typed command: picks the dungeon it means and dispatches to `cli/*.rs`.
+
 mod args;
-mod attach;
 mod completion;
 mod connect;
 mod folders;
 mod lifecycle;
 mod login;
+mod network;
 mod open;
 mod status;
 
 use crate::engine::{Engine, EngineChoice, Guest, State};
-use crate::env::{Client, Config, ConfigMode, Defaults, Env, Harness, Mode, SCHEMA, guest_home};
+use crate::env::{Config, ConfigMode, Env, Harness, Mode, SCHEMA};
+use crate::network::Range;
+use crate::paths::guest_home;
+use crate::settings::{self, Settings};
 use crate::{Error, Result, copy, import, ssh, ui};
 use args::*;
-use attach::*;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use clap_complete::engine::{ArgValueCandidates, CompletionCandidate};
 use completion::*;
@@ -20,6 +24,7 @@ use connect::*;
 use folders::*;
 use lifecycle::*;
 use login::*;
+use network::*;
 use open::*;
 use status::*;
 use std::path::{Path, PathBuf};
@@ -33,7 +38,7 @@ pub(crate) fn run() -> Result<i32> {
     clap_complete::CompleteEnv::with_factory(Cli::command)
         .var(COMPLETE)
         .complete();
-    let cli = Cli::from_arg_matches(&Cli::command().override_help(HELP).get_matches())
+    let cli = Cli::from_arg_matches(&Cli::command().override_help(crate::HELP).get_matches())
         .unwrap_or_else(|e| e.exit());
     if let Some(Cmd::Help { all, command }) = &cli.command {
         return help(*all, command);
@@ -45,7 +50,14 @@ pub(crate) fn run() -> Result<i32> {
         return completion(shell);
     }
     ui::init(cli.verbose);
-    let implicit = implicit_name(cli.path.as_deref())?;
+    if let Some(Cmd::Config {
+        change: Some(ConfigCmd::Edit),
+    }) = &cli.command
+    {
+        return edit_settings();
+    }
+    // Before anything else, so that a mistake in it stops every other command.
+    let implicit = implicit_name(&Settings::load()?, cli.path.as_deref());
     let _ = NAMED.set(cli.dungeon.is_some());
     let name = cli.dungeon.unwrap_or_else(|| implicit.clone());
     let _ = IMPLICIT.set(implicit);
@@ -61,6 +73,9 @@ pub(crate) fn run() -> Result<i32> {
             cli.safe,
         );
     };
+    if let Some(path) = cli.path.as_deref().filter(|p| !p.exists()) {
+        return Err(unknown_command(path));
+    }
     if cli.path.is_some()
         || cli.harness.is_some()
         || cli.config.is_some()
@@ -84,16 +99,14 @@ pub(crate) fn run() -> Result<i32> {
             yes,
         } => share(&name, &path, folder.as_deref(), read_only, yes),
         Cmd::Unshare { path } => unshare(&name, &path),
+        Cmd::Network(change) => network(&name, change),
         Cmd::Init {
             engine,
             projects,
             image,
             ssh_port,
-            pids_limit,
-            git_guard,
-        } => init(
-            &name, engine, projects, image, ssh_port, pids_limit, git_guard,
-        ),
+            limits,
+        } => init(&name, engine, projects, image, ssh_port, limits),
         Cmd::List => list(),
         Cmd::Config { change } => configure(change),
         Cmd::Status { outdated: true, .. } => outdated(),
@@ -115,9 +128,10 @@ pub(crate) fn run() -> Result<i32> {
             write_back(&env, &pick_copy(&env, project)?, Review::Apply { yes })
         }
         Cmd::Discard { project, yes } => {
-            let env = Env::load(&name)?;
+            let mut env = Env::load(&name)?;
             let project = pick_copy(&env, project)?;
-            let pending = pending(&env, &env.config.projects[env.find_project(&project)?]);
+            let index = find_copy(&env, &project)?;
+            let pending = pending(&env, &env.config.projects[index]);
             if let Some(count) = pending.filter(|count| *count > 0) {
                 ui::warn(&format!(
                     "This loses {} you have not applied. See what changed with {}.",
@@ -128,16 +142,10 @@ pub(crate) fn run() -> Result<i32> {
             if !yes && !import::confirm(&format!("Type yes to delete the safe copy {project}: "))? {
                 return Err(Error::new("cancelled; nothing changed"));
             }
-            self::project(
-                &name,
-                ProjectCmd::Remove {
-                    project,
-                    delete_copy: true,
-                },
-            )
+            discard(&mut env, index)?;
+            Ok(0)
         }
         Cmd::Connect { to } => connect(&name, to),
-        Cmd::Project(cmd) => project(&name, cmd),
         Cmd::Import {
             harness: ImportHarness::Opencode,
             entries,
@@ -197,7 +205,7 @@ fn help(all: bool, names: &[String]) -> Result<i32> {
             .ok_or_else(|| Error::new(format!("no command {name:?}; see `dungeon help --all`")))?;
     }
     if names.is_empty() && !all {
-        print!("{HELP}");
+        print!("{}", crate::HELP);
         return Ok(0);
     }
     let text = command.render_help();
@@ -223,12 +231,12 @@ static IMPLICIT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// Whether `-d` named the dungeon, which is what makes a choice worth recording.
 static NAMED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
-/// Without `-d`: `DUNGEON_ENV`, then the `dungeon` set in `defaults.json` for
+/// Without `-d`: `DUNGEON_ENV`, then the one `config.toml` names for
 /// PATH or the working directory, then the only dungeon there is, then
 /// `default`. Project files are not read.
-fn implicit_name(path: Option<&Path>) -> Result<String> {
+fn implicit_name(settings: &Settings, path: Option<&Path>) -> String {
     if let Ok(name) = std::env::var("DUNGEON_ENV") {
-        return Ok(name);
+        return name;
     }
     let dir = match path {
         Some(path) => std::fs::canonicalize(path).ok(),
@@ -236,12 +244,12 @@ fn implicit_name(path: Option<&Path>) -> Result<String> {
             .ok()
             .and_then(|p| std::fs::canonicalize(p).ok()),
     };
-    Ok(fallback_name(&Defaults::load()?.resolve(dir.as_deref())))
+    fallback_name(settings.at(dir.as_deref()).dungeon.as_deref())
 }
 
-fn fallback_name(defaults: &Defaults) -> String {
-    if let Some(name) = &defaults.dungeon {
-        return name.clone();
+fn fallback_name(chosen: Option<&str>) -> String {
+    if let Some(name) = chosen {
+        return name.into();
     }
     match crate::env::list().unwrap_or_default().as_slice() {
         [only] => only.clone(),
@@ -270,6 +278,8 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
     if matches!(
         command,
         Cmd::Shell
+            | Cmd::Ssh { .. }
+            | Cmd::Code { .. }
             | Cmd::Exec { .. }
             | Cmd::Run { .. }
             | Cmd::Update {
@@ -314,13 +324,17 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         Cmd::Shell => guest.exec(&["sh".into(), "-c".into(), SHELL.into()], &cwd, &[]),
         Cmd::Exec { command } => guest.exec(&command, &cwd, &[]),
         Cmd::Run { harness, args } => {
-            let mut argv = vec![harness.command().to_string()];
+            // The engine's own message for a missing program is hard to read.
+            let start = r#"command -v "$1" >/dev/null || exit 127; exec "$@""#;
+            let mut argv = ["sh", "-c", start, "sh", harness.command()]
+                .map(String::from)
+                .to_vec();
             argv.extend(args);
             let code = guest.exec(&argv, &cwd, &[])?;
             if code == 127 {
                 eprintln!(
-                    "{} may not be installed: run {}",
-                    harness.command(),
+                    "{} is not installed in this dungeon. Install it with {}.",
+                    harness.name(),
                     hint(&env.name, &format!("update agent {}", harness.command()))
                 );
             }
@@ -344,20 +358,18 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             target: Some(UpdateCmd::Cli),
             ..
         } => unreachable!(),
-        Cmd::Ssh { args } => {
-            require_ssh(env)?;
-            ssh::ssh(env, &args)
-        }
+        Cmd::Ssh { args } => ssh::ssh(env, &args),
         Cmd::SshConfig => {
             require_ssh(env)?;
+            ssh::ensure_name(env)?;
             print!("{}", ssh::render_config(env));
             eprintln!(
                 "Written to {}. For VS Code or plain `ssh {}`, add this line near the top\n\
                  of your SSH config, before any Host or Match block:\n  Include {}\n\
                  For a client that uses your own key, run {}.",
                 ssh::config_path(env).display(),
-                ssh::alias(env),
-                crate::env::root()?.join("ssh_config").display(),
+                ssh::name(env),
+                crate::paths::root()?.join("ssh_config").display(),
                 hint(&env.name, "key --add")
             );
             Ok(0)
@@ -365,20 +377,39 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         Cmd::Key {
             rotate,
             add,
+            via_host,
+            remove,
             clear_extra,
         } => {
+            if let Some(file) = remove {
+                let key = named_key(&file)?;
+                let known = ssh::forget(env, &key)?;
+                ssh::shut_out(env, Some(&key))?;
+                if known {
+                    refresh_access(&guest, None)?;
+                } else {
+                    eprintln!("Key {} was not allowed.", key.fingerprint);
+                }
+                return Ok(0);
+            }
             if let Some(Some(file)) = &add
                 && file == Path::new("-")
             {
                 let key = ssh::read_public_key_stdin()?;
                 ssh::ensure_key(env)?;
                 ssh::authorize(env, &key)?;
+                if via_host {
+                    ssh::let_through(env, &key)?;
+                }
                 refresh_access(&guest, Some(&key))?;
                 return Ok(0);
             }
             if let Some(file) = add {
                 let print_own = file.is_some();
                 let key = personal_key(env, file)?;
+                if via_host {
+                    ssh::let_through(env, &key)?;
+                }
                 return add_personal_key(&guest, &key, print_own);
             }
             if rotate {
@@ -387,7 +418,8 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
                 ssh::ensure_key(env)?;
             }
             if clear_extra {
-                crate::env::write_private(&env.dir.join("extra_keys"), b"")?;
+                crate::paths::write_private(&env.dir.join("extra_keys"), b"")?;
+                ssh::shut_out(env, None)?;
             }
             if rotate || clear_extra {
                 refresh_access(&guest, None)?;
@@ -395,15 +427,16 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             print_own_key(env);
             Ok(0)
         }
+        Cmd::Code { .. } if crate::windows::home().is_some() => connect_windows(env, &cwd),
         Cmd::Code { path } => {
-            require_ssh(env)?;
-            let shared = crate::env::root()?.join("ssh_config");
+            ssh::ensure_name(env)?;
+            let shared = crate::paths::root()?.join("ssh_config");
             let setup = format!(
                 "VS Code needs the Remote - SSH extension and one of these (Dungeon edits neither):\n  \
                  add `Include {shared}` near the top of ~/.ssh/config, before any Host block, or\n  \
                  set the Remote.SSH: Config File setting to {shared}\n\
                  then connect to host {}.",
-                ssh::alias(env),
+                ssh::name(env),
                 shared = shared.display(),
             );
             if !on_path("code") {
@@ -414,7 +447,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             }
             let status = std::process::Command::new("code")
                 .arg("--remote")
-                .arg(format!("ssh-remote+{}", ssh::alias(env)))
+                .arg(format!("ssh-remote+{}", ssh::name(env)))
                 .arg(path.unwrap_or(cwd))
                 .status()?;
             eprintln!("{setup}");
@@ -437,7 +470,6 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
                 ],
             )
         }
-        Cmd::Attach { port } => attach(&guest, port, &cwd),
         Cmd::Init { .. }
         | Cmd::List
         | Cmd::Config { .. }
@@ -450,17 +482,16 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         | Cmd::Unshare { .. }
         | Cmd::Help { .. }
         | Cmd::Completion { .. }
-        | Cmd::Project(_)
+        | Cmd::Network(_)
         | Cmd::Import { .. } => unreachable!(),
     }
 }
 
 fn configure(change: Option<ConfigCmd>) -> Result<i32> {
-    let mut defaults = Defaults::load()?;
     match change {
+        Some(ConfigCmd::Edit) => unreachable!("run() handles it"),
         Some(ConfigCmd::Agent { agent }) => {
-            defaults.harness = Some(agent);
-            defaults.save()?;
+            settings::set_agent(agent)?;
             ui::ok(&format!("`dungeon` now opens {}.", agent.name()));
         }
         Some(ConfigCmd::Default { name }) => {
@@ -470,25 +501,25 @@ fn configure(change: Option<ConfigCmd>) -> Result<i32> {
                     "there is no dungeon {name:?}. See `dungeon list`"
                 )));
             }
+            settings::set_default_dungeon(&name)?;
             ui::ok(&format!(
                 "Commands now use dungeon {name:?} unless you name another with -d."
             ));
-            defaults.dungeon = Some(name);
-            defaults.save()?;
         }
         Some(ConfigCmd::Boot) => return start_at_boot(),
         None => {
+            let settings = Settings::load()?;
             println!(
                 "Agent    {} (change: `dungeon config agent NAME`)",
-                defaults.harness.map_or("not chosen yet", Harness::name)
+                settings.agent.map_or("not chosen yet", Harness::name)
             );
             println!(
                 "Dungeon  {} (change: `dungeon config default NAME`)",
-                fallback_name(&defaults)
+                fallback_name(settings.default_dungeon.as_deref())
             );
             let boot = Engine::select(EngineChoice::Auto)
                 .ok()
-                .and_then(crate::engine::boot_missing);
+                .and_then(crate::boot::missing);
             println!(
                 "Boot     {}",
                 match boot {
@@ -499,7 +530,65 @@ fn configure(change: Option<ConfigCmd>) -> Result<i32> {
                     None => "decided by the container engine",
                 }
             );
-            println!("File     {}", crate::env::tilde(&Defaults::path()?));
+            println!(
+                "File     {} (change: `dungeon config edit`)",
+                crate::paths::tilde(&settings::path()?)
+            );
+            let dungeons = crate::env::list()?;
+            let differ: Vec<&str> = settings.dungeon.keys().map(String::as_str).collect();
+            if !differ.is_empty() {
+                println!("Own settings: {}", differ.join(", "));
+            }
+            for name in differ.iter().filter(|n| !dungeons.iter().any(|d| d == *n)) {
+                ui::warn(&format!(
+                    "there is no dungeon {name:?} yet, so its settings do nothing. Check the name with `dungeon list`."
+                ));
+            }
+        }
+    }
+    Ok(0)
+}
+
+/// Open `config.toml` in the user's editor, then check it. This works while the
+/// file has a mistake, which stops every other command.
+fn edit_settings() -> Result<i32> {
+    // A file that cannot be read as settings is still there to be corrected.
+    let path = settings::ensure_file()?;
+    let editor = ["VISUAL", "EDITOR"]
+        .iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .find(|editor| !editor.trim().is_empty())
+        .or_else(|| {
+            let known = ["nano", "vim", "vi"].iter().find(|e| on_path(e));
+            known.map(|editor| editor.to_string())
+        });
+    let Some(editor) = editor.filter(|_| interactive()) else {
+        println!("{}", path.display());
+        return Ok(0);
+    };
+    // As Git does it: the variable may hold options, such as `code --wait`.
+    let status = std::process::Command::new("sh")
+        .args(["-c", &format!("{editor} \"$1\""), "sh"])
+        .arg(&path)
+        .status()?;
+    if !status.success() {
+        return Err(Error::new(format!(
+            "{editor} did not close normally. Your settings are in {}",
+            path.display()
+        )));
+    }
+    Settings::load()?;
+    ui::ok("Your settings can be read.");
+    for name in crate::env::list()? {
+        let waits = Env::load(&name).and_then(|env| {
+            let guest = Guest::new(&env);
+            let (state, spec) = guest.state()?;
+            Ok(state != State::Absent && spec != guest.spec()?)
+        });
+        if waits.unwrap_or(false) {
+            ui::note(&format!(
+                "dungeon {name:?} keeps its old settings until `dungeon -d {name} reload`, which shows what changes first."
+            ));
         }
     }
     Ok(0)
@@ -516,13 +605,8 @@ fn on_path(program: &str) -> bool {
             let Ok(meta) = dir.join(program).metadata() else {
                 return false;
             };
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                meta.is_file() && meta.permissions().mode() & 0o111 != 0
-            }
-            #[cfg(not(unix))]
-            meta.is_file()
+            use std::os::unix::fs::PermissionsExt;
+            meta.is_file() && meta.permissions().mode() & 0o111 != 0
         })
     })
 }
@@ -586,7 +670,7 @@ fn shell_word(text: &str) -> String {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     #[test]
     fn agent_menu_accepts_numbers_names_and_enter() {
@@ -599,22 +683,17 @@ mod tests {
 
     #[test]
     fn menu_choice_needs_an_explicit_number_and_enter_cancels() {
-        use super::{Client, menu_choice, menu_order};
+        use super::menu_choice;
         assert_eq!(menu_choice("", 2, &[]), Some(None));
         assert_eq!(menu_choice("1", 2, &[]), Some(Some(0)));
         assert_eq!(menu_choice("2", 2, &[]), Some(Some(1)));
         for retry in ["0", "3", "y", "yes", "-1", "1 2"] {
             assert_eq!(menu_choice(retry, 2, &[]), None, "{retry}");
         }
-        let names: [&[&str]; 2] = [&["ssh"], &["attach", "tui"]];
+        let names: [&[&str]; 2] = [&["ssh"], &["code", "vscode"]];
         assert_eq!(menu_choice("SSH", 2, &names), Some(Some(0)));
-        assert_eq!(menu_choice("TUI", 2, &names), Some(Some(1)));
-        assert_eq!(menu_choice("code", 2, &names), None);
-        assert_eq!(menu_order(None), Client::MENU);
-        let preferred = menu_order(Some(Client::Vscode));
-        assert_eq!(preferred[0], Client::Vscode);
-        assert_eq!(preferred.len(), Client::MENU.len() + 1);
-        assert_eq!(menu_order(Some(Client::Ssh)).len(), Client::MENU.len());
+        assert_eq!(menu_choice("VSCode", 2, &names), Some(Some(1)));
+        assert_eq!(menu_choice("tui", 2, &names), None);
         assert_eq!(
             super::shell_word("/home/me/.ssh/id_ed25519"),
             "/home/me/.ssh/id_ed25519"
@@ -638,7 +717,6 @@ mod tests {
             "'/home/me/my cfg/envs/w/ssh_config'"
         );
         assert!(super::shell_path(std::path::Path::new("/a/\x1b[31m")).is_none());
-        #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt;
             let lossy = std::ffi::OsStr::from_bytes(b"/k/\xff");
@@ -660,12 +738,5 @@ mod tests {
             assert!(auth_answer(answer, true) == codex, "codex {answer:?}");
             assert!(auth_answer(answer, false) == other, "other {answer:?}");
         }
-    }
-
-    #[test]
-    fn opencode_versions_normalize() {
-        assert_eq!(super::version_number("opencode v2.6.3\n"), "2.6.3");
-        assert_eq!(super::version_number("2.6.3"), "2.6.3");
-        assert_ne!(super::version_number("opencode v2.5.1"), "2.6.3");
     }
 }

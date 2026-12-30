@@ -1,3 +1,6 @@
+//! Entry point, shared error type and print macros. Linux and macOS build everything;
+//! Windows builds only `windows/` and `access.rs`.
+
 use std::io::Write;
 
 /// The standard print macros panic when the reader is gone, as in
@@ -25,15 +28,41 @@ macro_rules! eprintln {
     ($($arg:tt)*) => { crate::print_to(std::io::stderr(), format_args!("{}\n", format_args!($($arg)*))) };
 }
 
+// `dungeon.exe` is only `windows/` and `access.rs`; the rest needs Linux (or builds on macOS).
+mod access;
+#[cfg(unix)]
+mod boot;
+#[cfg(unix)]
 mod cli;
+#[cfg(unix)]
 mod copy;
+#[cfg(unix)]
 mod engine;
+#[cfg(unix)]
 mod env;
+#[cfg(unix)]
 mod import;
+#[cfg(unix)]
+mod network;
+#[cfg(unix)]
+mod paths;
+#[cfg(unix)]
 mod remote;
+#[cfg(test)]
+#[path = "../tests/support/script.rs"]
+mod script;
+#[cfg(unix)]
+mod settings;
+#[cfg(unix)]
 mod ssh;
+#[cfg(unix)]
 mod ui;
+#[cfg(unix)]
 mod update;
+mod windows;
+
+/// The everyday commands. `dungeon help --all` lists everything.
+pub(crate) const HELP: &str = include_str!("help.txt");
 
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 
@@ -45,6 +74,8 @@ impl Error {
         Self(message.into())
     }
 }
+
+impl std::error::Error for Error {}
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -64,8 +95,9 @@ impl From<serde_json::Error> for Error {
     }
 }
 
+#[cfg(unix)]
 fn main() {
-    let result = cli::run();
+    let result = windows::inside::resume().and_then(|()| cli::run());
     ui::flush_later();
     std::process::exit(match result {
         Ok(code) => code,
@@ -74,4 +106,12 @@ fn main() {
             1
         }
     });
+}
+
+#[cfg(windows)]
+fn main() {
+    std::process::exit(windows::front::run().unwrap_or_else(|error| {
+        eprintln!("dungeon: {error}");
+        1
+    }));
 }

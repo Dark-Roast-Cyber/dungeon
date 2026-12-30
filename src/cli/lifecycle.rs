@@ -9,10 +9,10 @@ pub(super) const MISSING: &str =
 /// Harnesses recorded for this dungeon plus those the defaults ask for.
 pub(super) fn selected_harnesses(env: &Env) -> Result<Vec<Harness>> {
     let mut wanted = env.config.harnesses.clone();
-    let defaults = Defaults::load()?;
-    wanted.extend(defaults.resolve(None).harnesses);
+    let settings = Settings::load()?;
+    wanted.extend(settings.at(None).agents);
     for project in &env.config.projects {
-        wanted.extend(defaults.resolve(Some(&project.path)).harnesses);
+        wanted.extend(settings.at(Some(&project.path)).agents);
     }
     wanted.sort();
     wanted.dedup();
@@ -31,10 +31,14 @@ case "$(opencode service status 2>/dev/null)" in http*) echo yes ;; esac"#;
 /// systemd setup, so it is shown first and needs a typed answer.
 pub(super) fn start_at_boot() -> Result<i32> {
     let engine = Engine::select(EngineChoice::Auto)?;
-    let Some(missing) = crate::engine::boot_missing(engine) else {
+    let Some(missing) = crate::boot::missing(engine) else {
         eprintln!(
-            "Dungeon can set this up for Podman only. {} decides by itself whether dungeons start after a reboot.",
-            engine.program()
+            "{}",
+            if engine == Engine::Docker {
+                "Nothing to set up: dungeons you leave running start again when Docker does."
+            } else {
+                "Dungeon could not tell how Podman starts containers here, so it changed nothing."
+            }
         );
         return Ok(0);
     };
@@ -45,7 +49,7 @@ pub(super) fn start_at_boot() -> Result<i32> {
     eprintln!(
         "Podman can start running dungeons again after a reboot, along with your other\n\
          containers that restart automatically. This runs:\n  {}",
-        ui::command(&crate::engine::boot_commands(&missing))
+        ui::command(&missing.join("\n  "))
     );
     if !interactive() {
         return Err(Error::new(
@@ -55,7 +59,7 @@ pub(super) fn start_at_boot() -> Result<i32> {
     if !import::confirm("Type yes to turn it on: ")? {
         return Err(Error::new("cancelled; nothing changed"));
     }
-    crate::engine::enable_boot(&missing)?;
+    crate::boot::enable(&missing)?;
     ui::ok("Dungeons you leave running start again after a reboot.");
     Ok(0)
 }
@@ -196,11 +200,18 @@ pub(super) fn restart(guest: &Guest<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Say so when the container still has older settings than the saved ones.
-pub(super) fn note_unapplied(env: &Env) -> Result<()> {
+/// Whether the container still has other settings than the saved ones. Asked before
+/// a command changes some itself, so that its restart does not apply others unseen.
+/// Settings that cannot be used now, such as for a folder being unshared, count.
+pub(super) fn drifted(env: &Env) -> Result<bool> {
     let guest = Guest::new(env);
     let (state, spec) = guest.state()?;
-    if state != State::Absent && spec != guest.spec()? {
+    Ok(state != State::Absent && guest.spec().map_or(true, |wanted| wanted != spec))
+}
+
+/// Say so when the container still has older settings than the saved ones.
+pub(super) fn note_unapplied(env: &Env) -> Result<()> {
+    if drifted(env)? {
         ui::note(&format!(
             "the running dungeon does not have all saved changes yet. Apply them with {}.",
             hint(&env.name, "reload")
@@ -224,9 +235,14 @@ pub(super) fn approve_stop(yes: bool, sessions: &[String], prompt: &str) -> Resu
         eprintln!("  - {session}");
     }
     if !interactive() {
-        return Err(Error::new(
-            "work is still running, and --yes never stops work. Wait for it to finish, or run this again in a terminal to confirm",
-        ));
+        return Err(Error::new(format!(
+            "work is still running{}. Wait for it to finish, or run this again in a terminal to confirm",
+            if yes {
+                ", and --yes never stops work"
+            } else {
+                ""
+            }
+        )));
     }
     import::confirm(prompt)
 }
@@ -245,6 +261,16 @@ pub(super) fn approve_drift(guest: &Guest<'_>, spec: &str, yes: bool) -> Result<
     )
 }
 
+/// The same changes as the engine gets them, for `--verbose`.
+fn show_arguments(old: &[String], new: &[String]) {
+    eprintln!();
+    for (sign, from, to) in [("-", old, new), ("+", new, old)] {
+        for arg in from.iter().filter(|arg| !to.contains(arg)) {
+            eprintln!("  {sign} {}", ui::clean(arg));
+        }
+    }
+}
+
 /// Say in plain words what applying the current settings changes. What agents
 /// can edit is always shown, and the SSH port unless it stays the same.
 pub(super) fn show_drift(guest: &Guest<'_>, spec: &str) -> Result<()> {
@@ -253,17 +279,12 @@ pub(super) fn show_drift(guest: &Guest<'_>, spec: &str) -> Result<()> {
     let old = guest.recorded_args(spec);
     ui::section(&format!("What changes in dungeon {:?}", env.name));
     match &old {
-        Some(old) if ui::verbose() => {
-            for arg in old.iter().filter(|a| !new.contains(a)) {
-                eprintln!("  - {}", ui::clean(arg));
-            }
-            for arg in new.iter().filter(|a| !old.contains(a)) {
-                eprintln!("  + {}", ui::clean(arg));
-            }
-        }
         Some(old) => {
             for line in describe_changes(env, old, &new) {
                 eprintln!("  {}", ui::clean(&line));
+            }
+            if ui::verbose() {
+                show_arguments(old, &new);
             }
         }
         None => {
@@ -283,7 +304,7 @@ pub(super) fn show_drift(guest: &Guest<'_>, spec: &str) -> Result<()> {
             .projects
             .iter()
             .filter(|p| p.mode == mode)
-            .map(|p| crate::env::tilde(&p.path))
+            .map(|p| crate::paths::tilde(&p.path))
             .collect();
         paths.join(", ")
     };
@@ -316,10 +337,9 @@ pub(super) fn show_drift(guest: &Guest<'_>, spec: &str) -> Result<()> {
 /// A bind mount argument as (source, target, read-only).
 pub(super) fn bind(arg: &str) -> Option<(&str, &str, bool)> {
     let (source, rest) = arg.strip_prefix("type=bind,src=")?.split_once(",dst=")?;
-    Some(match rest.strip_suffix(",readonly") {
-        Some(target) => (source, target, true),
-        None => (source, rest, false),
-    })
+    // Shared paths never contain a comma.
+    let (target, options) = rest.split_once(',').unwrap_or((rest, ""));
+    Some((source, target, options.split(',').any(|o| o == "readonly")))
 }
 
 /// The shared repository a `--git-guard` mount belongs to; each has several.
@@ -365,13 +385,13 @@ pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec
             };
         }
         if let Some(repository) = guarded(source, old, new) {
-            let folder = crate::env::tilde(repository);
+            let folder = crate::paths::tilde(repository);
             return match added {
                 Some(_) => format!("Git settings and hooks in {folder} become read-only"),
                 None => format!("Git settings and hooks in {folder} are no longer read-only"),
             };
         }
-        let folder = crate::env::tilde(path);
+        let folder = crate::paths::tilde(path);
         match added {
             Some(access) => format!("{folder} is shared ({access})"),
             None => format!("{folder} is no longer shared"),
@@ -386,6 +406,8 @@ pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec
     let moved = new
         .iter()
         .any(|arg| arg.starts_with("type=volume,") && !old.contains(arg));
+    let nesting = |arg: &str| arg.starts_with("seccomp=");
+    let mut options_changed = false;
     let mut lines = Vec::new();
     for arg in old.iter().filter(|arg| !new.contains(arg)) {
         if let Some((source, ..)) = bind(arg) {
@@ -393,6 +415,12 @@ pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec
             if gone(Path::new(source)) && !guarded(source, old, new).is_some_and(gone) {
                 lines.push(phrase(source, None));
             }
+        } else if arg.starts_with("--network=") {
+            if env.network.is_open() {
+                lines.push(format!("It can reach {}", env.network.describe()));
+            }
+        } else if nesting(arg) {
+            lines.push("Dungeon no longer keeps programs in the dungeon from making containers and sandboxes".into());
         } else if !["type=volume,", "127.0.0.1:"]
             .iter()
             .any(|known| arg.starts_with(known))
@@ -406,15 +434,19 @@ pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec
             match find(old, source) {
                 Some((_, before)) if before != readonly => format!(
                     "{} becomes {} (was {})",
-                    crate::env::tilde(Path::new(source)),
+                    crate::paths::tilde(Path::new(source)),
                     access(readonly),
                     access(before)
                 ),
                 // Dungeon's own files inside the home move with it.
                 Some(_) if moved && Path::new(source).starts_with(&env.dir) => continue,
+                Some((before, _)) if before == target => {
+                    options_changed = true;
+                    continue;
+                }
                 Some(_) => format!(
                     "{} appears at {target} in the dungeon",
-                    crate::env::tilde(Path::new(source))
+                    crate::paths::tilde(Path::new(source))
                 ),
                 None => phrase(source, Some(access(readonly))),
             }
@@ -423,6 +455,10 @@ pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec
                 "`~` in the dungeon becomes {}. It still sees only the folders you share",
                 guest_home()
             )
+        } else if arg.starts_with("--network=") {
+            format!("It can reach {}", env.network.describe())
+        } else if nesting(arg) {
+            "Programs in the dungeon cannot make containers or sandboxes, so Codex's own sandbox does not work".into()
         } else if arg.starts_with("127.0.0.1:") {
             format!("SSH moves to port {}", env.config.ssh_port)
         } else if Some(arg) == new.last() {
@@ -430,6 +466,12 @@ pub(super) fn describe_changes(env: &Env, old: &[String], new: &[String]) -> Vec
         } else {
             format!("Container option added: {arg}")
         });
+    }
+    if options_changed {
+        lines.push(
+            "Set-user-ID programs and device files in shared folders have no effect in the dungeon"
+                .into(),
+        );
     }
     lines.dedup();
     lines
@@ -455,6 +497,13 @@ pub(super) fn ensure_installed(guest: &Guest<'_>, wanted: &[Harness]) -> Result<
 }
 
 pub(super) fn install(guest: &Guest<'_>, harnesses: &[Harness]) -> Result<i32> {
+    // npm would keep trying for minutes.
+    if guest.env.network.is_closed() {
+        return Err(Error::new(format!(
+            "agents are installed from the internet, which this dungeon cannot reach. Allow it with {}, install them, then turn it off again",
+            hint(&guest.env.name, "network --internet on")
+        )));
+    }
     let mut argv: Vec<String> = ["npm", "install", "--global", "--no-fund", "--no-audit"]
         .iter()
         .map(|s| s.to_string())
@@ -488,13 +537,14 @@ pub(super) fn destroy(guest: &Guest<'_>, yes: bool) -> Result<i32> {
         return Err(Error::new("cancelled; nothing changed"));
     }
     guest.remove_container()?;
+    guest.remove_networks(None);
     guest.remove_volume()?;
+    ssh::shut_out(env, None)?;
     std::fs::remove_dir_all(&env.dir)?;
+    crate::windows::ssh::refresh();
     ui::ok(&format!("Deleted dungeon {:?}.", env.name));
-    let mut defaults = Defaults::load()?;
-    if defaults.forget(&env.name) {
-        defaults.save()?;
-        ui::note("your defaults no longer refer to it.");
+    if settings::forget(&env.name)? {
+        ui::note("its settings are removed from config.toml.");
     }
     Ok(0)
 }

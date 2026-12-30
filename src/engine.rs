@@ -1,11 +1,15 @@
 //! The single container-engine command boundary. Every Podman/Docker invocation
 //! goes through `Engine::command`, which clears the inherited environment.
 
-use crate::env::{Env, Mode, guest_home};
+use crate::env::{Env, Mode};
+use crate::network::{self, Range};
+use crate::paths::guest_home;
 use crate::{Error, Result, ui};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::io::{IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -103,67 +107,6 @@ impl Engine {
                 })
             })
     }
-}
-
-const BOOT_UNIT: &str = "podman-restart.service";
-
-fn host_answer(program: &str, args: &[&str]) -> Option<String> {
-    let mut command = Command::new(program);
-    command.args(args);
-    // `systemctl is-enabled` prints its answer and exits nonzero for "disabled".
-    let (_, out) = capture(command, None, 10).ok()?;
-    Some(out.trim().to_string()).filter(|out| !out.is_empty())
-}
-
-/// A host command: program and arguments.
-type Step = (&'static str, &'static [&'static str]);
-
-/// The setup still missing for running guests to come back after a host reboot.
-/// Rootless Podman needs its user restart unit and lingering. `None`: not known
-/// here, for example with Docker, whose daemon restarts them itself.
-pub(crate) fn boot_missing(engine: Engine) -> Option<Vec<Step>> {
-    if engine != Engine::Podman {
-        return None;
-    }
-    let unit = host_answer("systemctl", &["--user", "is-enabled", BOOT_UNIT])?;
-    if !["enabled", "disabled"].contains(&unit.as_str()) {
-        return None;
-    }
-    let (uid, _) = host_ids().ok()?;
-    let linger = host_answer(
-        "loginctl",
-        &[
-            "show-user",
-            &uid.to_string(),
-            "--property=Linger",
-            "--value",
-        ],
-    );
-    let mut missing: Vec<Step> = Vec::new();
-    if unit != "enabled" {
-        missing.push(("systemctl", &["--user", "enable", BOOT_UNIT]));
-    }
-    if linger.as_deref() != Some("yes") {
-        missing.push(("loginctl", &["enable-linger"]));
-    }
-    Some(missing)
-}
-
-pub(crate) fn boot_commands(steps: &[Step]) -> String {
-    let lines: Vec<String> = steps
-        .iter()
-        .map(|(program, args)| format!("{program} {}", args.join(" ")))
-        .collect();
-    lines.join(" && ")
-}
-
-pub(crate) fn enable_boot(steps: &[Step]) -> Result<()> {
-    for (program, args) in steps {
-        if !Command::new(program).args(*args).status()?.success() {
-            return Err(Error::new(format!("{program} {} failed", args.join(" "))));
-        }
-    }
-    Ok(())
 }
 
 /// Run a command with a deadline, returning its status and bounded stdout.
@@ -449,8 +392,20 @@ impl<'a> Guest<'a> {
             "--mount".into(),
             format!("type=volume,src={},dst={}", self.volume(), guest_home()),
         ]);
-        if let Some(limit) = env.config.pids_limit {
+        if let Some(limit) = env.limits.pids_limit {
             args.push(format!("--pids-limit={limit}"));
+        }
+        if let Some(network) = self.network() {
+            args.push(format!("--network={network}"));
+        }
+        if env.limits.no_nested_containers {
+            args.push("--security-opt".into());
+            args.push(match self.engine {
+                Engine::Podman => format!("seccomp={}", path_text(&self.seccomp_file())?),
+                // Docker's own profile already refuses namespaces. Naming it keeps a
+                // daemon configured with a wider one from applying that instead.
+                Engine::Docker => "seccomp=builtin".into(),
+            });
         }
         for project in &env.config.projects {
             let source = env.mount_source(project);
@@ -462,21 +417,11 @@ impl<'a> Guest<'a> {
                     project.name
                 )));
             }
-            let readonly = if project.mode == Mode::Readonly {
-                ",readonly"
-            } else {
-                ""
-            };
-            args.extend([
-                "--mount".into(),
-                format!(
-                    "type=bind,src={},dst={}{readonly}",
-                    path_text(&source)?,
-                    env.guest_path(project)
-                ),
-            ]);
-            if project.mode == Mode::Live && env.config.git_guard {
-                args.extend(git_guard(&source, &env.guest_path(project))?);
+            let target = env.guest_path(project);
+            let readonly = project.mode == Mode::Readonly;
+            args.extend(bind(self.engine, &source, &target, readonly)?);
+            if project.mode == Mode::Live && env.limits.git_guard {
+                args.extend(git_guard(self.engine, &source, &target)?);
             }
         }
         // OpenCode's service file holds its password and port. The guest gets its
@@ -499,13 +444,7 @@ impl<'a> Guest<'a> {
             covered.insert(format!("{dir}/{}", file.display()));
         }
         for place in covered {
-            args.extend([
-                "--mount".into(),
-                format!(
-                    "type=bind,src={},dst={place}",
-                    path_text(&self.service_file())?
-                ),
-            ]);
+            args.extend(bind(self.engine, &self.service_file(), &place, false)?);
         }
         let snapshot = crate::import::snapshot_dir(env);
         for entry in &env.config.opencode_import {
@@ -519,13 +458,8 @@ impl<'a> Guest<'a> {
                     "the copy of your OpenCode settings is missing {entry}. Make it again with `dungeon import opencode`"
                 )));
             }
-            args.extend([
-                "--mount".into(),
-                format!(
-                    "type=bind,src={},dst={config}/{entry},readonly",
-                    path_text(&source)?
-                ),
-            ]);
+            let target = format!("{config}/{entry}");
+            args.extend(bind(self.engine, &source, &target, true)?);
         }
         args.push(self.image()?);
         Ok(args)
@@ -547,7 +481,7 @@ impl<'a> Guest<'a> {
 
     fn start(&self, prepared: bool) -> Result<()> {
         self.check_mounts()?;
-        let (state, spec) = self.state()?;
+        let (mut state, spec) = self.state()?;
         let wanted = self.spec()?;
         if state != State::Absent && spec != wanted {
             return Err(Error::new(format!(
@@ -556,8 +490,20 @@ impl<'a> Guest<'a> {
                 crate::cli::hint(&self.env.name, "reload")
             )));
         }
+        // This computer has other addresses than when the network was made. Nothing
+        // runs in a stopped guest, so it can be made again without asking.
+        if state == State::Stopped
+            && self.network().is_some()
+            && self.network_routes()?.as_ref() != Some(&self.wanted_routes()?)
+        {
+            self.remove_container()?;
+            state = State::Absent;
+        }
         if state == State::Absent {
+            self.env.check_network()?;
             self.ready_image()?;
+            self.ready_seccomp()?;
+            self.ready_network()?;
             if !self.volume_present()? {
                 self.checked(
                     &[
@@ -580,14 +526,43 @@ impl<'a> Guest<'a> {
                 format!("{LABEL_SPEC}={wanted}"),
             ];
             args.extend(self.create_args()?);
+            // Shown by the shell prompt, which stops at a dot. Not part of the digest:
+            // renaming the computer should not make anyone restart a dungeon.
+            if let Some(computer) = crate::ssh::computer() {
+                let plain = format!("dungeon-{}", self.env.name);
+                let full = format!("{plain}-{computer}");
+                if let Some(at) = args.iter().position(|arg| arg == "--hostname")
+                    && full.len() < 64
+                {
+                    args[at + 1] = full;
+                }
+            }
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
             self.checked(&refs, 120, "create the container")?;
             let record = serde_json::json!({ "spec": wanted, "args": self.create_args()? });
-            crate::env::write_private(&self.record_path(), &serde_json::to_vec(&record)?)?;
+            crate::paths::write_private(&self.record_path(), &serde_json::to_vec(&record)?)?;
         }
         if !matches!(self.state()?.0, State::Running) {
             self.checked(&["start", &self.container()], 120, "start the container")?;
+            if self.env.limits.no_nested_containers && !self.nesting_blocked() {
+                self.down()?;
+                return Err(Error::new(format!(
+                    "dungeon {:?} was stopped, because Dungeon could not confirm that programs in it cannot make containers of their own. To use it without that limit, turn off no_nested_containers with `dungeon config edit` and run {}",
+                    self.env.name,
+                    crate::cli::hint(&self.env.name, "reload")
+                )));
+            }
+            // Not knowing is no better than not being limited.
+            if !self.network_limited().unwrap_or(false) {
+                self.down()?;
+                return Err(Error::new(format!(
+                    "dungeon {:?} was stopped, because Dungeon could not confirm its network limits. Try {}, or lift them with `dungeon config edit`",
+                    self.env.name,
+                    crate::cli::hint(&self.env.name, "reload")
+                )));
+            }
         }
+        self.remove_networks(self.network().as_deref());
         self.link_projects();
         crate::ssh::install_access(self)
     }
@@ -625,7 +600,182 @@ impl<'a> Guest<'a> {
         )))
     }
 
-    fn service_file(&self) -> std::path::PathBuf {
+    fn seccomp_file(&self) -> PathBuf {
+        self.env.dir.join("seccomp.json")
+    }
+
+    /// Write the profile `create_args` names: Podman's own, minus namespaces. Taken
+    /// from this host each time, so it keeps up with the distribution's updates.
+    fn ready_seccomp(&self) -> Result<()> {
+        if !self.env.limits.no_nested_containers || self.engine != Engine::Podman {
+            return Ok(());
+        }
+        let format = "{{.Host.Security.SECCOMPProfilePath}}";
+        let path = self.checked(
+            &["info", "--format", format],
+            30,
+            "name its seccomp profile",
+        )?;
+        let path = path.trim();
+        let profile = std::fs::read(path)
+            .map_err(Error::from)
+            .and_then(|profile| without_namespaces(&profile))
+            .map_err(|e| {
+                Error::new(format!(
+                    "cannot keep programs in dungeon {:?} from making containers of their own: Podman's seccomp profile {path:?} is not usable: {e}",
+                    self.env.name
+                ))
+            })?;
+        crate::paths::write_private(&self.seccomp_file(), &profile)
+    }
+
+    /// Whether the running guest is refused a namespace, by trying to make one.
+    pub(crate) fn nesting_blocked(&self) -> bool {
+        self.script(TRY_NAMESPACE, &[], None, 30)
+            .is_ok_and(|(status, _)| status.success())
+    }
+
+    /// The guest's own network, if its rules need one. Named after the rules, so
+    /// changing them changes the create arguments.
+    fn network(&self) -> Option<String> {
+        let rules = &self.env.network;
+        if rules.is_open() {
+            return None;
+        }
+        let text = serde_json::to_vec(rules).expect("rules are plain data");
+        let hash = data_encoding::HEXLOWER.encode(&Sha256::digest(text));
+        Some(format!("dungeon-{}-net-{}", self.env.name, &hash[..8]))
+    }
+
+    /// The routes the rules mean right now, with this computer's current addresses.
+    fn wanted_routes(&self) -> Result<BTreeSet<Range>> {
+        let own = network::own_addresses(&std::fs::read_to_string("/proc/net/fib_trie")?);
+        Ok(self.env.network.routes(&own))
+    }
+
+    /// The routes of the guest's network as the engine has it; `None` without one.
+    fn network_routes(&self) -> Result<Option<BTreeSet<Range>>> {
+        let Some(name) = self.network() else {
+            return Ok(None);
+        };
+        let format = format!(
+            "{{{{index .Labels \"{LABEL_ENV}\"}}}}|{{{{range .Routes}}}}{{{{.Destination}}}} {{{{end}}}}"
+        );
+        let (status, out) = self.run(&["network", "inspect", "--format", &format, &name], 30)?;
+        if !status.success() {
+            return Ok(None);
+        }
+        let (owner, routes) = out.trim().split_once('|').unwrap_or_default();
+        if owner != self.env.name {
+            return Err(Error::new(format!(
+                "another network is already named {name} and does not belong to dungeon {:?}. It was left alone",
+                self.env.name
+            )));
+        }
+        let routes: Result<_> = routes.split_whitespace().map(str::parse).collect();
+        Ok(Some(routes?))
+    }
+
+    /// Make the guest's network if its rules need one, replacing an outdated one
+    /// that no container uses.
+    fn ready_network(&self) -> Result<()> {
+        let Some(name) = self.network() else {
+            return Ok(());
+        };
+        let wanted = self.wanted_routes()?;
+        match self.network_routes()? {
+            Some(routes) if routes == wanted => return Ok(()),
+            Some(_) => {
+                self.checked(&["network", "rm", &name], 30, "replace its network")?;
+            }
+            None => {}
+        }
+        let label = format!("{LABEL_ENV}={}", self.env.name);
+        // Has no limits yet, so it never gets the name a container would use.
+        let trial = format!("{name}-trial");
+        self.remove_networks(None);
+        let create = |name: &str, more: &[String]| {
+            let mut args = vec!["network", "create", "--label", &label];
+            args.extend(more.iter().map(String::as_str));
+            args.push(name);
+            self.checked(&args, 60, "create a network with limits")
+        };
+        // Routes name the gateway, so Podman first picks a subnet that is free here.
+        create(&trial, &[])?;
+        let format = "{{range .Subnets}}{{.Subnet}} {{.Gateway}}{{end}}";
+        let subnet = self.checked(
+            &["network", "inspect", "--format", format, &trial],
+            30,
+            "describe the new network",
+        );
+        self.checked(&["network", "rm", &trial], 30, "prepare its network")?;
+        let subnet = subnet?;
+        let (subnet, gateway) = subnet.trim().split_once(' ').ok_or_else(|| {
+            Error::new("Podman gave the dungeon's network no subnet, so it cannot be limited")
+        })?;
+        let mut args = vec![
+            format!("--subnet={subnet}"),
+            format!("--gateway={gateway}"),
+            "--opt=no_default_route=1".into(),
+            // Otherwise it could reach containers on Podman's other networks.
+            "--opt=isolate=strict".into(),
+        ];
+        if !self.env.network.internet {
+            // Podman's DNS server would pass questions, and data in them, outside.
+            args.push("--disable-dns".into());
+        }
+        args.extend(
+            wanted
+                .iter()
+                .map(|to| format!("--route={},{gateway}", to.cidr())),
+        );
+        create(&name, &args)?;
+        if self.network_routes()?.as_ref() == Some(&wanted) {
+            return Ok(());
+        }
+        self.remove_networks(None);
+        Err(Error::new(
+            "Podman did not make the dungeon's network with the limits asked for",
+        ))
+    }
+
+    /// Whether the running guest has exactly the routes its rules mean, as its
+    /// kernel reports them. True without rules.
+    pub(crate) fn network_limited(&self) -> Result<bool> {
+        if self.network().is_none() {
+            return Ok(true);
+        }
+        let table = self.script("exec /usr/bin/cat /proc/net/route", &[], None, 30);
+        let found = table.ok().and_then(|(_, out)| network::routes_in(&out));
+        Ok(found == Some(self.wanted_routes()?))
+    }
+
+    /// Remove the guest's networks, except `keep`. The engine refuses while a
+    /// container uses one.
+    pub(crate) fn remove_networks(&self, keep: Option<&str>) {
+        if self.engine != Engine::Podman {
+            return;
+        }
+        let filter = format!("label={LABEL_ENV}={}", self.env.name);
+        let list = [
+            "network",
+            "ls",
+            "--filter",
+            &filter,
+            "--format",
+            "{{.Name}}",
+        ];
+        let Ok((_, names)) = self.run(&list, 30) else {
+            return;
+        };
+        for name in names.lines().map(str::trim) {
+            if !name.is_empty() && Some(name) != keep {
+                let _ = self.run(&["network", "rm", name], 30);
+            }
+        }
+    }
+
+    fn service_file(&self) -> PathBuf {
         self.env.dir.join("opencode-service.json")
     }
 
@@ -641,7 +791,7 @@ impl<'a> Guest<'a> {
             std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
             let password = data_encoding::HEXLOWER.encode(&random);
             let text = serde_json::json!({ "password": password }).to_string();
-            crate::env::write_private(&private, text.as_bytes())?;
+            crate::paths::write_private(&private, text.as_bytes())?;
         }
         let (uid, gid) = host_ids()?;
         let mut args = vec![
@@ -700,9 +850,15 @@ impl<'a> Guest<'a> {
     /// Replace the container with one matching the current configuration. What
     /// can be checked beforehand is, so a refusal leaves the old one running.
     pub(crate) fn replace(&self) -> Result<()> {
+        self.env.check_current()?;
         self.check_mounts()?;
+        self.env.check_network()?;
         self.create_args()?;
         self.ready_image()?;
+        self.ready_seccomp()?;
+        if self.network_routes()?.is_none() {
+            self.ready_network()?;
+        }
         let prepared = self.volume_present()?;
         if prepared {
             self.prepare_home()?;
@@ -872,34 +1028,52 @@ impl<'a> Guest<'a> {
         command.args(args);
         capture(command, stdin, seconds)
     }
-
-    /// Start a detached guest process with selected variables from Dungeon's environment.
-    #[cfg(unix)]
-    pub(crate) fn spawn_detached(
-        &self,
-        script: &str,
-        args: &[&str],
-        env: &[(&str, &str)],
-        workdir: &str,
-    ) -> Result<()> {
-        let mut command = self.engine.command();
-        command.args(["exec", "--detach", "--workdir", workdir]);
-        for (key, value) in env {
-            command.args(["--env", key]);
-            command.env(key, value);
-        }
-        command.args([&self.container(), "sh", "-c", script, "sh"]);
-        command.args(args);
-        let (status, _) = capture(command, None, 60)?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(Error::new("could not start the process in the dungeon"))
-        }
-    }
 }
 
 const SERVICE_FILE: &str = "service.json";
+
+/// Succeeds only when a namespace was tried and refused. Full paths: the guest
+/// cannot change these files, but it can put others first on its `PATH`.
+const TRY_NAMESPACE: &str = "[ -x /usr/bin/unshare ] || exit 3
+/usr/bin/unshare --user /usr/bin/true 2>/dev/null && exit 4
+exit 0";
+
+/// The `clone` flags that make a mount, cgroup, UTS, IPC, user, PID or network
+/// namespace.
+const CLONE_NEW: u32 = 0x7e02_0000;
+
+/// A seccomp profile with every way to make a namespace taken out. `clone3` hides
+/// its flags from seccomp, so it reports "not implemented" and C libraries use
+/// `clone` instead. Docker's own profile does the same.
+fn without_namespaces(profile: &[u8]) -> Result<Vec<u8>> {
+    use serde_json::{Value, json};
+    let mut profile: Value = serde_json::from_slice(profile)?;
+    // What the profile does not name must be refused, or removing names widens it.
+    if profile["defaultAction"] != "SCMP_ACT_ERRNO" {
+        return Err(Error::new("it allows calls it does not name"));
+    }
+    let rules = profile["syscalls"]
+        .as_array_mut()
+        .ok_or_else(|| Error::new("it has no list of calls"))?;
+    let makes = |name: &Value| ["clone", "clone3", "unshare"].iter().any(|c| name == c);
+    for rule in rules.iter_mut() {
+        if let Some(names) = rule["names"].as_array_mut() {
+            names.retain(|name| !makes(name));
+        }
+    }
+    // `name` is an older form of `names`.
+    rules.retain(|rule| {
+        !makes(&rule["name"]) && rule["names"].as_array().is_none_or(|n| !n.is_empty())
+    });
+    rules.extend([
+        json!({ "names": ["clone"], "action": "SCMP_ACT_ALLOW", "args": [
+            { "index": 0, "value": CLONE_NEW, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ" }
+        ] }),
+        json!({ "names": ["clone3"], "action": "SCMP_ACT_ERRNO", "errnoRet": libc::ENOSYS }),
+        json!({ "names": ["unshare"], "action": "SCMP_ACT_ERRNO", "errnoRet": libc::EPERM }),
+    ]);
+    Ok(serde_json::to_vec(&profile)?)
+}
 
 /// Remove links `LINKS` made earlier, only while they still point where it
 /// pointed them.
@@ -1037,7 +1211,6 @@ pub(crate) fn exit_code(status: ExitStatus) -> i32 {
     if let Some(code) = status.code() {
         return code;
     }
-    #[cfg(unix)]
     if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
         return 128 + signal;
     }
@@ -1052,20 +1225,14 @@ pub(crate) fn exit_code(status: ExitStatus) -> i32 {
 /// pointed at a guest-written directory. The checks refuse symlinks, which
 /// would otherwise mount their host targets. `.git/hooks` is created empty when
 /// missing, as `git init` would, so the guest cannot add one.
-fn git_guard(project: &std::path::Path, dst: &str) -> Result<Vec<String>> {
+fn git_guard(engine: Engine, project: &Path, dst: &str) -> Result<Vec<String>> {
     use std::fs;
     let git = project.join(".git");
     let Ok(meta) = fs::symlink_metadata(&git) else {
         return Ok(Vec::new());
     };
-    let mount = |src: &std::path::Path, dst: String, readonly: bool| -> Result<[String; 2]> {
-        let suffix = if readonly { ",readonly" } else { "" };
-        Ok([
-            "--mount".into(),
-            format!("type=bind,src={},dst={dst}{suffix}", path_text(src)?),
-        ])
-    };
-    let refuse = |what: &std::path::Path, why: &str| {
+    let mount = |src: &Path, dst: String, readonly| bind(engine, src, &dst, readonly);
+    let refuse = |what: &Path, why: &str| {
         Error::new(format!(
             "cannot protect {}: {why}. This dungeon keeps Git settings and hooks read-only (--git-guard)",
             what.display()
@@ -1109,9 +1276,22 @@ fn git_guard(project: &std::path::Path, dst: &str) -> Result<Vec<String>> {
     Ok(args)
 }
 
-fn path_text(path: &std::path::Path) -> Result<&str> {
+/// A bind mount of a host path. Podman also ignores set-user-ID bits and device
+/// files in it, as it does in the home volume; Docker has no option for that.
+fn bind(engine: Engine, source: &Path, target: &str, readonly: bool) -> Result<[String; 2]> {
+    let mut mount = format!("type=bind,src={},dst={target}", path_text(source)?);
+    if engine == Engine::Podman {
+        mount.push_str(",nosuid,nodev");
+    }
+    if readonly {
+        mount.push_str(",readonly");
+    }
+    Ok(["--mount".into(), mount])
+}
+
+fn path_text(path: &Path) -> Result<&str> {
     path.to_str()
-        .filter(|t| crate::env::safe_path_text(t))
+        .filter(|t| crate::paths::safe_path_text(t))
         .ok_or_else(|| {
             Error::new(format!(
                 "{} cannot be shared: its path has a comma, quote or unusual character",
@@ -1120,7 +1300,6 @@ fn path_text(path: &std::path::Path) -> Result<&str> {
         })
 }
 
-#[cfg(unix)]
 pub(crate) fn host_ids() -> Result<(u32, u32)> {
     // SAFETY: getuid/getgid have no preconditions and cannot fail.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
@@ -1130,12 +1309,7 @@ pub(crate) fn host_ids() -> Result<(u32, u32)> {
     Ok((uid, gid))
 }
 
-#[cfg(not(unix))]
-pub(crate) fn host_ids() -> Result<(u32, u32)> {
-    Err(Error::new("dungeons run on Linux only"))
-}
-
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::env::{Config, Project, SCHEMA};
@@ -1149,8 +1323,6 @@ mod tests {
                 engine,
                 image: None,
                 ssh_port: 42022,
-                pids_limit: None,
-                git_guard: false,
                 projects: vec![Project {
                     path: "/src/app".into(),
                     name: "app".into(),
@@ -1162,6 +1334,8 @@ mod tests {
                 auth_setup: vec![],
                 connect_offered: false,
             },
+            network: Default::default(),
+            limits: Default::default(),
         }
     }
 
@@ -1182,14 +1356,10 @@ mod tests {
         assert!(!joined.contains(".sock"));
         assert!(!joined.contains("--privileged"));
         assert!(!joined.contains("0.0.0.0"));
+        // Docker rejects these options, so it must not be given them.
         let docker = env(Engine::Docker);
-        assert!(
-            !Guest::new(&docker)
-                .create_args()
-                .unwrap()
-                .join(" ")
-                .contains("keep-id")
-        );
+        let joined = Guest::new(&docker).create_args().unwrap().join(" ");
+        assert!(!joined.contains("keep-id") && !joined.contains("nosuid"));
     }
 
     #[test]
@@ -1245,7 +1415,9 @@ mod tests {
         assert_ne!(before, live);
         e.config.projects[1].mode = Mode::Readonly;
         let args = Guest::new(&e).create_args().unwrap();
-        assert!(args.contains(&"type=bind,src=/src/lib,dst=/src/lib,readonly".to_string()));
+        assert!(
+            args.contains(&"type=bind,src=/src/lib,dst=/src/lib,nosuid,nodev,readonly".to_string())
+        );
         assert_ne!(live, Guest::new(&e).spec().unwrap());
         e.config.projects[1].mode = Mode::Copy;
         let missing = Guest::new(&e).create_args().unwrap_err().to_string();
@@ -1258,7 +1430,7 @@ mod tests {
         let unset = Guest::new(&e).spec().unwrap();
         let args = Guest::new(&e).create_args().unwrap();
         assert!(!args.iter().any(|a| a.starts_with("--pids-limit")));
-        e.config.pids_limit = Some(2048);
+        e.limits.pids_limit = Some(2048);
         assert!(
             Guest::new(&e)
                 .create_args()
@@ -1268,10 +1440,47 @@ mod tests {
         assert_ne!(unset, Guest::new(&e).spec().unwrap());
     }
 
+    #[test]
+    fn restricted_profile_drops_every_rule_that_allows_namespaces() {
+        let profile = br#"{"defaultAction":"SCMP_ACT_ERRNO","defaultErrnoRet":38,"syscalls":[
+            {"names":["read","clone","clone3","unshare"],"action":"SCMP_ACT_ALLOW"},
+            {"names":["unshare"],"action":"SCMP_ACT_ALLOW","includes":{"caps":["CAP_SYS_ADMIN"]}},
+            {"name":"clone","action":"SCMP_ACT_ALLOW"}]}"#;
+        let out: serde_json::Value =
+            serde_json::from_slice(&without_namespaces(profile).unwrap()).unwrap();
+        assert_eq!(out["defaultErrnoRet"], 38, "the rest is kept");
+        let rules = out["syscalls"].as_array().unwrap();
+        assert_eq!(rules.len(), 4);
+        assert_eq!(rules[0]["names"], serde_json::json!(["read"]));
+        let allowed: Vec<_> = rules[1..]
+            .iter()
+            .filter(|rule| rule["action"] == "SCMP_ACT_ALLOW")
+            .collect();
+        assert_eq!(allowed.len(), 1);
+        assert_eq!(allowed[0]["args"][0]["op"], "SCMP_CMP_MASKED_EQ");
+        assert_eq!(
+            allowed[0]["args"][0]["value"],
+            libc::CLONE_NEWNS
+                | libc::CLONE_NEWCGROUP
+                | libc::CLONE_NEWUTS
+                | libc::CLONE_NEWIPC
+                | libc::CLONE_NEWUSER
+                | libc::CLONE_NEWPID
+                | libc::CLONE_NEWNET
+        );
+        for wide in [
+            r#"{"defaultAction":"SCMP_ACT_ALLOW","syscalls":[]}"#,
+            r#"{"defaultAction":"SCMP_ACT_ERRNO"}"#,
+            "",
+        ] {
+            assert!(without_namespaces(wide.as_bytes()).is_err(), "{wide}");
+        }
+    }
+
     fn live(path: &std::path::Path) -> Env {
         let mut e = env(Engine::Podman);
         e.config.projects[0].path = path.to_path_buf();
-        e.config.git_guard = true;
+        e.limits.git_guard = true;
         e
     }
 
@@ -1295,7 +1504,7 @@ mod tests {
         std::fs::write(root.join(".git/config"), "[core]\n").unwrap();
         // The guard is opt-in: without it a repository is one plain mount.
         let mut off = live(&root);
-        off.config.git_guard = false;
+        off.limits.git_guard = false;
         assert_eq!(mounts(&off).len(), 1);
         assert!(
             !root.join(".git/hooks").exists(),
@@ -1310,15 +1519,19 @@ mod tests {
         assert_eq!(
             mounts(&e),
             vec![
-                format!("type=bind,src={src},dst=/workspace/app"),
-                format!("type=bind,src={src}/.git,dst=/workspace/app/.git"),
-                format!("type=bind,src={src}/.git/config,dst=/workspace/app/.git/config,readonly"),
-                format!("type=bind,src={src}/.git/hooks,dst=/workspace/app/.git/hooks,readonly"),
+                format!("type=bind,src={src},dst=/workspace/app,nosuid,nodev"),
+                format!("type=bind,src={src}/.git,dst=/workspace/app/.git,nosuid,nodev"),
+                format!(
+                    "type=bind,src={src}/.git/config,dst=/workspace/app/.git/config,nosuid,nodev,readonly"
+                ),
+                format!(
+                    "type=bind,src={src}/.git/hooks,dst=/workspace/app/.git/hooks,nosuid,nodev,readonly"
+                ),
             ]
         );
         std::fs::write(root.join(".git/config.worktree"), "").unwrap();
         assert!(mounts(&e).contains(&format!(
-            "type=bind,src={src}/.git/config.worktree,dst=/workspace/app/.git/config.worktree,readonly"
+            "type=bind,src={src}/.git/config.worktree,dst=/workspace/app/.git/config.worktree,nosuid,nodev,readonly"
         )));
         assert_ne!(before, Guest::new(&e).spec().unwrap());
         // Read-only and copied projects need no guard.
@@ -1349,7 +1562,7 @@ mod tests {
         std::fs::write(root.join(".git"), "gitdir: /elsewhere\n").unwrap();
         let src = root.display().to_string();
         assert!(mounts(&live(&root)).contains(&format!(
-            "type=bind,src={src}/.git,dst=/workspace/app/.git,readonly"
+            "type=bind,src={src}/.git,dst=/workspace/app/.git,nosuid,nodev,readonly"
         )));
     }
 

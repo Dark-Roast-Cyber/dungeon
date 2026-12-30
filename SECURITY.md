@@ -9,8 +9,10 @@ Dungeon is an engineering preview and has not had an independent security audit.
 ## What Dungeon is
 
 A guest is an ordinary rootless-Podman or Docker container. Its isolation is the
-engine's standard namespace and cgroup isolation. Dungeon adds no syscall,
-filesystem or network policy. Outbound network access is the engine default, which is unrestricted.
+engine's standard namespace and cgroup isolation, on this computer's own kernel. The engine's
+default seccomp profile applies; [one option](#nested-containers) narrows it. Outbound
+network access is the engine default, which is unrestricted, unless you
+[limit it](#network-limits).
 Treat the agent, project content, downloaded code and guest-written files as untrusted.
 Trust the host administrator, the Dungeon binary and its private configuration,
 the engine, and the selected base image.
@@ -20,7 +22,7 @@ Docker daemon access is effectively host-root authority. Rootless Podman is pref
 ## Container settings
 
 Dungeon includes its container settings in a spec digest. If the requested
-settings change, check `dungeon status` and review the project list before
+settings change, check `dungeon status` and review the shared folders before
 running `dungeon reload`.
 
 - **User mapping.** Dungeon refuses host root and sets the guest UID and GID to
@@ -39,7 +41,7 @@ running `dungeon reload`.
 - **SELinux.** `label=disable` disables the engine's normal SELinux confinement
   for this guest, including container type and per-container label separation.
   This trades isolation for usability. On the Fedora host in
-  [validation](docs/validation.md#guest-preview-and-selinux-observations) the
+  [validation](docs/validation.md#what-the-checks-found) the
   guest's PID 1 ran as `container_runtime_t`, the engine's own domain, so
   SELinux adds little beyond ordinary file permissions. A kernel or engine escape
   lands with the host user's full rights. Dungeon leaves host enforcement
@@ -47,14 +49,74 @@ running `dungeon reload`.
   copy for untrusted changes, and keep secrets out of everything the guest can read.
 - **Mounts.** Dungeon mounts one home volume at the path of the host home, explicitly
   selected projects and optional read-only snapshots. It shares no host home,
-  engine socket, SSH agent or credential store.
+  engine socket, SSH agent or credential store. With Podman every mount from the host is
+  `nosuid,nodev`, so set-user-ID programs and device files in it have no effect. Docker
+  has no such option for bind mounts; there `no-new-privileges` and the missing
+  capabilities do that work alone, as they also do with Podman.
 - **Networking.** The engine publishes only `127.0.0.1:PORT -> 2222`.
   Other local users can reach that socket; [SSH](#ssh) requires a key.
-  Dungeon places no restriction on outbound traffic. That includes your local
+  Without [network limits](#network-limits), nothing restricts outbound traffic. That includes your local
   network, host services that listen on a non-loopback address (Docker's bridge
   gateway, Podman's `host.containers.internal`), and a cloud instance's metadata
   address. Exact reach depends on the engine's network mode; host services on
   `127.0.0.1` are normally out of reach.
+
+### Nested containers
+
+With Podman, a program in the guest can by default create a user namespace, and in it
+its own mount and network namespaces. It gains no rights on the host that way, but it is
+root inside them and can use parts of the kernel that are otherwise closed to it, such as
+mounting file systems, nftables and raw sockets. Many kernel vulnerabilities need exactly that.
+Docker's default profile refuses namespaces.
+
+`dungeon init --no-nested-containers` (stored as `"no_nested_containers": true`) refuses
+them with both engines:
+
+- Podman gets a copy of its own seccomp profile, made when the container is, that refuses
+  `unshare`, `clone` with a namespace flag, and `clone3`, whose flags a filter cannot
+  read. If the profile cannot be read, or allows calls it does not name, no container is made.
+- Docker is told to use its built-in profile, even if its daemon is set to another one.
+- After each start by Dungeon it tries to make a user namespace in the guest. If that works or
+  cannot be checked, it stops the dungeon with an error. `status` checks again.
+  An engine that restarts the container by itself keeps the profile but skips this check.
+
+It is off by default because it breaks programs that sandbox themselves: Codex runs
+commands in a sandbox made this way and fails without it. Turning Codex's sandbox off leaves the
+dungeon as the only boundary. It lowers the exposure to kernel bugs and does not replace
+kernel updates: install them, and restart into them, whether it is on or not.
+
+### Network limits
+
+`dungeon network` limits what a guest can reach, with Podman only. Everything is allowed by default.
+
+| Setting | Covers |
+| --- | --- |
+| `localhost` | Services on this computer that listen on more than `127.0.0.1`. Those on `127.0.0.1` are out of reach either way |
+| `local_network` | `10/8`, `172.16/12`, `192.168/16`, `100.64/10` (carriers, Tailscale) and `169.254/16`, which includes cloud metadata services |
+| `internet` | Every other address |
+| `allow`, `block` | IPv4 addresses and ranges. `block` wins over `allow`, which wins over the three settings |
+
+As soon as one is limited, the guest gets a Podman network of its own that has routes only
+to what is allowed. The guest has no right to change routes, also not from a user namespace
+it makes. Podman applies them at every start, also one Dungeon has no part in. After each start
+by Dungeon it compares the routes in the guest's kernel with the rules, and stops the dungeon if
+they differ; `status` compares them again. SSH to the guest works whatever the limits.
+
+What it does not do:
+
+- It filters addresses, not names, ports or content. Anything allowed can be used to send
+  data out, and one allowed address can serve many sites. There is no proxy.
+- With `internet` on, names are looked up through Podman, so a guest can look up names in your local
+  network. With it off, only DNS servers you allow answer.
+- With `localhost` off, every address this computer has when the network is made is left out.
+  If it gets another one while `local_network` is on, that address is reachable until the
+  next `reload`; `status` then says the limits are not in effect. Allowing a range does not
+  open this computer's address in it; allowing that exact address does.
+- A local network that uses public addresses counts as internet. Block its range.
+- There is no IPv6 in a dungeon with limits. Other containers of yours are unreachable
+  except through ports they publish.
+- Docker dungeons refuse limits: Docker has no routes to set, and rules added from outside would
+  be gone after a restart.
 
 ### SELinux troubleshooting
 
@@ -98,8 +160,7 @@ that host Git later runs as you, outside the container. The default assumes you
 run agents on repositories you trust and want them to manage Git fully.
 
 For repositories you don't trust, create the dungeon with `dungeon init
---git-guard` (stored as `"git_guard": true` in its `config.json`; after editing
-that file, run `dungeon reload`). Dungeon then mounts each live repository's
+--git-guard`, or set `git_guard = true` in `config.toml` and run `dungeon reload`. Dungeon then mounts each live repository's
 `.git/config`, `.git/config.worktree` (when present) and `.git/hooks` read-only
 and makes `.git` a separate mount point, so the guest cannot change them or swap
 `.git` for its own. A missing `.git/hooks` is created empty, as `git init` does.
@@ -132,7 +193,9 @@ content. Even with it, treat a live project as untrusted on the host:
 - editor tasks and workspace settings, `direnv`, package-manager scripts, Makefiles
   and test runners execute project files when you run them on the host.
 
-`project add --copy` applies the same path checks, then copies the source once
+### Safe copies
+
+`--safe` applies the same path checks, then copies the source once
 into `envs/NAME/copies/PROJECT` and mounts that copy read/write instead of the
 source. The walk opens each directory without following symlinks and resolves
 children through the open descriptor, so a path swapped for a symlink during the
@@ -153,7 +216,7 @@ on the host since the copy is reported as a conflict and left alone. The
 listing shows names, not contents; applied files can contain anything the
 agent wrote, including build scripts that later run on the host. The
 copy directory is guest-writable inside Dungeon's private directory; Dungeon only
-mounts it and deletes it (`discard`, `project remove --delete-copy`, `destroy`) without
+mounts it and deletes it (`discard`, `destroy`) without
 following guest-created symlinks.
 
 Configuration lives under `${XDG_CONFIG_HOME:-~/.config}/dungeon/envs/NAME` with
@@ -169,7 +232,14 @@ OpenCode's own API, so a guest can misreport it. Dungeon records those arguments
 directory at creation. For a container created before that record existed
 it says that the exact changes are unknown; `--verbose` then lists all new arguments.
 
-`defaults.json` may name the dungeon that commands without `-d` use in a
+`config.toml` in `${XDG_CONFIG_HOME:-~/.config}/dungeon` holds the limits of all dungeons. An agent
+that could write it could loosen its own, so Dungeon refuses it when it is a symlink, and that
+directory cannot be shared. Unknown or invalid settings stop every command except
+`dungeon config edit`, so a misspelled limit is never silently missing. Changes reach an existing dungeon
+only through a restart that shows them. `destroy` also removes the dungeon's own limits: a
+new dungeon of that name has only the general ones.
+
+The file may name the dungeon that commands without `-d` use in a
 directory. Dungeon writes that entry only when the host user names a dungeon
 and a path together. This includes `destroy`, which still needs `--yes`.
 
@@ -213,16 +283,35 @@ host shell commands. Configuration and engine output are never evaluated.
   re-pins whatever the guest publishes, so this protects against network spoofing,
   not against the guest itself.
 - Dungeon's SSH commands use `ssh -F` with a private configuration
-  (`IdentitiesOnly`, `IdentityAgent none`, `ForwardAgent no`). Dungeon never
-  edits `~/.ssh`. Adding `Include ~/.config/dungeon/ssh_config` is the user's choice.
+  (`IdentitiesOnly`, `IdentityAgent none`, `ForwardAgent no`). Of `~/.ssh`
+  Dungeon itself edits only `authorized_keys`, as described below. Adding `Include ~/.config/dungeon/ssh_config` is the user's choice.
 - `connect remote` and `connect local`, also offered once by `dungeon`, only print a
-  command. `local` adds one `Include` line to this user's `~/.ssh/config` when the
+  command. The line `remote` prints fetches a script from this host over SSH and runs it on
+  the other computer, which therefore trusts this host's account; `connect remote --script`
+  shows that script. `local` adds one `Include` line to this user's `~/.ssh/config` when the
   user runs it. The user runs `remote` on the other computer, where it edits that user's
-  `~/.ssh` and sends the public key through the host's own SSH server to
-  `key --add -`. It publishes no port and copies no private key. The guest host key
-  is pinned; that computer's SSH checks the host's own key as usual.
-  A DNS name is used only if it is a plain host name that resolves back to the
-  host's address, and a wrong answer still meets that SSH host key check.
+  `~/.ssh`, makes a key pair for this dungeon alone and sends the public key through the
+  host's own SSH server to `key --add - --via-host`. It publishes no port and copies no
+  private key. The guest host key is pinned; that computer's SSH checks the host's own key
+  as usual.
+- `key --via-host` also adds one line to this user's `~/.ssh/authorized_keys` (`src/access.rs`):
+  `restrict,port-forwarding`, `permitopen` for the dungeon's loopback port, an unusable
+  `permitlisten`, and a forced `echo`. So the key gives no shell, command, file copy, agent
+  or other port on this host. It has no passphrase: whoever takes the file reaches the
+  dungeon, with its logins and shared folders, until it is revoked. A computer that also has
+  a normal login here keeps that. `key --remove`, `key --clear-extra` and `destroy` remove
+  only lines written this way.
+  This limits what a compromised computer can do here. It does not contain the dungeon: the
+  guest only ever sees public keys, and an escape would have this user's rights anyway.
+  On Windows, `dungeon.exe --allow-login NAME PORT` writes the same line for the account it
+  runs as: in `.ssh\authorized_keys`, or for administrators in the file Windows' SSH server
+  reads for them, which only they and the system can change. There only `connect remote
+  --undo` removes it; `key` and `destroy` revoke the key in the dungeon.
+- The script changes desktop apps only after a typed `yes`: one entry in Claude's
+  `settings.json` (`src/claude.pl` refuses a file it cannot edit exactly), a VS Code
+  extension and the clipboard (`src/apps.sh`). It does not touch the apps' private databases.
+- For that line, a DNS name is used only if it is a plain host name that resolves back to
+  the host's address, and a wrong answer still meets that SSH host key check.
 - Over SSH, guest programs can write to the clipboard of the connecting computer
   if its terminal allows OSC 52. The guest's tmux configuration passes this on so
   copying works. Check pasted commands that an agent copied.
@@ -289,36 +378,39 @@ reboot also needs the user's `podman-restart.service` and lingering. `dungeon co
 enables whichever is missing, only after a typed `yes`. They apply to all of the
 user's containers with a restart policy, not only Dungeon's.
 
-## OpenCode attachment
+## Windows
+
+`dungeon.exe` runs the Linux program in a WSL distribution used only for Dungeon, so the
+container settings above apply there unchanged. Additionally:
+
+- The distribution cannot start Windows programs (`interop` is off). It does see the
+  Windows drives with your rights, as any WSL distribution does. Containers see only the
+  folders you share.
+- WSL distributions run in one virtual machine. Another distribution's root user can
+  reach this one, so they are not a boundary against each other.
+- Your Windows home, `AppData` and login folders such as `.ssh` cannot be shared, in any
+  letter case.
+- `connect` copies Dungeon's own private key for each dungeon to `.ssh\dungeon` in your
+  Windows home, because Windows' SSH refuses keys inside WSL. It opens only that dungeon.
+- Setup adds a `Run` entry for your user, which starts `dungeon.exe --at-sign-in`. It
+  downloads Ubuntu through `wsl.exe` and packages from Ubuntu. No administrator rights
+  are used, except by you to install WSL itself.
+
+## OpenCode's service
 
 `dungeon` runs the guest's own OpenCode client on the guest's background service.
 The service listens on guest loopback and its password stays in the guest.
-The rest of this section covers the explicit `attach` command.
-
-Host npm installs `@opencode/cli@latest` into Dungeon's private client directory.
-This runs the package's installation scripts on the host. The package and tag
-are fixed, and npm runs outside the project. The guest's reported version can
-trigger a refresh but cannot choose the package or version to install.
-
-`attach` starts `opencode serve` on guest loopback with a fresh random password,
-passed through the engine process environment rather than the command line. It reaches
-the server only through the SSH tunnel on a random host loopback port. The server
-is stopped when the UI exits. If Dungeon is killed, the server may keep running on
-guest loopback until `dungeon down`. Any local process that learns the password while the
-tunnel is open can drive an agent that can execute commands and write projects.
 
 ## Remaining risks
 
-- Container escape via kernel or engine bugs is out of scope for this boundary.
+- Container escape via kernel or engine bugs is out of scope for this boundary. Keep the
+  host kernel updated; [`--no-nested-containers`](#nested-containers) closes a common way to them.
 - Without `--git-guard`, guest code can plant commands in a live repository's
   `.git` that host Git runs as you ([Git in live projects](#git-in-live-projects)).
-- No egress control: the agent can send project data or guest credentials anywhere
-  reachable, including your local network and cloud metadata addresses ([#31](https://github.com/Dark-Roast-Cyber/dungeon/issues/31)). Open
-  outbound access is the deliberate default. An `offline` mode is deferred:
-  the current published SSH path needs networking, and guest package installs
-  and online logins need outbound access. A `restricted` mode is not offered without
-  an enforceable engine contract; Dungeon adds no proxy or policy language.
+- By default the agent can send project data or guest credentials anywhere reachable,
+  including your local network and cloud metadata addresses. Open outbound access is the
+  deliberate default; [network limits](#network-limits) narrow it by address, not by site or content.
 - `update` and `update agent` install the latest packages from the npm registry, and
   `update` and `update system` pull the latest `debian:trixie-slim` and packages. Nothing is pinned or attested.
-- Docker rootless, Docker userns-remap, remote engines, macOS and Windows hosts are not supported.
+- Docker rootless, Docker userns-remap, remote engines and macOS hosts are not supported. Windows support is new and was validated on one computer.
 - Live validation is limited to the combination recorded in [validation](docs/validation.md).
