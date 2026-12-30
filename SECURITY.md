@@ -207,7 +207,7 @@ guest has not touched, under the same copy rules. Nothing reaches the source
 unless the host user runs `dungeon apply` or accepts the offer shown when a
 `--safe` session ends. It compares the copy with
 hashes recorded at copy time, lists added, modified and deleted files, and
-writes after a typed `yes` or `--yes`. It applies the copy rules again and also
+writes after a typed answer or `--yes`. It applies the copy rules again and also
 skips `.git`, so hooks and repository configuration never come back. A path
 the guest replaced with a symlink is not treated as a deletion. Each file is
 written through a temporary file whose hash must match the reviewed one, and
@@ -224,10 +224,11 @@ mode 0700. Nothing is read from project checkouts. Dungeon only acts on
 containers and volumes that carry its `dev.dungeon.env=NAME` label, and it refuses a
 same-named resource it does not own. Configuration changes are detected via a
 digest label and require an explicit `reload`, `share` or `unshare`. `dungeon` can also recreate
-after describing what changed and receiving a typed `yes` or `--yes`. The description always
+after describing what changed and receiving a typed answer or `--yes`. The description always
 names the folders agents can edit, and the SSH port when it changes, and shows any other changed
-container option as it is; `--verbose` shows the raw create arguments. If work is running in the guest, stopping it always needs a typed
-`yes` on a terminal. The list of running work comes from guest processes and
+container option as it is; `--verbose` shows the raw create arguments. If work is running in the guest, stopping it always needs the
+whole word `yes`, typed on a terminal. So does deleting a dungeon or a safe copy, unless `--yes`
+is given. For everything else `y` is enough. The list of running work comes from guest processes and
 OpenCode's own API, so a guest can misreport it. Dungeon records those arguments in the private environment
 directory at creation. For a container created before that record existed
 it says that the exact changes are unknown; `--verbose` then lists all new arguments.
@@ -307,7 +308,7 @@ host shell commands. Configuration and engine output are never evaluated.
   runs as: in `.ssh\authorized_keys`, or for administrators in the file Windows' SSH server
   reads for them, which only they and the system can change. There only `connect remote
   --undo` removes it; `key` and `destroy` revoke the key in the dungeon.
-- The script changes desktop apps only after a typed `yes`: one entry in Claude's
+- The script changes desktop apps only after a typed answer: one entry in Claude's
   `settings.json` (`src/claude.pl` refuses a file it cannot edit exactly), a VS Code
   extension and the clipboard (`src/apps.sh`). It does not touch the apps' private databases.
 - For that line, a DNS name is used only if it is a plain host name that resolves back to
@@ -375,7 +376,7 @@ not parse the login terminal stream or log redirect URLs.
 
 Containers use the `unless-stopped` restart policy. Starting them after a host
 reboot also needs the user's `podman-restart.service` and lingering. `dungeon config boot`
-enables whichever is missing, only after a typed `yes`. They apply to all of the
+enables whichever is missing, only after a typed answer. They apply to all of the
 user's containers with a restart policy, not only Dungeon's.
 
 ## Windows

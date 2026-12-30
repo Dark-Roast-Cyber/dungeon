@@ -99,7 +99,7 @@ pub(super) fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
             "\nDungeon {name:?} does not exist yet. A new one starts empty: it shares none of\n\
              your folders and has no logins. Your own ~/.ssh is not changed."
         );
-        if !import::confirm(&format!("Type yes to create dungeon {name:?}: "))? {
+        if !import::confirm(&format!("Type y to create dungeon {name:?}: "))? {
             return Err(Error::new("cancelled; nothing changed"));
         }
         create(name, None, vec![], None, None, LimitArgs::default())?;

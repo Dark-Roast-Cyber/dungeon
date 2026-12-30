@@ -1334,6 +1334,7 @@ mod tests {
                 auth_setup: vec![],
                 connect_offered: false,
             },
+            saved: Default::default(),
             network: Default::default(),
             limits: Default::default(),
         }
@@ -1458,16 +1459,8 @@ mod tests {
             .collect();
         assert_eq!(allowed.len(), 1);
         assert_eq!(allowed[0]["args"][0]["op"], "SCMP_CMP_MASKED_EQ");
-        assert_eq!(
-            allowed[0]["args"][0]["value"],
-            libc::CLONE_NEWNS
-                | libc::CLONE_NEWCGROUP
-                | libc::CLONE_NEWUTS
-                | libc::CLONE_NEWIPC
-                | libc::CLONE_NEWUSER
-                | libc::CLONE_NEWPID
-                | libc::CLONE_NEWNET
-        );
+        // Every CLONE_NEW* flag that a mask can test, as in the engines' own profiles.
+        assert_eq!(allowed[0]["args"][0]["value"], 0x7e02_0000);
         for wide in [
             r#"{"defaultAction":"SCMP_ACT_ALLOW","syscalls":[]}"#,
             r#"{"defaultAction":"SCMP_ACT_ERRNO"}"#,
@@ -1494,6 +1487,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "macOS is not a supported host")]
     fn live_git_config_and_hooks_are_read_only() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -1542,6 +1536,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "macOS is not a supported host")]
     fn live_git_guard_refuses_symlinks_and_missing_config() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();

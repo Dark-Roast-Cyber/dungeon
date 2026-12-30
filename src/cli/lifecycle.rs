@@ -56,7 +56,7 @@ pub(super) fn start_at_boot() -> Result<i32> {
             "run this in a terminal to confirm it, or run the command above yourself",
         ));
     }
-    if !import::confirm("Type yes to turn it on: ")? {
+    if !import::confirm("Type y to turn it on: ")? {
         return Err(Error::new("cancelled; nothing changed"));
     }
     crate::boot::enable(&missing)?;
@@ -82,11 +82,7 @@ pub(super) fn update_harnesses(guest: &Guest<'_>, wanted: &[Harness]) -> Result<
         .collect();
     let later = hint(&guest.env.name, "reload");
     if (!working.is_empty() && !interactive())
-        || !approve_stop(
-            true,
-            &working,
-            "Type yes to stop this work and restart OpenCode's service: ",
-        )?
+        || !approve_stop(true, &working, "restart OpenCode's service")?
     {
         ui::note(&format!(
             "OpenCode is still working, so it keeps its old version for now. {later} switches to the new one."
@@ -117,8 +113,7 @@ pub(super) fn reload(guest: &Guest<'_>, image: bool, harnesses: bool, yes: bool)
     if state != State::Absent && spec != guest.spec()? {
         show_drift(guest, &spec)?;
         // This command is explicit, so only a terminal is asked again.
-        if !yes && interactive() && !import::confirm("Type yes to restart it with these changes: ")?
-        {
+        if !yes && interactive() && !import::confirm("Type y to restart it with these changes: ")? {
             return Err(Error::new("cancelled; nothing changed"));
         }
     }
@@ -127,11 +122,7 @@ pub(super) fn reload(guest: &Guest<'_>, image: bool, harnesses: bool, yes: bool)
     }
     // Checked after the build, which can take minutes, right before stopping.
     let sessions = guest.sessions()?;
-    if !approve_stop(
-        true,
-        &sessions,
-        "Type yes to stop this work and restart the dungeon: ",
-    )? {
+    if !approve_stop(true, &sessions, "restart the dungeon")? {
         return Err(Error::new("cancelled; the dungeon keeps running as before"));
     }
     // Installing first keeps the gap short; the home volume carries it over.
@@ -143,13 +134,7 @@ pub(super) fn reload(guest: &Guest<'_>, image: bool, harnesses: bool, yes: bool)
         }
         // Work may have started during the install, which can take minutes.
         let now = guest.sessions()?;
-        if now.len() > sessions.len()
-            && !approve_stop(
-                true,
-                &now,
-                "Type yes to stop this work and restart the dungeon: ",
-            )?
-        {
+        if now.len() > sessions.len() && !approve_stop(true, &now, "restart the dungeon")? {
             return Err(Error::new(
                 "cancelled; the agents are updated, but the dungeon was not restarted",
             ));
@@ -221,13 +206,13 @@ pub(super) fn note_unapplied(env: &Env) -> Result<()> {
 }
 
 /// Ask before going on. `yes` answers for the user unless work is running in
-/// the guest: stopping that always takes a typed answer.
-pub(super) fn approve_stop(yes: bool, sessions: &[String], prompt: &str) -> Result<bool> {
+/// the guest: stopping that always takes a typed answer. `action` says what for.
+pub(super) fn approve_stop(yes: bool, sessions: &[String], action: &str) -> Result<bool> {
     if sessions.is_empty() {
         return if yes {
             Ok(true)
         } else {
-            import::confirm(prompt)
+            import::confirm(&format!("Type y to {action}: "))
         };
     }
     ui::warn("Work is still running in the dungeon and would be stopped:");
@@ -244,7 +229,7 @@ pub(super) fn approve_stop(yes: bool, sessions: &[String], prompt: &str) -> Resu
             }
         )));
     }
-    import::confirm(prompt)
+    import::confirm_loss(&format!("Type yes to stop this work and {action}: "))
 }
 
 /// Show how the container settings changed and ask before recreating.
@@ -254,11 +239,18 @@ pub(super) fn approve_drift(guest: &Guest<'_>, spec: &str, yes: bool) -> Result<
         return Ok(false);
     }
     show_drift(guest, spec)?;
-    approve_stop(
-        yes,
-        &guest.sessions()?,
-        "Type yes to restart it with these changes: ",
+    let sessions = guest.sessions()?;
+    Ok(
+        approve_stop(yes, &sessions, "restart it with these changes")?
+            && approve_new_work(guest, sessions.len())?,
     )
+}
+
+/// Ask again right before a restart if more work runs than the `approved` sessions,
+/// as an answer may have taken a while.
+pub(super) fn approve_new_work(guest: &Guest<'_>, approved: usize) -> Result<bool> {
+    let now = guest.sessions()?;
+    Ok(now.len() <= approved || approve_stop(true, &now, "restart the dungeon")?)
 }
 
 /// The same changes as the engine gets them, for `--verbose`.
@@ -533,14 +525,18 @@ pub(super) fn destroy(guest: &Guest<'_>, yes: bool) -> Result<i32> {
          Your shared folders stay as they are.",
         env.name
     );
-    if !yes && !import::confirm("Type yes to delete it: ")? {
+    if !yes && !import::confirm_loss("Type yes to delete it: ")? {
         return Err(Error::new("cancelled; nothing changed"));
     }
     guest.remove_container()?;
     guest.remove_networks(None);
     guest.remove_volume()?;
     ssh::shut_out(env, None)?;
-    std::fs::remove_dir_all(&env.dir)?;
+    {
+        // So that a command saving right now does not bring part of it back.
+        let _lock = settings::lock()?;
+        std::fs::remove_dir_all(&env.dir)?;
+    }
     crate::windows::ssh::refresh();
     ui::ok(&format!("Deleted dungeon {:?}.", env.name));
     if settings::forget(&env.name)? {

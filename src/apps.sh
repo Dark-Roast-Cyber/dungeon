@@ -38,8 +38,9 @@ if [ -n "$claude$editor$opencode" ]; then
   [ -z "$claude" ] || echo "  Claude Desktop    add $name to ~/.claude/settings.json"
   [ -z "$editor" ] || echo "  VS Code           install the Remote - SSH extension"
   [ -z "$opencode" ] || echo "  OpenCode Desktop  copy $name to the clipboard, to paste there"
-  printf "Type yes to do this, or press Enter to skip: "
+  printf "Type y to do this, or press Enter to skip: "
   read -r answer || answer=
+  case $answer in [yY] | [yY][eE][sS]) answer=yes ;; esac
   if [ "$answer" = yes ]; then
     echo
     if [ -n "$claude" ]; then

@@ -13,7 +13,8 @@ use std::io::ErrorKind::NotFound;
 use std::path::{Path, PathBuf};
 use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value};
 
-/// A new file: every setting with its default, explained.
+/// A new file: every setting explained and commented out, so that removing one `#`
+/// is all it takes. Headings stay, or that line would end up under another one.
 const TEMPLATE: &str = include_str!("config.toml");
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -73,6 +74,27 @@ pub(crate) struct Limits {
     pub(crate) pids_limit: Option<u32>,
 }
 
+impl Limits {
+    /// By the names in `config.toml`, to find them there.
+    pub(crate) fn describe(&self) -> String {
+        let mut on = vec![];
+        if self.git_guard {
+            on.push("git_guard".to_string());
+        }
+        if self.no_nested_containers {
+            on.push("no_nested_containers".into());
+        }
+        if let Some(most) = self.pids_limit {
+            on.push(format!("pids_limit {most}"));
+        }
+        if on.is_empty() {
+            "none".into()
+        } else {
+            on.join(", ")
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct Folder {
@@ -123,9 +145,9 @@ fn read_or_import() -> Result<Option<String>> {
     }
 }
 
-/// Held while the file is read, changed and written, so that of two commands
-/// neither undoes the other's change.
-fn lock() -> Result<fs::File> {
+/// Held while this file or a `config.json` is read, changed and written, so that of
+/// two commands neither undoes the other's change.
+pub(crate) fn lock() -> Result<fs::File> {
     let root = root()?;
     private_dir(&root)?;
     let file = fs::File::create(root.join("config.lock"))?;
@@ -382,13 +404,11 @@ pub(crate) fn forget(name: &str) -> Result<bool> {
         }
         if settings.dungeon.contains_key(name) {
             section(doc, &["dungeon"])?.remove(name);
-            remove_if_empty(doc.as_table_mut(), "dungeon");
             found = true;
         }
         for (key, _) in settings.folder.iter().filter(|(_, f)| named(&f.dungeon)) {
             section(doc, &["folder", key])?.remove("dungeon");
             remove_if_empty(section(doc, &["folder"])?, key);
-            remove_if_empty(doc.as_table_mut(), "folder");
             found = true;
         }
         Ok(())
@@ -413,35 +433,45 @@ fn edit(change: impl FnOnce(&Settings, &mut DocumentMut) -> Result<()>) -> Resul
     write_private(&path()?, new.as_bytes())
 }
 
-/// Turn the template's `# key = "example"` into a setting, so a new value takes its
+/// Turn the template's `#key = "example"` into a setting, so a new value takes its
 /// place below its explanation.
 fn fill_in(doc: &mut DocumentMut, key: &str) {
     if doc.contains_key(key) {
         return;
     }
     let text = doc.to_string();
-    let hint = format!("# {key} = ");
-    let top = text.lines().take_while(|line| !line.starts_with('['));
+    let hint = format!("#{key} = ");
+    let top = text
+        .lines()
+        .take_while(|line| !line.trim_start().starts_with('['));
     if let Some(line) = top.into_iter().find(|line| line.starts_with(&hint))
-        && let Ok(new) = text.replacen(line, &line[2..], 1).parse()
+        && let Ok(new) = text.replacen(line, &line[1..], 1).parse::<DocumentMut>()
+        && new.contains_key(key)
     {
         *doc = new;
     }
 }
 
 /// The table at `keys`, made if missing. Works however the user wrote it:
-/// `[a.b]`, `a.b.c = 1` or `a = { b = {} }`.
+/// `[a.b]`, `a.b.c = 1` or `a = { b = {} }`. Below a heading such as the template's
+/// `[a]`, a new one is written as `b.c = 1`, like the examples there.
 fn section<'a>(doc: &'a mut DocumentMut, keys: &[&str]) -> Result<&'a mut dyn TableLike> {
     let mut table: &mut dyn TableLike = doc.as_table_mut();
+    let mut below_heading = false;
     for (i, key) in keys.iter().enumerate() {
         if !table.contains_key(key) {
             let mut new = Table::new();
-            // Only the last one gets a header of its own.
-            new.set_implicit(i + 1 < keys.len());
+            new.set_dotted(below_heading);
+            // Only the last one gets a heading of its own.
+            new.set_implicit(!below_heading && i + 1 < keys.len());
             table.insert(key, Item::Table(new));
         }
-        table = table
-            .get_mut(key)
+        let item = table.get_mut(key);
+        below_heading = item
+            .as_ref()
+            .and_then(|item| item.as_table())
+            .is_some_and(|table| !table.is_implicit() || table.is_dotted());
+        table = item
             .and_then(Item::as_table_like_mut)
             .ok_or_else(|| Error::new(format!("{key} is not a section in config.toml")))?;
     }
@@ -462,7 +492,6 @@ fn prune(doc: &mut DocumentMut, name: &str) {
         }
         remove_if_empty(dungeons, name);
     }
-    remove_if_empty(doc.as_table_mut(), "dungeon");
 }
 
 /// A new value with the spacing and comment of the one it replaces.
@@ -605,6 +634,7 @@ fn import_defaults() -> Result<Option<String>> {
         Ok(())
     };
     for (key, used) in [
+        ("agents", !defaults.harnesses.is_empty()),
         ("agent", defaults.harness.is_some()),
         ("default_dungeon", defaults.dungeon.is_some()),
         ("image", defaults.image.is_some()),
@@ -646,24 +676,66 @@ mod tests {
     }
 
     #[test]
-    fn the_template_says_exactly_what_happens_without_a_file() {
-        let template = settings(TEMPLATE);
-        let none = Settings::default();
-        assert_eq!(template.at(None), none.at(None));
-        assert_eq!(template.network("x"), none.network("x"));
-        assert_eq!(template.limits("x"), none.limits("x"));
-        assert!(none.network("x").is_open());
-        // The examples in comments are valid too.
-        let examples: String = TEMPLATE
-            .lines()
-            .skip_while(|line| !line.contains("One dungeon can differ"))
-            .filter_map(|line| line.strip_prefix("# "))
-            .filter(|line| line.starts_with('[') || line.contains(" = "))
-            .map(|line| format!("{line}\n"))
-            .collect();
-        let used = settings(&examples);
-        assert!(!used.network("work").localhost && used.limits("work").git_guard);
-        assert_eq!(used.folder["~/src/api"].agent, Some(Harness::Claude));
+    fn the_template_changes_nothing_and_each_line_works_by_removing_its_mark() {
+        assert_eq!(settings(TEMPLATE), Settings::default());
+        assert!(Settings::default().network("x").is_open());
+        let lines: Vec<&str> = TEMPLATE.lines().collect();
+        let is_setting = |line: &str| {
+            let rest = line.strip_prefix('#');
+            rest.is_some_and(|rest| !rest.is_empty() && !rest.starts_with(' '))
+        };
+        let on = |chosen: &dyn Fn(usize) -> bool| {
+            let line = |(i, line): (usize, &&str)| match chosen(i) && is_setting(line) {
+                true => line[1..].to_string(),
+                false => line.to_string(),
+            };
+            settings(
+                &lines
+                    .iter()
+                    .enumerate()
+                    .map(line)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+        };
+        for i in (0..lines.len()).filter(|i| is_setting(lines[*i])) {
+            assert_ne!(on(&|n| n == i), Settings::default(), "{}", lines[i]);
+        }
+        // Every setting there is has its line.
+        let all = on(&|_| true);
+        assert!(all.agent.is_some() && !all.agents.is_empty());
+        assert!(all.default_dungeon.is_some() && all.image.is_some());
+        let network = &all.network;
+        assert!(network.localhost.is_some() && network.local_network.is_some());
+        assert!(network.internet.is_some() && !network.allow.is_empty());
+        assert!(!network.block.is_empty());
+        let limits = &all.limits;
+        assert!(limits.git_guard.is_some() && limits.no_nested_containers.is_some());
+        assert!(limits.pids_limit.is_some());
+        assert!(all.network("work").local_network && !all.network("other").local_network);
+        assert_eq!(all.folder["~/src/api"].agent, Some(Harness::Claude));
+    }
+
+    #[test]
+    fn commands_write_below_the_template_headings_and_take_only_that_back() {
+        let mut doc: DocumentMut = TEMPLATE.parse().unwrap();
+        let table = section(&mut doc, &["dungeon", "work", "network"]).unwrap();
+        set(table, "localhost", Some(false.into())).unwrap();
+        let table = section(&mut doc, &["folder", "~/src/app"]).unwrap();
+        set(table, "dungeon", Some("work".into())).unwrap();
+        let text = doc.to_string();
+        assert!(
+            text.contains("\n[dungeon]\nwork.network.localhost = false\n#work.network"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\n[folder]\n\"~/src/app\".dungeon = \"work\"\n#"),
+            "{text}"
+        );
+        assert!(!settings(&text).network("work").localhost);
+        section(&mut doc, &["dungeon"]).unwrap().remove("work");
+        section(&mut doc, &["folder"]).unwrap().remove("~/src/app");
+        assert_eq!(doc.to_string(), TEMPLATE);
     }
 
     #[test]
@@ -771,8 +843,14 @@ mod tests {
             text.contains("the first time.\nagent = \"claude\"\n"),
             "{text}"
         );
-        assert!(!text.contains("# agent = \"opencode\""), "{text}");
-        assert!(text.contains("# default_dungeon = "), "{text}");
+        assert!(!text.contains("#agent = "), "{text}");
+        assert!(text.contains("#default_dungeon = "), "{text}");
+
+        // An example below a heading, however it is written, is not a general one.
+        let text = "  [folder.\"/src\"]\n#agent = \"opencode\"\n";
+        let mut doc: DocumentMut = text.parse().unwrap();
+        fill_in(&mut doc, "agent");
+        assert_eq!(doc.to_string(), text);
     }
 
     #[test]

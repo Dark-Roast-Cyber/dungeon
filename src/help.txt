@@ -9,6 +9,7 @@ Usage: dungeon [PATH]        open your agent, here or in PATH
   login AGENT    sign an agent in
   status         what is running, shared and signed in
   list           all your dungeons
+  config         your settings; `dungeon config edit` opens them in one file
   doctor         look for common problems; changes nothing
   reload         restart it to apply changes
   update         update the agents and the system

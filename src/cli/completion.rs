@@ -141,7 +141,7 @@ pub(super) fn install_completion(yes: bool) -> Result<i32> {
         eprintln!("  {line}");
     }
     eprintln!();
-    if !yes && !import::confirm("Type yes to set up tab completion: ")? {
+    if !yes && !import::confirm("Type y to set up tab completion: ")? {
         return Err(Error::new("cancelled; nothing changed"));
     }
     if let Some(dir) = setup.file.parent() {

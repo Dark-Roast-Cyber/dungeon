@@ -313,10 +313,10 @@ impl Front {
                 "setting this up needs your confirmation. Run `dungeon` in a terminal",
             ));
         }
-        eprint!("Type yes to set it up: ");
+        eprint!("Type y to set it up: ");
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer)?;
-        if answer.trim().eq_ignore_ascii_case("yes") {
+        if ["y", "yes"].contains(&answer.trim().to_lowercase().as_str()) {
             Ok(())
         } else {
             Err(Error::new("cancelled; nothing changed"))

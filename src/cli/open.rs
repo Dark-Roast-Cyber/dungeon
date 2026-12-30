@@ -266,6 +266,8 @@ pub(super) fn open(
         .filter(|_| here.is_some_and(|dir| safe || env.mapped(dir).is_none()));
     let mut unsaved = Unsaved(None);
     let mut safe_project = None;
+    // How much running work the user agreed to stop.
+    let mut stopping = 0;
     let workdir = if let Some((project, dir)) = copied {
         if !safe && target.is_some() {
             return Err(Error::new(format!(
@@ -294,9 +296,14 @@ pub(super) fn open(
             )));
         }
         let project = env.add_project(dir, None, Mode::Copy)?.clone();
-        approve_copy(&env, &project, existed, &state, yes)?;
+        stopping = approve_copy(&env, &project, existed, &state, yes)?;
         let report = copy::copy_project(&project.path, &env.copy_dir(&project))?;
-        unsaved.0 = Some(env.copy_dir(&project));
+        unsaved.0 = Some((
+            name.into(),
+            project.clone(),
+            env.copy_dir(&project),
+            baseline_path(&env, &project),
+        ));
         save_baseline(&env, &project, &report.baseline)?;
         eprintln!(
             "Copied {}. Left out {}: names that look like credentials, links and special files.",
@@ -318,7 +325,7 @@ pub(super) fn open(
                 Some(dir) => dir,
                 None => {
                     let project = env.add_project(target, None, Mode::Live)?.clone();
-                    approve_mount(&env, &project, existed, &state, yes)?;
+                    stopping = approve_mount(&env, &project, existed, &state, yes)?;
                     recreate = true;
                     env.guest_path(&project)
                 }
@@ -349,7 +356,13 @@ pub(super) fn open(
     // Adding a project already listed and approved stopping the guest's work.
     let approved = recreate;
     recreate |= apply_config(&mut env, config, previous, harness)?;
+    // Where in the copy, before other commands' changes can move it.
+    let inside = safe_project.as_ref().and_then(|project| {
+        let rest = workdir.strip_prefix(&env.guest_path(project))?;
+        Some(rest.to_string())
+    });
     env.save()?;
+    let drifted = drifted || env.saved.merged;
     unsaved.0 = None;
     if !existed {
         created(&env);
@@ -381,24 +394,26 @@ pub(super) fn open(
 
     let guest = Guest::new(&env);
     let mut keep = false;
-    if state != State::Absent && drifted && approved {
-        ui::warn("Other changes are waiting for a restart too.");
-        if !approve_drift(&guest, &spec, yes)? {
-            return Err(Error::new(format!(
-                "the folder is not in the dungeon until it restarts. Restart it with {}",
-                hint(name, "reload")
-            )));
-        }
-    } else if state != State::Absent && !approved {
-        if recreate && !drifted {
+    if state != State::Absent {
+        let current = spec == guest.spec()?;
+        if approved {
+            let go = if drifted && !current {
+                ui::warn("Other changes are waiting for a restart too.");
+                approve_drift(&guest, &spec, yes)?
+            } else {
+                approve_new_work(&guest, stopping)?
+            };
+            if !go {
+                return Err(Error::new(format!(
+                    "the folder is not in the dungeon until it restarts. Restart it with {}",
+                    hint(name, "reload")
+                )));
+            }
+        } else if recreate && (current || !drifted) {
             // The new OpenCode snapshot was approved; stopping work was not.
-            recreate = approve_stop(
-                true,
-                &guest.sessions()?,
-                "Type yes to stop this work and restart the dungeon: ",
-            )?;
+            recreate = approve_stop(true, &guest.sessions()?, "restart the dungeon")?;
             keep = !recreate;
-        } else if spec != guest.spec()? {
+        } else if !current {
             recreate = approve_drift(&guest, &spec, yes)?;
             keep = !recreate && interactive();
         }
@@ -428,9 +443,15 @@ pub(super) fn open(
             }
         }
     }
+    let place = |env: &Env| match (&safe_project, &inside) {
+        (Some(project), Some(inside)) => Ok(copy_in_guest(env, project)? + inside),
+        _ => Ok::<String, Error>(workdir.clone()),
+    };
     if !yes {
-        offer_connect(&mut env, &workdir)?;
+        let folder = place(&env)?;
+        offer_connect(&mut env, &folder)?;
     }
+    let workdir = place(&env)?;
     let guest = Guest::new(&env);
     // The guest's own client opens this directory on the background service
     // OpenCode Desktop also uses, so a session outlives this terminal.
@@ -441,13 +462,39 @@ pub(super) fn open(
     Ok(code)
 }
 
+/// Where the container has a safe copy. Asked of the container itself: if someone
+/// shares a folder around it meanwhile, the copy moves, and its old place may then
+/// have the real files.
+fn copy_in_guest(env: &Env, project: &crate::env::Project) -> Result<String> {
+    let guest = Guest::new(env);
+    let (_, spec) = guest.state()?;
+    let args = match guest.recorded_args(&spec) {
+        Some(args) => args,
+        None if spec == guest.spec()? => guest.create_args()?,
+        None => vec![],
+    };
+    let source = env.copy_dir(project);
+    args.iter()
+        .filter_map(|arg| bind(arg))
+        .find(|(from, ..)| Path::new(from) == source)
+        .map(|(_, to, _)| to.to_string())
+        .ok_or_else(|| {
+            Error::new(format!(
+                "the safe copy {} is not in the running dungeon. Restart it with {}, then open the copy again",
+                project.name,
+                hint(&env.name, "reload")
+            ))
+        })
+}
+
+/// The number of running sessions it may stop.
 pub(super) fn approve_copy(
     env: &Env,
     project: &crate::env::Project,
     existed: bool,
     state: &State,
     yes: bool,
-) -> Result<()> {
+) -> Result<usize> {
     eprintln!(
         "Safe mode: agents work on a private copy of {}, at {} in {} {:?}.\n\
          Nothing changes in {} until you run {}.\n\
@@ -466,23 +513,29 @@ pub(super) fn approve_copy(
     if *state != State::Absent {
         eprintln!("{RESTARTS}");
     }
-    if !approve_stop(
-        yes,
-        &Guest::new(env).sessions()?,
-        "Type yes to make the copy: ",
-    )? {
+    let sessions = Guest::new(env).sessions()?;
+    if !approve_stop(yes, &sessions, "make the copy")? {
         return Err(Error::new("cancelled; nothing changed"));
     }
-    Ok(())
+    Ok(sessions.len())
 }
 
-/// A copy no configuration names yet; deleted if opening it stops before saving.
-pub(super) struct Unsaved(pub(super) Option<PathBuf>);
+/// A new copy of the named dungeon, with its directory and baseline. Deleted if
+/// opening it stops before it is saved.
+pub(super) struct Unsaved(Option<(String, crate::env::Project, PathBuf, PathBuf)>);
 
 impl Drop for Unsaved {
     fn drop(&mut self) {
-        if let Some(dir) = &self.0 {
+        let Some((name, project, dir, baseline)) = &self.0 else {
+            return;
+        };
+        // Copying OpenCode settings saves too, so it may be there after all.
+        let saved = Env::read(name).map_or(true, |config| {
+            config.is_some_and(|c| c.projects.contains(project))
+        });
+        if !saved {
             let _ = std::fs::remove_dir_all(dir);
+            let _ = std::fs::remove_file(baseline);
         }
     }
 }
@@ -565,13 +618,14 @@ pub(super) fn apply_config(
     }
 }
 
+/// The number of running sessions it may stop.
 pub(super) fn approve_mount(
     env: &Env,
     project: &crate::env::Project,
     existed: bool,
     state: &State,
     yes: bool,
-) -> Result<()> {
+) -> Result<usize> {
     eprintln!(
         "Share {} ({}) with {} {:?}.",
         crate::paths::tilde(&project.path),
@@ -588,10 +642,11 @@ pub(super) fn approve_mount(
     if *state != State::Absent {
         eprintln!("{RESTARTS}");
     }
-    if !approve_stop(yes, &Guest::new(env).sessions()?, "Type yes to share it: ")? {
+    let sessions = Guest::new(env).sessions()?;
+    if !approve_stop(yes, &sessions, "share it")? {
         return Err(Error::new("cancelled; nothing changed"));
     }
-    Ok(())
+    Ok(sessions.len())
 }
 
 /// Said whenever a folder is shared read/write, in the same words.
@@ -637,7 +692,7 @@ pub(super) fn offer_folder(env: &mut Env, cwd: Option<&Path>) -> Result<()> {
         crate::paths::tilde(dir)
     );
     ui::warn(EDITS_REAL_FILES);
-    if import::confirm("Type yes to share it, or press Enter to skip: ")? {
+    if import::confirm("Type y to share it, or press Enter to skip: ")? {
         let project = env.add_project(dir, None, Mode::Live)?.clone();
         folder_warnings(env, &project);
     }

@@ -132,6 +132,7 @@ pub(crate) fn run() -> Result<i32> {
             let project = pick_copy(&env, project)?;
             let index = find_copy(&env, &project)?;
             let pending = pending(&env, &env.config.projects[index]);
+            let version = copy_version(&env, &env.config.projects[index]);
             if let Some(count) = pending.filter(|count| *count > 0) {
                 ui::warn(&format!(
                     "This loses {} you have not applied. See what changed with {}.",
@@ -139,8 +140,15 @@ pub(crate) fn run() -> Result<i32> {
                     hint(&name, &format!("diff {project}"))
                 ));
             }
-            if !yes && !import::confirm(&format!("Type yes to delete the safe copy {project}: "))? {
+            if !yes
+                && !import::confirm_loss(&format!("Type yes to delete the safe copy {project}: "))?
+            {
                 return Err(Error::new("cancelled; nothing changed"));
+            }
+            if version != copy_version(&env, &env.config.projects[index]) {
+                return Err(Error::new(format!(
+                    "another command changed the safe copy {project} just now, so nothing was deleted. Run this again"
+                )));
             }
             discard(&mut env, index)?;
             Ok(0)
@@ -154,17 +162,16 @@ pub(crate) fn run() -> Result<i32> {
             remove,
         } => {
             let mut env = Env::load(&name)?;
-            if remove {
-                import::remove(&mut env)?;
-            } else {
-                import::import(&mut env, &entries, yes, add)?;
-            }
             env.config.opencode_config = Some(if remove {
                 ConfigMode::None
             } else {
                 ConfigMode::Copy
             });
-            env.save()?;
+            if remove {
+                import::remove(&mut env)?;
+            } else {
+                import::import(&mut env, &entries, yes, add)?;
+            }
             apply_import(&env, yes)?;
             Ok(0)
         }
@@ -517,6 +524,12 @@ fn configure(change: Option<ConfigCmd>) -> Result<i32> {
                 "Dungeon  {} (change: `dungeon config default NAME`)",
                 fallback_name(settings.default_dungeon.as_deref())
             );
+            // No dungeon has an empty name, so these are the general ones.
+            println!(
+                "Network  dungeons can reach {}",
+                settings.network("").describe()
+            );
+            println!("Limits   {}", settings.limits("").describe());
             let boot = Engine::select(EngineChoice::Auto)
                 .ok()
                 .and_then(crate::boot::missing);
@@ -531,13 +544,13 @@ fn configure(change: Option<ConfigCmd>) -> Result<i32> {
                 }
             );
             println!(
-                "File     {} (change: `dungeon config edit`)",
+                "File     {} (change anything: `dungeon config edit`)",
                 crate::paths::tilde(&settings::path()?)
             );
             let dungeons = crate::env::list()?;
             let differ: Vec<&str> = settings.dungeon.keys().map(String::as_str).collect();
             if !differ.is_empty() {
-                println!("Own settings: {}", differ.join(", "));
+                println!("Dungeons with settings of their own: {}", differ.join(", "));
             }
             for name in differ.iter().filter(|n| !dungeons.iter().any(|d| d == *n)) {
                 ui::warn(&format!(
@@ -566,32 +579,68 @@ fn edit_settings() -> Result<i32> {
         println!("{}", path.display());
         return Ok(0);
     };
-    // As Git does it: the variable may hold options, such as `code --wait`.
-    let status = std::process::Command::new("sh")
-        .args(["-c", &format!("{editor} \"$1\""), "sh"])
-        .arg(&path)
-        .status()?;
-    if !status.success() {
-        return Err(Error::new(format!(
-            "{editor} did not close normally. Your settings are in {}",
-            path.display()
-        )));
-    }
-    Settings::load()?;
-    ui::ok("Your settings can be read.");
+    let settings = loop {
+        // As Git does it: the variable may hold options, such as `code --wait`.
+        let status = std::process::Command::new("sh")
+            .args(["-c", &format!("{editor} \"$1\""), "sh"])
+            .arg(&path)
+            .status()?;
+        if !status.success() {
+            return Err(Error::new(format!(
+                "{editor} did not close normally. Your settings are in {}",
+                path.display()
+            )));
+        }
+        match Settings::load() {
+            Ok(settings) => break settings,
+            Err(e) => ui::error(e),
+        }
+        ui::prompt("Press Enter to correct it now, or Ctrl-C to do it later: ")?;
+        if std::io::stdin().read_line(&mut String::new())? == 0 {
+            return Ok(1);
+        }
+    };
+    ui::ok("Your settings are saved.");
+    let _ = IMPLICIT.set(implicit_name(&settings, None));
+    let mut code = 0;
     for name in crate::env::list()? {
-        let waits = Env::load(&name).and_then(|env| {
-            let guest = Guest::new(&env);
-            let (state, spec) = guest.state()?;
-            Ok(state != State::Absent && spec != guest.spec()?)
-        });
-        if waits.unwrap_or(false) {
-            ui::note(&format!(
-                "dungeon {name:?} keeps its old settings until `dungeon -d {name} reload`, which shows what changes first."
-            ));
+        match offer_settings(&name) {
+            Ok(true) => {}
+            Ok(false) => code = 1,
+            // It says so again when it is used.
+            Err(e) => ui::warn(&format!("dungeon {name:?} could not be checked: {e}")),
         }
     }
-    Ok(0)
+    Ok(code)
+}
+
+/// Offer a running dungeon the settings just edited. A stopped one shows them when
+/// it is opened. False if a restart failed.
+fn offer_settings(name: &str) -> Result<bool> {
+    let env = Env::load(name)?;
+    let guest = Guest::new(&env);
+    let (state, spec) = guest.state()?;
+    if state == State::Absent || spec == guest.spec()? {
+        return Ok(true);
+    }
+    if state == State::Running && approve_drift(&guest, &spec, false)? {
+        if let Err(e) = restart(&guest) {
+            ui::failed(&format!(
+                "Dungeon {name:?} did not restart: {e}. Try again with {}.",
+                hint(name, "reload")
+            ));
+            return Ok(false);
+        }
+        ui::ok(&format!(
+            "Restarted dungeon {name:?}. Reconnect any open apps."
+        ));
+    } else {
+        ui::note(&format!(
+            "dungeon {name:?} keeps its old settings for now. Apply the new ones with {}.",
+            hint(name, "reload")
+        ));
+    }
+    Ok(true)
 }
 
 fn interactive() -> bool {

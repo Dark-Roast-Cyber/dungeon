@@ -100,7 +100,7 @@ Docker dungeons cannot be limited. See [what this does not stop](../SECURITY.md#
 ```sh
 dungeon --safe ~/src/app   # copy it once, then open the agent in the copy
 dungeon diff               # A added, M modified, D deleted, C conflict
-dungeon apply              # write those changes to ~/src/app after you type yes
+dungeon apply              # write those changes to ~/src/app, after asking
 dungeon discard            # delete the copy when you are done
 ```
 
@@ -167,7 +167,7 @@ script from this host over SSH and runs it. To read the script first, run
    key cannot open a shell, run commands, copy files or reach anything else on this host,
 3. writes `dungeon-NAME.COMPUTER.conf` and `.known_hosts` in its `~/.ssh`, adds one
    `Include` line to `~/.ssh/config` and tests the login,
-4. offers to set up the desktop apps it finds, and changes nothing unless you type `yes`:
+4. offers to set up the desktop apps it finds, and changes nothing unless you type `y`:
 
    | App | What it does |
    | --- | --- |
@@ -181,7 +181,7 @@ The offer lists only apps that are installed and still need something. To add on
 1. Install [Claude Desktop](https://claude.com/download) or
    [VS Code](https://code.visualstudio.com/download). Open Claude once. For VS Code, check
    that `code --version` works in a terminal.
-2. Paste the same line again and type `yes`.
+2. Paste the same line again and type `y`.
 
 If that computer already uses the name for a dungeon elsewhere, it stops and says so.
 On the dungeon's own computer the short `dungeon-NAME` works as well.
@@ -342,35 +342,41 @@ dungeon, or to see all there is to change, open it:
 dungeon config edit
 ```
 
-This makes `~/.config/dungeon/config.toml` the first time, with every setting explained and
-set to what Dungeon does anyway. Keep only the lines you want. For example:
+This makes `~/.config/dungeon/config.toml` the first time. It lists every setting with an
+explanation, all commented out. Remove the `#` in front of a line to use it:
 
 ```toml
-agent = "opencode"            # what `dungeon` opens
-agents = ["codex"]            # installed too
+[network]
 
-[network]                     # for every dungeon
+# Servers on this computer. Those listening only on 127.0.0.1 are never reachable.
+#localhost = false
+
+# Other devices near you: private, VPN (Tailscale) and link-local addresses.
 local_network = false
-allow = ["192.168.1.50"]      # the model server
-
-[limits]
-git_guard = true
-
-[dungeon.work.network]        # only the dungeon "work"
-local_network = true
-
-[folder."~/src/api"]          # this folder and those in it
-dungeon = "work"
-agent = "claude"
 ```
 
-- **The most specific setting wins.** `[dungeon.NAME.network]` and `[dungeon.NAME.limits]` win over
-  `[network]` and `[limits]`. Addresses in `allow` and `block` are added together instead. For
-  folders, the closest one wins.
+When you close the editor, Dungeon checks the file. If there is a mistake, it says where and
+lets you correct it at once. Then it shows what changes in each running dungeon and offers to
+restart it. `dungeon config` shows your settings in short.
+
+One dungeon or folder can differ:
+
+```toml
+[dungeon]
+work.network.local_network = true      # only the dungeon "work"
+
+[folder]
+"~/src/api".dungeon = "work"           # this folder and those in it
+"~/src/api".agent = "claude"
+```
+
+- **The most specific setting wins.** What `[dungeon]` has for a dungeon wins over `[network]` and
+  `[limits]`. Addresses in `allow` and `block` are added together instead. For folders, the
+  closest one wins.
 - **Limits belong to dungeons.** Folders in one dungeon share its limits. A project that needs
   its own gets its own dungeon.
-- **Nothing changes by itself.** A dungeon that exists keeps its limits until you run
-  `dungeon reload`. If another command, such as `share`, needs a restart, it shows these changes
+- **Nothing changes by itself.** A dungeon that exists keeps its limits until it restarts, for
+  example with `dungeon reload`. If another command, such as `share`, needs a restart, it shows these changes
   too and asks. `dungeon status` shows what would change, and `dungeon network` where each
   network setting comes from.
 - **Mistakes stop Dungeon.** A misspelled setting is an error, not ignored. Only

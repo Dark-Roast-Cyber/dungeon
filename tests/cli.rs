@@ -124,7 +124,8 @@ fn bare_dungeon_creates_starts_and_opens_the_remembered_harness_without_sharing_
     let named = f.ok(&["-d", "work", "--agent", "claude", "--yes", &app]);
     assert!(named.contains("now opens dungeon \"work\""), "{named}");
     let settings = fs::read_to_string(f.settings()).unwrap();
-    assert!(settings.contains("]\ndungeon = \"work\"\n"), "{settings}");
+    let line = format!("\n[folder]\n\"{app}\".dungeon = \"work\"\n");
+    assert!(settings.contains(&line), "{settings}");
     f.take_calls();
     let again = f.ok(&[]);
     assert!(!again.contains("now opens dungeon") && !again.contains("could not see this folder"));
@@ -547,7 +548,7 @@ fn process_limit_is_opt_in_at_init() {
     assert!(
         fs::read_to_string(f.settings())
             .unwrap()
-            .contains("[dungeon.default.limits]\npids_limit = 8192")
+            .contains("\ndefault.limits.pids_limit = 8192")
     );
     f.ok(&["up"]);
     assert!(
@@ -716,7 +717,7 @@ fn network_limits_that_do_not_hold_stop_the_dungeon() {
     assert!(!f.read("create-args").contains("--network"));
     assert!(f.networks().is_empty());
     let settings = fs::read_to_string(f.settings()).unwrap();
-    assert!(!settings.contains("\n[dungeon.default"), "{settings}");
+    assert!(!settings.contains("\ndefault."), "{settings}");
 }
 
 #[test]
@@ -2042,7 +2043,7 @@ fn help_is_short_and_lists_everything_only_on_request() {
     let short = f.ok(&["--help"]);
     assert_eq!(short, f.ok(&["help"]));
     assert!(short.contains("unshare PATH") && !short.contains("ssh-config"));
-    for start in ["login", "list", "doctor"] {
+    for start in ["login", "list", "config", "doctor"] {
         assert!(short.contains(&format!("\n  {start} ")), "{start}: {short}");
     }
     assert!(short.lines().count() < 32, "{short}");
@@ -2069,7 +2070,7 @@ fn config_shows_and_changes_the_default_agent_and_moves_older_files() {
     let old = serde_json::json!({
         "harness": "opencode", "start_at_boot": false, "connect": "attach",
         "dungeon": "main", "harnesses": ["codex"], "image": "localhost/a:1",
-        "projects": { app: {"dungeon": "work"}, lib: {"harness": "claude"} }
+        "projects": { app.as_str(): {"dungeon": "work"}, lib.as_str(): {"harness": "claude"} }
     });
     fs::write(f.defaults(), old.to_string()).unwrap();
     assert!(f.ok(&["config"]).contains("moved from defaults.json"));
@@ -2081,9 +2082,10 @@ fn config_shows_and_changes_the_default_agent_and_moves_older_files() {
         "agents = [\"codex\"]",
         "default_dungeon = \"main\"",
         "image = \"localhost/a:1\"",
-        "dungeon = \"work\"",
-        "agent = \"claude\"",
+        "\"~/app\".dungeon = \"work\"",
+        "\"~/lib\".agent = \"claude\"",
     ] {
+        let line = line.replace("~/app", &app).replace("~/lib", &lib);
         assert!(saved.lines().any(|l| l == line), "{line}: {saved}");
     }
     let mode = fs::metadata(f.settings()).unwrap().permissions().mode() & 0o777;
@@ -2091,6 +2093,11 @@ fn config_shows_and_changes_the_default_agent_and_moves_older_files() {
 
     f.ok(&["config", "agent", "claude"]);
     let now = f.ok(&["config"]);
+    assert!(
+        now.contains("dungeons can reach the internet, your local network and this computer")
+            && now.contains("Limits   none"),
+        "{now}"
+    );
     assert!(
         now.contains("Claude Code") && !now.contains("moved"),
         "{now}"
@@ -2216,6 +2223,77 @@ fn a_restart_does_not_undo_limits_set_while_it_was_prepared() {
         said.contains("It can reach your local network") && said.contains("+ --network="),
         "{said}"
     );
+}
+
+#[test]
+fn a_prompt_left_open_does_not_undo_what_another_terminal_changed() {
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["up"]);
+    let (app, lib) = (f.work("app"), f.work("lib"));
+    // While this one asks about `lib`, another stops sharing `app`.
+    let file = f.env_dir().join("config.json");
+    let mut other = config(&f.env_dir());
+    other["projects"] = serde_json::json!([]);
+    let (new, done) = (f.fake.join("other.json"), f.fake.join("other.done"));
+    fs::write(&new, other.to_string()).unwrap();
+    let change = format!(
+        "[ -e '{done}' ] || {{ cat '{new}' > '{file}'; : > '{done}'; }}",
+        done = done.display(),
+        new = new.display(),
+        file = file.display()
+    );
+    fs::write(f.fake.join("meanwhile"), change).unwrap();
+    let said = f.ok(&["--agent", "claude", "--yes", &lib]);
+    assert!(done.exists());
+    let projects = config(&f.env_dir())["projects"].to_string();
+    assert!(
+        projects.contains(&lib) && !projects.contains(&app),
+        "{projects}"
+    );
+    // The restart applies both, so it shows both.
+    assert!(said.contains("app is no longer shared"), "{said}");
+    let args = f.read("create-args");
+    assert!(args.contains("dst=/workspace/lib") && !args.contains("dst=/workspace/app"));
+}
+
+#[test]
+fn work_that_starts_after_the_answer_is_not_stopped() {
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["up"]);
+    // Nothing runs when it asks; something does when it is about to restart.
+    let (asked, sessions) = (f.fake.join("asked"), f.fake.join("sessions"));
+    let change = format!(
+        "if [ -e '{asked}' ]; then echo '143 0 pts/0 01:02 claude' > '{sessions}'; fi; : > '{asked}'",
+        asked = asked.display(),
+        sessions = sessions.display()
+    );
+    fs::write(f.fake.join("meanwhile"), change).unwrap();
+    f.take_calls();
+    let said = f.err(&["--agent", "claude", "--yes", &f.work("lib")]);
+    assert!(said.contains("work is still running"), "{said}");
+    assert!(!f.take_calls().contains("rm dungeon-default"));
+}
+
+#[test]
+fn a_command_does_not_change_a_new_dungeon_of_the_same_name() {
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["up"]);
+    let (dir, old) = (f.env_dir(), f.fake.join("old"));
+    let config = dir.join("config.json");
+    let before = fs::read_to_string(&config).unwrap();
+    let change = format!(
+        "[ -e '{old}' ] || {{ /usr/bin/mv '{dir}' '{old}'; /usr/bin/mkdir '{dir}'; cat '{old}/config.json' > '{config}'; }}",
+        old = old.display(),
+        dir = dir.display(),
+        config = config.display()
+    );
+    fs::write(f.fake.join("meanwhile"), change).unwrap();
+    let said = f.err(&["--agent", "claude", "--yes", &f.work("lib")]);
+    assert!(said.contains("saved nothing"), "{said}");
+    assert_eq!(fs::read_to_string(&config).unwrap(), before);
 }
 
 #[test]

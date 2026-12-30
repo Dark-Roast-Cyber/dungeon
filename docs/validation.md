@@ -28,7 +28,7 @@ does not apply.
 | Git guard, process limit, no capabilities (`scripts/live-check.sh`) | 2026-12-28 | In CI | No |
 | `--no-nested-containers`; `nosuid,nodev` mounts (Podman only) | 2026-12-29 | 2026-12-29, in a container on Fedora | No |
 | `network`: each limit, allow and block, SSH, a restart by the engine | 2026-12-29 | Refused | No |
-| `config.toml`: limits for every dungeon and one of them, after a `reload` | 2026-12-29 | No | No |
+| `config.toml`: limits for every dungeon and one of them, after a `reload` or from `config edit` | 2026-12-29 | No | No |
 | Sharing `~/.config/opencode` live | 2026-12-22 | No | 2026-12-27, read-only |
 | `import opencode`, with a broken plugin | 2026-12-27 | No | No |
 | An agent writes, runs and tests code | 2026-12-27, OpenCode | No | 2026-12-23, a shell command only |
