@@ -116,6 +116,23 @@ applying. `diff`, `apply` and `discard` take a copy name when a dungeon has
 more than one. Copies made before this release have no recorded starting point and
 cannot be applied.
 
+## Close the terminal and come back
+
+OpenCode keeps working when you close the terminal. To have Claude Code and Codex do the same, turn
+on `keep_running` with [`dungeon config edit`](#settings). It needs no restart.
+
+- Run `dungeon` in the same folder to return. Each agent and folder, and each safe copy, has its own
+  session. `dungeon-session` over SSH reaches the same ones, and two terminals can show one at once.
+- `dungeon run claude` always starts a separate agent, which ends with its terminal.
+- `dungeon status` lists agents still running. Quit the agent to end it. `dungeon stop` and
+  `dungeon reload` name running agents and ask first.
+- In safe mode, changes are offered when you quit the agent. If you closed the terminal, use
+  `dungeon diff` and `dungeon apply`, or return and quit.
+- Text an agent prints as it quits is not shown, and `dungeon` then reports success.
+- In a folder the dungeon cannot see, the agent opens as if this were off.
+- **Logging out of this computer** stops Podman dungeons, and agents in them, unless your account
+  may keep programs running. `dungeon config boot` sets that up.
+
 ## Connect apps and other computers
 
 Every app connects the same way: over SSH. The name says which dungeon and
@@ -145,9 +162,10 @@ Dungeon has not been tested with Claude Desktop or ChatGPT Desktop yet. Claude
 Desktop from the Microsoft Store may not support the jump host this uses.
 
 **Terminal sessions survive a dropped connection.** `dungeon-session` runs Claude
-Code and Codex in tmux; run the same command again to return to the session.
-OpenCode keeps its sessions in its own service. Existing dungeons need one
-`dungeon reload` for this.
+Code and Codex in tmux, one session for each agent and folder; run the same command again
+to return to it. OpenCode keeps its sessions in its own service. Existing dungeons need one
+`dungeon reload` for this. For `dungeon` itself, see
+[closing the terminal](#close-the-terminal-and-come-back).
 
 **Copy and paste.** Select with the mouse to copy, and paste as usual. Text goes to
 the clipboard of the computer you are typing on through your terminal (OSC 52), so

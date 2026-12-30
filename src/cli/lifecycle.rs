@@ -78,7 +78,11 @@ pub(super) fn update_harnesses(guest: &Guest<'_>, wanted: &[Harness]) -> Result<
     let working: Vec<String> = guest
         .sessions()?
         .into_iter()
-        .filter(|s| s.contains("OpenCode") || s.starts_with("unknown"))
+        .filter(|s| {
+            s.ends_with(" working")
+                || s.starts_with("OpenCode background")
+                || s.starts_with("unknown")
+        })
         .collect();
     let later = hint(&guest.env.name, "reload");
     if (!working.is_empty() && !interactive())

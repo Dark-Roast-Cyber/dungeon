@@ -233,7 +233,8 @@ pub(super) fn open(
     let cwd = std::env::current_dir()
         .ok()
         .and_then(|p| std::fs::canonicalize(p).ok());
-    let chosen = Settings::load()?.at(target.as_deref().or(cwd.as_deref()));
+    let settings = Settings::load()?;
+    let chosen = settings.at(target.as_deref().or(cwd.as_deref()));
     let existed = exists(name)?;
     if !existed {
         ui::banner();
@@ -348,9 +349,10 @@ pub(super) fn open(
                 .unwrap_or_else(|| guest_home().into()),
         }
     };
-    if let (None, None, Some(cwd)) = (&target, &safe_project, cwd.as_deref())
-        && env.mapped(cwd).is_none()
-    {
+    let unseen = cwd
+        .as_deref()
+        .filter(|cwd| target.is_none() && safe_project.is_none() && env.mapped(cwd).is_none());
+    if let Some(cwd) = unseen {
         suggest_dungeon(name, cwd);
     }
     let mut wanted = chosen.agents;
@@ -467,7 +469,15 @@ pub(super) fn open(
     let guest = Guest::new(&env);
     // The guest's own client opens this directory on the background service
     // OpenCode Desktop also uses, so a session outlives this terminal.
-    let code = guest.exec(&[harness.command().into()], &workdir, &[])?;
+    // From a folder the agent cannot see, it opens in another one, whose session is
+    // not the one meant.
+    let keep = settings.keep_running && unseen.is_none() && harness != Harness::Opencode;
+    let argv = if keep {
+        crate::engine::kept_command(harness, &workdir)
+    } else {
+        vec![harness.command().into()]
+    };
+    let code = guest.exec(&argv, &workdir, &[])?;
     if let Some(project) = &safe_project {
         write_back(&env, &project.name, Review::Offer)?;
     }

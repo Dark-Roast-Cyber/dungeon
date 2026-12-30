@@ -305,7 +305,8 @@ pub(super) fn status(guest: &Guest<'_>) -> Result<i32> {
     let mut sign_in = None;
     let mut reachable = true;
     if running {
-        let agents: Vec<String> = probe(guest)
+        let (agents, kept) = probe(guest);
+        let agents: Vec<String> = agents
             .into_iter()
             .filter(|(_, auth, _)| !matches!(auth.as_str(), "missing" | ""))
             .map(|(agent, auth, version)| {
@@ -328,6 +329,9 @@ pub(super) fn status(guest: &Guest<'_>) -> Result<i32> {
                 agents.join(", ")
             },
         );
+        for session in kept {
+            row("Running", &session);
+        }
         ssh::ensure_name(env)?;
         reachable = ssh::config_path(env).exists() && ssh::reachable(env);
         row(
@@ -424,14 +428,18 @@ pub(super) fn short_version(text: &str) -> &str {
         .unwrap_or("")
 }
 
-/// Each agent with its sign-in state (`yes`, `no`, `unknown`, `missing`) and version.
-pub(super) fn probe(guest: &Guest<'_>) -> Vec<(Harness, String, String)> {
+/// Each agent with its sign-in state (`yes`, `no`, `unknown`, `missing`) and version,
+/// then those that run without needing a terminal.
+type Probe = (Vec<(Harness, String, String)>, Vec<String>);
+
+pub(super) fn probe(guest: &Guest<'_>) -> Probe {
+    use crate::engine::{TMUX_SESSIONS, tmux_session};
     let out = guest
-        .script(PROBE, &[], None, 60)
+        .script(&format!("{PROBE}\n{TMUX_SESSIONS}"), &[], None, 60)
         .ok()
         .map(|(_, out)| out)
         .unwrap_or_default();
-    Harness::ALL
+    let agents = Harness::ALL
         .into_iter()
         .map(|harness| {
             let line = out
@@ -449,7 +457,8 @@ pub(super) fn probe(guest: &Guest<'_>) -> Vec<(Harness, String, String)> {
                 .collect();
             (harness, auth, version)
         })
-        .collect()
+        .collect();
+    (agents, out.lines().filter_map(tmux_session).collect())
 }
 
 /// What an app on this computer needs to connect without the set-up of `connect local`.
@@ -575,7 +584,8 @@ pub(super) fn status_details(guest: &Guest<'_>) -> Result<i32> {
             hint(&env.name, "up")
         );
     }
-    for (i, (harness, auth, version)) in probe(guest).into_iter().enumerate() {
+    let (agents, kept) = probe(guest);
+    for (i, (harness, auth, version)) in agents.into_iter().enumerate() {
         let label = if i == 0 { "Agents" } else { "" };
         let name = harness.command();
         let login = hint(&env.name, &format!("login {name}"));
@@ -589,6 +599,9 @@ pub(super) fn status_details(guest: &Guest<'_>) -> Result<i32> {
             _ => format!("{version}; sign in with {login} or /connect inside it"),
         };
         println!("{label:<12} {name}: {text}");
+    }
+    for session in kept {
+        println!("Running      {session}");
     }
     Ok(0)
 }

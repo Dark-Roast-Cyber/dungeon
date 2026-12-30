@@ -131,6 +131,23 @@ tunnel_pid=
 # It counts as running work, which would keep changes waiting.
 d exec -- sh -c 'kill $(pgrep -x node)' < /dev/null || fail "stop the preview server"
 
+# `keep_running`: a stand-in agent outlives its terminal, and each folder has its own.
+settings="$XDG_CONFIG_HOME/dungeon/config.toml"
+{ echo 'keep_running = true'; cat "$settings"; } > "$work/settings"
+cat "$work/settings" > "$settings"
+mkdir "$proj/a.b" "$proj/a_b"
+d exec -- sh -c 'printf "#!/bin/sh\nexec sleep 999\n" > ~/.local/bin/claude; chmod +x ~/.local/bin/claude' < /dev/null
+# `timeout` ends `script`, which closes the terminal it made.
+for dir in a.b a_b a.b; do
+    timeout 15 script -qec "'$bin' -d $name --agent claude --auth skip --yes '$proj/$dir'" /dev/null \
+        < /dev/null > /dev/null 2>&1 || true
+done
+found=$(d exec -- sh -c 'for p in $(pgrep -x sleep); do readlink /proc/$p/cwd; done | sort' < /dev/null)
+[ "$found" = "$(printf '/workspace/app/%s\n' a.b a_b | sort)" ] || fail "agents kept running: $found"
+d stop < /dev/null 2>&1 | grep -q 'Claude Code in /workspace/app/a.b' || fail "stop does not name the agent"
+d exec -- sh -c 'tmux kill-server; rm ~/.local/bin/claude' < /dev/null
+pass "agents outlive a closed terminal, one for each folder, and stop asks first"
+
 # Network limits. A server here answers on every address of this computer, and one
 # container on another Podman network. Which of them the guest reaches must follow the rules.
 if [ "$engine" = docker ]; then
@@ -183,7 +200,6 @@ expect "internet dns " --localhost off
 expect "dns " --localhost off --local-network off --block 1.0.0.0/24
 
 # The same from config.toml, for every dungeon and for this one.
-settings="$XDG_CONFIG_HOME/dungeon/config.toml"
 d network --reset >/dev/null 2>&1
 {
     printf '[network]\nlocalhost = false\nlocal_network = false\ninternet = false\n'

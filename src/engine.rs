@@ -1,7 +1,7 @@
 //! The single container-engine command boundary. Every Podman/Docker invocation
 //! goes through `Engine::command`, which clears the inherited environment.
 
-use crate::env::{Env, Mode};
+use crate::env::{Env, Harness, Mode};
 use crate::network::{self, Range};
 use crate::paths::guest_home;
 use crate::{Error, Result, ui};
@@ -903,7 +903,9 @@ impl<'a> Guest<'a> {
         if self.state()?.0 != State::Running {
             return Ok(vec![]);
         }
-        Ok(match self.script(SESSIONS, &[], None, 60) {
+        let script =
+            format!("{SESSIONS}\n{TMUX_SESSIONS}\nexec ps -eo pid=,ppid=,tty=,etime=,args=");
+        Ok(match self.script(&script, &[], None, 60) {
             Ok((status, out)) if status.success() => parse_sessions(&out),
             _ => vec!["unknown: Dungeon could not check what is running".into()],
         })
@@ -1123,9 +1125,29 @@ if command -v opencode >/dev/null 2>&1; then
   case "$(opencode service status 2>/dev/null)" in
     http*) printf 'active '; opencode api GET /api/session/active 2>/dev/null | tr -d '\n'; echo ;;
   esac
-fi
-command -v tmux >/dev/null 2>&1 && tmux list-sessions -F 'tmux #{session_name}' 2>/dev/null
-exec ps -eo pid=,ppid=,tty=,etime=,args="#;
+fi"#;
+
+/// Agents `image/session` started. A tmux name never has a colon.
+pub(crate) const TMUX_SESSIONS: &str = "command -v tmux >/dev/null 2>&1 && \
+    tmux -u list-sessions -F 'tmux #{session_name}:#{session_path}' 2>/dev/null";
+
+/// What a line of `TMUX_SESSIONS` is to the user.
+pub(crate) fn tmux_session(line: &str) -> Option<String> {
+    let (name, dir) = line.strip_prefix("tmux ")?.split_once(':')?;
+    let agent = Harness::ALL
+        .into_iter()
+        .find(|agent| name.split('-').next() == Some(agent.command()));
+    let what = agent.map_or_else(|| format!("tmux session {name}"), |a| a.name().into());
+    let text = format!("{what} in {}", crate::paths::tilde(Path::new(dir)));
+    Some(ui::clean(&text).chars().take(200).collect())
+}
+
+/// Open an agent the way `dungeon-session` does over SSH, so both reach the same
+/// session. The script goes along because the image may have an older one or none.
+pub(crate) fn kept_command(agent: Harness, dir: &str) -> Vec<String> {
+    let argv = ["sh", "-c", SESSION, "dungeon-session", agent.command(), dir];
+    argv.map(String::from).to_vec()
+}
 
 /// How many agents the background service reports mid-run; `None` if unreadable.
 fn active_agents(json: &str) -> Option<usize> {
@@ -1154,10 +1176,9 @@ fn parse_sessions(out: &str) -> Vec<String> {
                 Some(count) => sessions.push(format!("{count} OpenCode agents working")),
                 None => sessions.push("OpenCode background service (activity unknown)".into()),
             }
-        } else if let Some(name) = line.strip_prefix("tmux ") {
+        } else if let Some(session) = tmux_session(line) {
             tmux = true;
-            let name: String = ui::clean(name).chars().take(60).collect();
-            sessions.push(format!("{name} in tmux"));
+            sessions.push(format!("{session} (keeps running without a terminal)"));
         } else {
             let mut words = line.split_whitespace();
             let (Some(pid), Some(parent), Some(_tty), Some(elapsed)) =
@@ -1379,7 +1400,7 @@ mod tests {
             parse_sessions(idle)
         );
         let busy = "self 90\nactive {\"data\":{\"ses_a\":{\"type\":\"running\"}}}\n\
-            tmux claude\ntmux codex\n\
+            tmux claude-0123456789abcdef:/src/a:b\ntmux my notes:/src\n\
             1 0 ? 01:00 /run/podman-init\n\
             143 0 pts/0 1-02:03:04 claude\n\
             144 143 pts/0 00:09 bash -c make\n\
@@ -1393,8 +1414,8 @@ mod tests {
             parse_sessions(busy),
             [
                 "1 OpenCode agent working",
-                "claude in tmux",
-                "codex in tmux",
+                "Claude Code in /src/a:b (keeps running without a terminal)",
+                "tmux session my notes in /src (keeps running without a terminal)",
                 "claude (running 1-02:03:04)",
                 "-bash (running 05:00)",
                 "node dev.js (running 09:00)",

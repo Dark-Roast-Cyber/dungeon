@@ -308,6 +308,12 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             Ok(0)
         }
         Cmd::Down => {
+            // No open terminal shows these agents, so they are easily forgotten.
+            if Settings::load()?.keep_running
+                && !approve_stop(true, &guest.sessions()?, "stop the dungeon")?
+            {
+                return Err(Error::new("cancelled; the dungeon keeps running"));
+            }
             if guest.down()? {
                 ui::ok(&format!(
                     "Stopped dungeon {:?}. Logins, sessions and files are kept.",
@@ -523,6 +529,14 @@ fn configure(change: Option<ConfigCmd>) -> Result<i32> {
             println!(
                 "Dungeon  {} (change: `dungeon config default NAME`)",
                 fallback_name(settings.default_dungeon.as_deref())
+            );
+            println!(
+                "Closing  {}",
+                if settings.keep_running {
+                    "agents keep working when you close the terminal"
+                } else {
+                    "only OpenCode keeps working when you close the terminal"
+                }
             );
             // No dungeon has an empty name, so these are the general ones.
             println!(

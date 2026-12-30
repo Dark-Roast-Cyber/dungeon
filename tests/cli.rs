@@ -2067,6 +2067,43 @@ fn help_is_short_and_lists_everything_only_on_request() {
 }
 
 #[test]
+fn keep_running_opens_agents_so_that_they_outlive_the_terminal() {
+    let f = Fixture::new();
+    f.init();
+    let app = f.work("app");
+    let kept = |calls: &str| calls.contains(" dungeon-session claude /workspace/app\n");
+    let direct = |calls: &str, agent| opened(calls, "/workspace/app", "dungeon-default", agent);
+    f.ok(&["--agent", "claude", &app]);
+    let calls = f.take_calls();
+    assert!(direct(&calls, "claude") && !kept(&calls), "{calls}");
+    assert!(f.ok(&["config"]).contains("only OpenCode keeps working"));
+
+    let text = fs::read_to_string(f.settings()).unwrap();
+    fs::write(f.settings(), format!("keep_running = true\n{text}")).unwrap();
+    assert!(f.ok(&["config"]).contains("agents keep working"));
+    f.take_calls();
+    f.ok(&[]);
+    let calls = f.take_calls();
+    assert!(kept(&calls) && !direct(&calls, "claude"), "{calls}");
+    assert!(!calls.lines().any(|l| l.starts_with("rm ")), "{calls}");
+    f.ok(&["--agent", "opencode"]);
+    assert!(direct(&f.take_calls(), "opencode"));
+    f.ok(&["run", "claude"]);
+    assert!(!kept(&f.take_calls()));
+    // It opens in the only shared folder, but not in that folder's session.
+    f.run_in(&[], "work/lib", &[]);
+    assert!(direct(&f.take_calls(), "claude"));
+
+    fs::write(f.fake.join("sessions"), "tmux claude-0f:/src/a:b\n").unwrap();
+    let refused = f.err(&["stop"]);
+    assert!(
+        refused.contains("- Claude Code in /src/a:b (keeps"),
+        "{refused}"
+    );
+    assert!(!f.take_calls().contains("stop --time"));
+}
+
+#[test]
 fn config_shows_and_changes_the_default_agent_and_moves_older_files() {
     let f = Fixture::new();
     assert!(f.ok(&["config"]).contains("not chosen yet"));
