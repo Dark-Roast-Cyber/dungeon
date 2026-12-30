@@ -16,6 +16,10 @@
 # folder again to return to them. OpenCode always does this.
 #keep_running = true
 
+# Commits made in dungeons carry the name and email from your own Git settings. Set this to
+# false to keep those from dungeons; Git there then asks for a name and email.
+#git_identity = false
+
 # The dungeon that commands use when you don't name one with -d.
 #default_dungeon = "work"
 

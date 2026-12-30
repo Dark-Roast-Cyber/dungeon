@@ -26,6 +26,8 @@ pub(crate) struct Settings {
     pub(crate) agents: Vec<Harness>,
     /// Whether `dungeon` opens Claude Code and Codex so that they outlive the terminal.
     pub(crate) keep_running: bool,
+    /// Whether dungeons get the user's name and email for Git. Yes, unless turned off.
+    pub(crate) git_identity: Option<bool>,
     /// For new dungeons; an existing one keeps its image.
     pub(crate) image: Option<String>,
     /// The dungeon used without `-d` or `DUNGEON_ENV`.
@@ -706,6 +708,7 @@ mod tests {
         // Every setting there is has its line.
         let all = on(&|_| true);
         assert!(all.agent.is_some() && !all.agents.is_empty());
+        assert!(all.git_identity == Some(false));
         assert!(all.default_dungeon.is_some() && all.image.is_some() && all.keep_running);
         let network = &all.network;
         assert!(network.localhost.is_some() && network.local_network.is_some());

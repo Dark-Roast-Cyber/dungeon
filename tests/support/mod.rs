@@ -72,6 +72,7 @@ case "$1" in
           printf 'eth0 %02X%02X%02X%02X 0109590A 0003 0 0 0 %02X%02X%02X%02X\n' "$d" "$c" "$b" "$a" \
             $((mask & 255)) $((mask >> 8 & 255)) $((mask >> 16 & 255)) $((mask >> 24))
         done ;;
+      *"/.dungeon/gitconfig"*) cat > "$s/identity" ;;
       *'cd "$1" && '*" sh /workspace/"*)
         while [ "$1" != -c ]; do shift; done
         [ ! -e "$s/pack" ] || case "$2" in *bundle*) echo "guest noise" >&2; cat "$s/pack"; exit 0 ;; esac

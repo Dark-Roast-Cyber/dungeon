@@ -123,6 +123,17 @@ pull request as you would for anyone's work. Answer `n` to write the files inste
 offered, so `discard` also deletes those on its other branches. Commits in copies of linked worktrees and
 submodules, and in copies made with 0.4.1 or earlier, are not offered.
 
+### Your name on commits
+
+Git in a dungeon uses the name and email from your own Git settings on this computer, nothing else
+from them. A name set in a project, or in the dungeon with `git config --global`, wins. Changes
+arrive the next time you run `dungeon`.
+
+- To keep them out, set `git_identity = false` with [`dungeon config edit`](#settings).
+- Names that your Git settings choose by folder (`includeIf`) are not used.
+- On Windows, Dungeon does not see your Windows Git settings. Set the name in the dungeon.
+- Images of your own need a rebuild for this.
+
 ## Close the terminal and come back
 
 OpenCode keeps working when you close the terminal. To have Claude Code and Codex do the same, turn

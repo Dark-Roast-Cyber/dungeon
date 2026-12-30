@@ -621,7 +621,17 @@ impl<'a> Guest<'a> {
         }
         self.remove_networks(self.network().as_deref());
         self.link_projects();
+        self.share_identity();
         crate::ssh::install_access(self)
+    }
+
+    /// Give Git in the guest the user's name and email, or take them away again. The
+    /// image includes this file system-wide, so what a project or an agent sets wins.
+    /// A convenience: failure is not an error.
+    pub(crate) fn share_identity(&self) {
+        let share = crate::settings::Settings::load().is_ok_and(|s| s.git_identity != Some(false));
+        let text = if share { identity() } else { String::new() };
+        let _ = self.script(IDENTITY, &[], Some(text.as_bytes()), 30);
     }
 
     /// Make `~/PATH` and `/workspace/NAME` lead to projects mounted at their host
@@ -1158,6 +1168,38 @@ impl<'a> Guest<'a> {
 
 const SERVICE_FILE: &str = "service.json";
 
+const IDENTITY: &str = r#"file="$HOME/.dungeon/gitconfig"
+cat > "$file.new" && mv "$file.new" "$file""#;
+
+/// The user's name and email as a Git configuration file, without those that are not set.
+/// Asked outside any repository, whose settings are not for the whole dungeon.
+fn identity() -> String {
+    let ask = |key: &str| {
+        let out = Command::new("git")
+            .args(["config", "--get", key])
+            .current_dir("/")
+            .env_remove("GIT_DIR")
+            .stdin(Stdio::null())
+            .output()
+            .ok()
+            .filter(|out| out.status.success())?;
+        let text = String::from_utf8(out.stdout).ok()?;
+        Some(text.trim().to_string())
+    };
+    identity_file(ask("user.name"), ask("user.email"))
+}
+
+fn identity_file(name: Option<String>, email: Option<String>) -> String {
+    let mut file = String::new();
+    for (key, value) in [("name", name), ("email", email)] {
+        if let Some(value) = value.filter(|v| !v.is_empty() && !v.contains(char::is_control)) {
+            let value = value.replace('\\', r"\\").replace('"', r#"\""#);
+            file.push_str(&format!("[user]\n\t{key} = \"{value}\"\n"));
+        }
+    }
+    file
+}
+
 /// `update-index` stops at a file the copy does not track, so `ls-files` picks.
 const COPY_IGNORE: &str = r#"cd "$1" && [ -d .git ] || exit 1
 xargs -0r git --literal-pathspecs ls-files -z --deleted -- |
@@ -1488,6 +1530,17 @@ pub(crate) fn host_ids() -> Result<(u32, u32)> {
 mod tests {
     use super::*;
     use crate::env::{Config, Project, SCHEMA};
+
+    #[test]
+    fn a_git_identity_cannot_add_other_settings() {
+        let some = |text: &str| Some(text.to_string());
+        assert_eq!(
+            identity_file(some(r#"A "B" \ C"#), some("a@example.invalid")),
+            "[user]\n\tname = \"A \\\"B\\\" \\\\ C\"\n[user]\n\temail = \"a@example.invalid\"\n"
+        );
+        let hostile = some("x\"\n[core]\n\tpager = \"evil");
+        assert_eq!(identity_file(hostile, None), "");
+    }
 
     fn env(engine: Engine) -> Env {
         Env {

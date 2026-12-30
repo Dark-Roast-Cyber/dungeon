@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Commits made in a dungeon carry the name and email from your own Git settings, so agents no
+  longer fail at their first commit or make up an author. An identity set in a project or in the
+  dungeon still wins. `git_identity = false` in `dungeon config edit` turns this off.
+- In a safe mode folder, `run`, `exec`, `shell` and `code` work in the copy, as `dungeon` does.
+  Before, they started in the dungeon's home when it had other folders too.
 - `dungeon apply` offers commits made in a safe copy as a branch, such as `dungeon/app`. Your
   files and current branch stay as they are. Answer `n` to write the files instead, as before.
 - Git in a safe copy no longer shows links and credential files that were left out as deleted,

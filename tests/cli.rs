@@ -2973,3 +2973,51 @@ fn a_branch_with_other_commits_is_kept_and_declining_offers_the_files() {
     assert!(said.contains("Done: 1 file written"), "{said}");
     assert_eq!(fs::read_to_string(host.join("main.rs")).unwrap(), "two\n");
 }
+
+#[test]
+#[cfg_attr(target_os = "macos", ignore = "macOS is not a supported host")]
+fn git_in_a_dungeon_has_the_users_name_unless_turned_off() {
+    let f = Fixture::new();
+    std::os::unix::fs::symlink("/usr/bin/git", f.tools.join("git")).unwrap();
+    let mine = "[user]\n\tname = Ada\n\temail = ada@example.invalid\n[core]\n\tpager = secret\n";
+    fs::write(f.home.join(".gitconfig"), mine).unwrap();
+    let open = [
+        "--agent",
+        "claude",
+        "--auth",
+        "skip",
+        "--yes",
+        &f.work("app"),
+    ];
+    f.ok(&open);
+    let given = f.read("identity");
+    assert!(
+        given.contains("name = \"Ada\"") && given.contains("email = \"ada@example.invalid\""),
+        "{given}"
+    );
+    assert!(!given.contains("secret"), "{given}");
+
+    // Without a restart, also when it was there before.
+    let text = fs::read_to_string(f.settings()).unwrap();
+    fs::write(f.settings(), format!("git_identity = false\n{text}")).unwrap();
+    f.take_calls();
+    f.ok(&open);
+    assert_eq!(f.read("identity"), "");
+    assert!(!f.take_calls().lines().any(|l| l.starts_with("rm ")));
+}
+
+#[test]
+fn commands_in_a_safe_mode_folder_run_in_its_copy() {
+    let f = Fixture::new();
+    f.init();
+    fs::create_dir(f.root.join("work/lib/sub")).unwrap();
+    fs::write(f.root.join("work/lib/sub/a"), "").unwrap();
+    f.ok(&["--agent", "codex", "--safe", &f.work("lib"), "--yes"]);
+    f.take_calls();
+    for command in [&["run", "codex"][..], &["exec", "pwd"], &["shell"]] {
+        let out = f.run_in(command, "work/lib/sub", &[]);
+        assert!(out.status.success(), "{out:?}");
+        let calls = f.take_calls();
+        assert!(calls.contains("--workdir /workspace/lib/sub "), "{calls}");
+    }
+}

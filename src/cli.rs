@@ -287,11 +287,13 @@ pub(crate) fn hint(name: &str, rest: &str) -> String {
 
 fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
     let guest = Guest::new(env);
-    let cwd = std::env::current_dir()
+    let here = std::env::current_dir()
         .ok()
-        .and_then(|p| std::fs::canonicalize(p).ok())
-        .map(|p| env.guest_cwd(&p))
-        .unwrap_or_else(|| guest_home().into());
+        .and_then(|p| std::fs::canonicalize(p).ok());
+    let mut cwd = match &here {
+        Some(here) => env.guest_cwd(here),
+        None => guest_home().into(),
+    };
     if matches!(
         command,
         Cmd::Shell
@@ -306,6 +308,17 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
     ) && guest.state()?.0 != State::Running
     {
         guest.up()?;
+    }
+    // In safe mode, work in the copy, as `dungeon` does.
+    if matches!(
+        command,
+        Cmd::Shell | Cmd::Code { .. } | Cmd::Exec { .. } | Cmd::Run { .. }
+    ) && let Some(here) = here.filter(|here| env.mapped(here).is_none())
+        && let Some((project, path)) = env.copied(&here)
+        && let Ok(rest) = here.strip_prefix(&project.path)
+    {
+        let source: PathBuf = env.copy_dir(&project).join(rest).components().collect();
+        cwd = in_guest(env, &source, &path, Some(&project))?;
     }
     match command {
         Cmd::Up => {
