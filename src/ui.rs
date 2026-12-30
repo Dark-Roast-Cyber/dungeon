@@ -165,6 +165,31 @@ pub(crate) fn clean(text: &str) -> String {
         .collect()
 }
 
+/// The name of a changed file above what changed in it, for standard output.
+pub(crate) fn diff_heading(what: &str, name: &str) -> String {
+    paint_out(ACCENT, format!("== {what}: {}", clean(name)))
+}
+
+/// A cleaned line of a file's changes, for standard output. Tabs stay.
+pub(crate) fn diff_line(line: &str) -> String {
+    let text: Vec<String> = line.split('\t').map(clean).collect();
+    let text = text.join("\t");
+    match line.as_bytes().first() {
+        Some(b'+') => paint_out(GREEN, text),
+        Some(b'-') => paint_out(RED, text),
+        Some(b'@') => paint_out(DIM, text),
+        _ => text,
+    }
+}
+
+fn paint_out(style: &str, text: String) -> String {
+    if std::io::stdout().is_terminal() {
+        paint(style, text)
+    } else {
+        text
+    }
+}
+
 /// One indented, cleaned line per item.
 pub(crate) fn clean_lines(items: &[String]) -> String {
     let lines: Vec<String> = items.iter().map(|i| format!("  {}", clean(i))).collect();
@@ -463,6 +488,7 @@ mod tests {
     #[test]
     fn control_characters_are_replaced() {
         assert_eq!(clean("a\x1b[2Kb\r\nwarning\t"), "a?[2Kb??warning?");
+        assert_eq!(diff_line(" \ta\x1b[2Kb\r"), " \ta?[2Kb?");
         assert_eq!(clean("plain/ü.md"), "plain/ü.md");
     }
 

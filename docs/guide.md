@@ -99,12 +99,13 @@ Docker dungeons cannot be limited. See [what this does not stop](../SECURITY.md#
 
 ```sh
 dungeon --safe ~/src/app   # copy it once, then open the agent in the copy
-dungeon diff               # A added, M modified, D deleted, C conflict
+dungeon diff               # what changed: A added, M modified, D deleted, C conflict
 dungeon apply              # write those changes to ~/src/app, after asking
 dungeon discard            # delete the copy when you are done
 ```
 
-When the agent exits, Dungeon lists what changed and offers to apply it.
+When the agent exits, Dungeon lists what changed and offers to apply it. `dungeon diff`
+also shows what is in the files, if Git is installed.
 Declining keeps the changes in the copy. Run `dungeon` in that directory, or
 `dungeon --safe ~/src/app`, to reopen the same copy; files you changed on the
 host that the agent left alone are brought in first.

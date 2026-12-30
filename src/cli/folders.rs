@@ -3,9 +3,10 @@
 use super::*;
 
 /// Apply approved sharing now. Running work is stopped only after a typed `yes`;
-/// otherwise the change waits for the next `reload`. `done` is said only once true.
+/// otherwise the change waits for the next `reload`. `done` is said only once true;
+/// None if the caller said it.
 /// If the dungeon had `drifted` before, the other changes are shown and asked about.
-pub(super) fn apply_sharing(env: &Env, drifted: bool, done: &str) -> Result<()> {
+pub(super) fn apply_sharing(env: &Env, drifted: bool, done: Option<&str>) -> Result<()> {
     let pending = || {
         ui::warn(&format!(
             "Not in effect yet: the dungeon keeps its old access until it restarts. Restart it with {}.",
@@ -15,8 +16,10 @@ pub(super) fn apply_sharing(env: &Env, drifted: bool, done: &str) -> Result<()> 
     let guest = Guest::new(env);
     let (state, spec) = guest.state()?;
     if state == State::Absent {
-        ui::ok(done);
-        ui::note(&format!("start the dungeon with {}.", hint(&env.name, "")));
+        if let Some(done) = done {
+            ui::ok(done);
+            ui::note(&format!("start the dungeon with {}.", hint(&env.name, "")));
+        }
         return Ok(());
     }
     let now = if drifted {
@@ -29,7 +32,9 @@ pub(super) fn apply_sharing(env: &Env, drifted: bool, done: &str) -> Result<()> 
     };
     if now {
         restart(&guest).inspect_err(|_| pending())?;
-        ui::ok(done);
+        if let Some(done) = done {
+            ui::ok(done);
+        }
         ui::ok(&format!(
             "Restarted dungeon {:?}. Reconnect any open apps.",
             env.name
@@ -94,7 +99,7 @@ pub(super) fn share(
     apply_sharing(
         &env,
         drifted,
-        &format!("Shared {shown} ({}).", mode.access()),
+        Some(&format!("Shared {shown} ({}).", mode.access())),
     )?;
     Ok(0)
 }
@@ -138,7 +143,7 @@ pub(super) fn unshare(name: &str, target: &str) -> Result<i32> {
         "Stopped sharing {}. Your files stay as they are.",
         crate::paths::tilde(&removed.path)
     );
-    apply_sharing(&env, drifted, &done)?;
+    apply_sharing(&env, drifted, Some(&done))?;
     Ok(0)
 }
 
@@ -177,6 +182,7 @@ pub(super) fn copy_version(
 
 /// Delete a safe copy and whatever was not applied from it.
 pub(super) fn discard(env: &mut Env, index: usize) -> Result<()> {
+    let drifted = drifted(env);
     let removed = env.config.projects.remove(index);
     env.save()?;
     let _ = std::fs::remove_file(baseline_path(env, &removed));
@@ -184,13 +190,17 @@ pub(super) fn discard(env: &mut Env, index: usize) -> Result<()> {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
     }
-    eprintln!(
-        "Deleted the safe copy {}. Restart the dungeon with {} to finish. Your files in {} stay as they are.",
+    ui::ok(&format!(
+        "Deleted the safe copy {}. Your files in {} stay as they are.",
         removed.name,
-        hint(&env.name, "reload"),
         crate::paths::tilde(&removed.path)
-    );
-    Ok(())
+    ));
+    // The container still has the folder. If the engine does not answer, `dungeon`
+    // offers the restart the next time.
+    match drifted {
+        Ok(drifted) => apply_sharing(env, drifted || env.saved.merged, None),
+        Err(_) => Ok(()),
+    }
 }
 
 /// The copy `diff` and `apply` mean when none is named: the one made from
@@ -335,6 +345,9 @@ pub(super) fn write_back(env: &Env, target: &str, review: Review) -> Result<i32>
         }
         ui::section(&format!("Safe copy {}", project.name));
     }
+    if review == Review::Diff {
+        show_contents(source, &copied, &changes)?;
+    }
     for change in &changes {
         let letter = match (change.conflict, change.kind) {
             (Some(_), _) => 'C',
@@ -360,13 +373,17 @@ pub(super) fn write_back(env: &Env, target: &str, review: Review) -> Result<i32>
             ui::count(conflicts, "file")
         ));
     }
-    eprintln!(
-        "{} can be applied to {}. See the contents: git diff --no-index {} {}",
+    let can = format!(
+        "{} can be applied to {}.",
         ui::count(ready, "change"),
-        crate::paths::tilde(source),
-        shell_word(&source.display().to_string()),
-        shell_word(&copied.display().to_string())
+        crate::paths::tilde(source)
     );
+    if review == Review::Diff || changes.is_empty() {
+        eprintln!("{can}");
+    } else {
+        let diff = hint(&env.name, &format!("diff {}", project.name));
+        eprintln!("{can} See what is in them with {diff}.");
+    }
     let yes = match review {
         Review::Diff => {
             if ready > 0 {
@@ -411,4 +428,60 @@ pub(super) fn write_back(env: &Env, target: &str, review: Review) -> Result<i32>
         crate::paths::tilde(source)
     ));
     Ok(i32::from(conflicts > 0 || !applied.failed.is_empty()))
+}
+
+/// Print what changed in each file. Agents wrote the copy, so control characters are
+/// replaced, and Git runs outside any repository and without settings that could name
+/// a program to run.
+fn show_contents(source: &Path, copied: &Path, changes: &[copy::Change]) -> Result<()> {
+    use std::io::BufRead;
+    let nothing = || PathBuf::from("/dev/null");
+    for change in changes {
+        let (mut old, mut new) = (source.join(&change.rel), copied.join(&change.rel));
+        let what = match change.kind {
+            copy::Kind::Added => "added",
+            copy::Kind::Modified => "modified",
+            copy::Kind::Deleted => {
+                new = nothing();
+                "deleted"
+            }
+        };
+        if !old.exists() {
+            old = nothing();
+        }
+        let started = std::process::Command::new("git")
+            .args(["diff", "--no-index", "--no-ext-diff", "--no-textconv"])
+            .args(["--no-color", "--"])
+            .args([&old, &new])
+            .current_dir("/")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .spawn();
+        let Ok(mut git) = started else {
+            ui::note("install Git on this computer to see what is in the files.");
+            return Ok(());
+        };
+        println!("{}", ui::diff_heading(what, &change.rel));
+        let mut lines = std::io::BufReader::new(git.stdout.take().expect("piped"));
+        let (mut line, mut inside) = (Vec::new(), false);
+        while lines.read_until(b'\n', &mut line)? > 0 {
+            let text = String::from_utf8_lossy(&line);
+            let text = text.trim_end_matches(['\r', '\n']);
+            // Before the first change Git only repeats the two paths.
+            inside |= text.starts_with("@@");
+            if inside {
+                println!("{}", ui::diff_line(text));
+            } else if text.starts_with("Binary files ") {
+                println!("not text");
+            }
+            line.clear();
+        }
+        git.wait()?;
+        println!();
+    }
+    Ok(())
 }

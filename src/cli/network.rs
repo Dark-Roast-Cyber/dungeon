@@ -53,7 +53,7 @@ pub(super) fn network(name: &str, change: NetworkArgs) -> Result<i32> {
         created(&env);
     }
     let done = format!("Dungeon {name:?} can reach {}.", env.network.describe());
-    apply_sharing(&env, drifted, &done)?;
+    apply_sharing(&env, drifted, Some(&done))?;
     Ok(0)
 }
 

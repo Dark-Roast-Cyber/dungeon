@@ -319,10 +319,11 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         }
         Cmd::Down => {
             // No open terminal shows these agents, so they are easily forgotten.
-            if Settings::load()?.keep_running
-                && !approve_stop(true, &guest.sessions()?, "stop the dungeon")?
-            {
-                return Err(Error::new("cancelled; the dungeon keeps running"));
+            if Settings::load()?.keep_running {
+                let sessions = guest.sessions()?;
+                if !sessions.is_empty() && !approve_stop(false, &sessions, "stop the dungeon")? {
+                    return Err(Error::new("cancelled; the dungeon keeps running"));
+                }
             }
             if guest.down()? {
                 ui::ok(&format!(

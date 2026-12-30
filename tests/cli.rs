@@ -1109,7 +1109,8 @@ fn named_env_copy_is_isolated_persistent_and_removed_only_explicitly() {
     );
     f.ok(&["-e", "work", "discard", "lib", "--yes"]);
     assert!(!copy.exists() && !env_dir.join("baselines/lib.json").exists());
-    assert!(f.ok(&["-e", "work", "status"]).contains("After a restart:"));
+    let status = f.ok(&["-e", "work", "status"]);
+    assert!(!status.contains("After a restart:"), "{status}");
     assert!(
         !f.env_dir().exists(),
         "the default environment was never touched"
@@ -1165,7 +1166,20 @@ fn safe_mode_opens_a_copy_refreshes_it_and_writes_back_only_on_request() {
     assert!(f.err(&[&lib, "--yes"]).contains("works on a safe copy"));
 
     let diff = f.run_in(&["diff"], "work/lib", &[]);
+    // Without Git there are only the names.
     assert_eq!(String::from_utf8_lossy(&diff.stdout), "M\tmain.rs\n");
+    std::os::unix::fs::symlink("/usr/bin/git", f.tools.join("git")).unwrap();
+    fs::write(copy.join("main.rs"), "guest\tedit\x1b[2J").unwrap();
+    fs::write(copy.join("new.bin"), b"\0\x01").unwrap();
+    let diff = f.run_in(&["diff"], "work/lib", &[]);
+    assert_eq!(
+        String::from_utf8_lossy(&diff.stdout),
+        "== modified: main.rs\n@@ -1 +1 @@\n-original\n\\ No newline at end of file\n\
+         +guest\tedit?[2J\n\\ No newline at end of file\n\n\
+         == added: new.bin\nnot text\n\nM\tmain.rs\nA\tnew.bin\n"
+    );
+    fs::write(copy.join("main.rs"), "guest edit").unwrap();
+    fs::remove_file(copy.join("new.bin")).unwrap();
     assert!(f.ok(&["status"]).contains("1 change to review"));
     f.ok(&["apply", "--yes"]);
     assert_eq!(
@@ -1179,6 +1193,8 @@ fn safe_mode_opens_a_copy_refreshes_it_and_writes_back_only_on_request() {
     let discarded = f.while_busy(&["discard", "--yes"]);
     assert!(discarded.contains("- claude (running"), "{discarded}");
     assert!(discarded.contains("loses 1 change"), "{discarded}");
+    // The restart that takes it out of the dungeon waits for that work.
+    assert!(discarded.contains("Not in effect yet"), "{discarded}");
     assert!(!copy.exists());
     assert_eq!(
         fs::read_to_string(host.join("main.rs")).unwrap(),
@@ -2769,4 +2785,23 @@ fn mistakes_are_explained_in_plain_words() {
     fs::write(&rsa, "ssh-rsa AAAAB3NzaC1yc2E me\n").unwrap();
     let error = f.err(&["key", "--add", &rsa.display().to_string()]);
     assert!(error.contains("is an RSA key"), "{error}");
+}
+
+#[test]
+fn an_upgrade_removes_the_image_it_replaced() {
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["up"]);
+    f.take_calls();
+    f.ok(&["reload"]);
+    assert!(!f.take_calls().contains("image prune"));
+    let made = f.env_dir().join("created.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&made).unwrap()).unwrap();
+    *record["args"].as_array_mut().unwrap().last_mut().unwrap() =
+        "localhost/dungeon-guest:0.0.1-u1-g1-old".into();
+    fs::write(&made, record.to_string()).unwrap();
+    f.ok(&["reload"]);
+    let calls = f.take_calls();
+    let at = |verb: &str| calls.lines().position(|l| l.starts_with(verb)).unwrap();
+    assert!(at("rm ") < at("image prune"), "{calls}");
 }
