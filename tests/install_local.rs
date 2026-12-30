@@ -1,9 +1,12 @@
+//! `scripts/install-local.sh` and `dungeon update self`, against a throwaway checkout.
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
+
+#[path = "support/script.rs"]
+mod script;
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -32,7 +35,7 @@ impl Fixture {
         )
         .unwrap();
         let cargo = tools.join("cargo");
-        fs::write(
+        script::write_script(
             &cargo,
             r#"#!/bin/sh
  printf '%s\n' "$*" >> "$HOME/cargo-calls"
@@ -41,9 +44,7 @@ impl Fixture {
 printf '#!/bin/sh\nprintf "dungeon 0.0.2\\n"\n' > target/release/dungeon
 chmod 755 target/release/dungeon
 "#,
-        )
-        .unwrap();
-        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         Self {
             root,
             checkout,
@@ -104,7 +105,7 @@ fn update_uses_the_installed_source_not_the_current_project() {
     fs::write(f.checkout.join("Cargo.lock"), "").unwrap();
     let update = || {
         Command::new(&exe)
-            .arg("update")
+            .args(["update", "self"])
             .env_clear()
             .env("HOME", &f.home)
             .env(

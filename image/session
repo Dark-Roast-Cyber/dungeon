@@ -1,0 +1,20 @@
+#!/bin/sh
+# dungeon-session AGENT [DIR]: open an agent over SSH. Claude Code and Codex run
+# in tmux, so running it again after a dropped connection returns to the same
+# session. OpenCode keeps its sessions in its own background service.
+set -eu
+agent=${1:-}
+dir=${2:-$HOME}
+case "$agent" in
+    opencode | claude | codex) ;;
+    *) echo "usage: dungeon-session opencode|claude|codex [DIR]" >&2; exit 2 ;;
+esac
+command -v "$agent" >/dev/null || {
+    echo "$agent is not installed in this dungeon" >&2
+    exit 127
+}
+cd "$dir"
+# Newer terminals may be unknown to this image.
+infocmp "${TERM:-}" >/dev/null 2>&1 || export TERM=xterm-256color
+[ "$agent" = opencode ] && exec opencode
+exec tmux -u new-session -A -s "$agent" -c "$dir" "$agent"

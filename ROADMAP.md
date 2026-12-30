@@ -10,44 +10,45 @@ survives recreation. Agents and external harnesses own orchestration.
 GitHub prerelease with release archives; npm is not published. It provides engine
 auto-selection and override, a persistent guest home, live, read-only and copied
 projects, reviewed OpenCode static snapshots, loopback key-only SSH, `connect`,
-VS Code Remote SSH setup, port tunnels, OpenCode attach, harness and system updates,
+VS Code Remote SSH setup, port tunnels, harness and system updates,
 and status with login guidance. See [validation](docs/validation.md) for what has
 been exercised live.
 
-[Guest previews](README.md#preview-a-guest-service) use a foreground command.
+[Guest previews](docs/guide.md#preview-a-web-app) use a foreground command.
 On `main`, `dungeon tunnel --help` includes a worked example and guidance
 for host port conflicts ([#61](https://github.com/Dark-Roast-Cyber/dungeon/issues/61)).
 
 ## Next
 
-1. **Docker CE live validation.** CI now creates a Docker CE guest and checks its
-   settings, the Git guard and a preview ([live check](docs/validation.md#live-project-git-guard-and-process-limit-unreleased)).
-   Still to run: `recreate`, `down`/`up` persistence and read-only and copied
-   projects on Docker CE; extending `scripts/live-check.sh` covers both engines.
+1. **Docker on a real host.** The lifecycle passed with Docker 29.1 inside a disposable
+   Ubuntu system, and CI checks a Docker CE dungeon's settings, Git guard and preview on
+   every change (`scripts/live-check.sh`). A host with Docker as its daily engine has not
+   been tried.
 2. **Real login persistence.** Complete a vendor login for each harness, then
-   `recreate` and `update system`, and confirm the guest stays authenticated.
+   `reload` and `update`, and confirm the guest stays authenticated.
    Check browser callback forwarding with real providers, cancellation and
    occupied ports. Confirm temporary forwards close. Never log callback URLs.
 3. **Native remote clients ([#30](https://github.com/Dark-Roast-Cyber/dungeon/issues/30)).**
-   [OpenCode terminal attachment and history](docs/validation.md#opencode-terminal-client-after-recreation)
-   passed. Validate a model-driven edit and test, OpenCode Desktop, and VS Code
+   A [model-driven edit and test](docs/validation.md#results) passed in a terminal. Validate OpenCode Desktop, and VS Code
    Remote SSH installation and automatic forwarding under the existing loopback limits.
    Check other clients only through vendor-supported protocols.
 4. **Private SELinux labeling ([#49](https://github.com/Dark-Roast-Cyber/dungeon/issues/49), deferred).**
    The controls guide and SELinux troubleshooting are in [SECURITY.md](SECURITY.md#container-settings).
    Revisit private labels for Dungeon-owned storage only after verifying
    persistence and engine support without changing host project labels.
-5. **Egress modes ([#31](https://github.com/Dark-Roast-Cyber/dungeon/issues/31), deferred).**
-   Open outbound stays the explicit default. `offline` waits until it fits
-   key-only loopback SSH and the setup, login and update lifecycle; `restricted`
-   waits for an enforceable engine contract without a proxy or policy language.
-   Both follow the [fail-closed option rules](docs/architecture.md#container-options).
+5. **Network limits ([#31](https://github.com/Dark-Roast-Cyber/dungeon/issues/31)).**
+   `dungeon network` limits addresses with Podman; open outbound stays the default. Open:
+   Docker, and a check on Windows. Limits by site
+   name would need a proxy and are not planned.
 6. **Claude Code / Codex static imports.** Only after a per-harness audit of
    native write paths and a review against the [security boundary](SECURITY.md).
 
 New options follow [#19](https://github.com/Dark-Roast-Cyber/dungeon/issues/19):
 closed, typed fields in the existing configuration, shown before they apply and
 never granted by project content.
+
+7. **Windows, daily use.** Check signing in after a restart, OpenCode Desktop and an
+   agent's sign-in, and run the `Windows live` workflow.
 
 ## Open questions
 

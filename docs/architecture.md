@@ -6,7 +6,7 @@ connection helpers. Agents own prompts, models, sessions and orchestration. The
 container engine owns isolation.
 
 ```text
-developer / VS Code / host OpenCode UI
+developer / desktop apps / VS Code
   -> dungeon (one Rust binary)
      -> podman|docker CLI (one command boundary)        -> guest container
      -> ssh / ssh-keygen (private config, loopback only) -> guest sshd :2222
@@ -14,7 +14,9 @@ developer / VS Code / host OpenCode UI
 
 ## Modules
 
-- `cli`: clap commands and dispatch, status, attach.
+- `cli`: command dispatch and which dungeon a command means. Below it: `args`, `open`,
+  `login`, `lifecycle` (install, reload, update, destroy), `folders` (sharing and safe
+  copies), `connect` (also `key`), `status` (also `doctor`) and `completion`.
 - `env`: private per-environment configuration, project validation and cwd mapping.
 - `engine`: engine selection, the single engine command boundary, image build,
   container create arguments, lifecycle and guest exec.
@@ -22,9 +24,10 @@ developer / VS Code / host OpenCode UI
   validation of additional public keys and their `ssh-copy-id` install.
 - `import`: reviewed OpenCode static-config snapshot.
 - `update`: rebuild the source-installed CLI using its installer receipt.
-- `copy`: one-time project copy (`project add --copy`), walked without following symlinks.
+- `copy`: safe-mode project copy (`--safe`), its hash baseline, refresh and reviewed write-back, all walked without following symlinks.
 - `ui`: stderr rendering only: headings, progress for long commands, the import review.
-- `image/`: the guest recipe (`Containerfile`, `sshd_config`, `entrypoint`),
+- `windows/`: Dungeon on Windows; see [below](#windows). It holds all of `dungeon.exe`.
+- `image/`: the guest recipe (`Containerfile`, `sshd_config`, `entrypoint`, `session`, `tmux.conf`),
   embedded in the binary and written to a temporary build context.
 
 There is no backend trait, daemon, plugin ABI, policy language or compatibility layer.
@@ -41,12 +44,13 @@ that acts only by running `dungeon` commands.
 
 | What | Where | Lifetime |
 | --- | --- | --- |
-| User preferences and project overrides | `${XDG_CONFIG_HOME:-~/.config}/dungeon/defaults.json` | independent of dungeons |
-| Config (`config.json`), SSH key, `known_hosts`, `ssh_config`, import snapshot | `${XDG_CONFIG_HOME:-~/.config}/dungeon/envs/NAME/` (0700) | until `destroy` |
-| Project copies (guest-writable) | `envs/NAME/copies/PROJECT` | until `project remove --delete-copy` or `destroy` |
-| Guest home: harnesses, logins, sessions, sshd host key, VS Code server | volume `dungeon-NAME-home` at `/home/dungeon` | until `destroy` |
-| Guest system files | container `dungeon-NAME` | until `recreate` / `update system` |
-| Image | `localhost/dungeon-guest:VERSION-uUID-gGID` (or `--image`) | engine cache |
+| Your settings: defaults, limits for all or one dungeon, folders | `${XDG_CONFIG_HOME:-~/.config}/dungeon/config.toml` | a dungeon's own part until `destroy` |
+| What Dungeon records (`config.json`), SSH key, `known_hosts`, `ssh_config`, import snapshot | `${XDG_CONFIG_HOME:-~/.config}/dungeon/envs/NAME/` (0700) | until `destroy` |
+| Project copies (guest-writable) | `envs/NAME/copies/PROJECT` | until `discard` or `destroy` |
+| Copy baselines (path to SHA-256 at copy time, advanced by `apply` and reopen) | `envs/NAME/baselines/PROJECT.json` | with the copy |
+| Guest home: harnesses, logins, sessions, sshd host key, VS Code server | volume `dungeon-NAME-home` at the host home's path | until `destroy` |
+| Guest system files | container `dungeon-NAME` | until `reload` |
+| Image | `localhost/dungeon-guest:VERSION-uUID-gGID-HASH` (or `--image`) | engine cache |
 
 `config.json` schema 3:
 
@@ -66,53 +70,88 @@ that acts only by running `dungeon` commands.
 }
 ```
 
+`config.toml` is for people; `config.json` is Dungeon's own. `src/settings.rs` reads the first,
+combines the general and the dungeon's own limits when an `Env` is loaded, and edits the file in
+place. The limits are not copied to `config.json`: the container's spec digest already tells
+whether they are in effect. A command that saves `config.json` keeps what another one changed in it
+since it was read, and refuses if both changed the same thing (`Env::save`).
+
 `auth_setup` names harnesses whose setup was skipped or whose login command
 succeeded. It does not record credentials or indicate current login status.
 
 `mode` is `live` (default when absent), `readonly` or `copy`. For a copy, `path`
-records the original source for display only; the mount source is
-`envs/NAME/copies/NAME`. A missing copy stops `up` with a message and is never recopied.
+records the original folder, which is compared on reopening, `diff` and `apply` and never
+mounted; the mount source is `envs/NAME/copies/NAME`. A missing copy stops `up` with a message and is never recopied.
+
+`Env::guest_path` decides where a project appears: its host path, or `/workspace/NAME` when
+that would hide guest system files or, for a copy, overlap another project. `up` links
+`/workspace/NAME` to it. `env::guest_home` is the host home's path, or `/home/dungeon` when
+an image cannot use that; then `up` also adds `~/PATH` links. Links and mount points made
+are listed in `~/.dungeon/` in the guest, so those of removed projects go away.
+
+A project that supplies `~/.config/opencode` replaces the import mounts, and
+`envs/NAME/opencode-service.json` is mounted over its `service.json`. It is created with a
+password because OpenCode replaces the file by renaming, which a mount prevents.
 
 Older OpenShell-era configurations (`dungeon/projects/...`, schema 2) are neither
 read nor migrated. Remove old guests with the engine or with the previous release.
 
 ## Lifecycle
 
-`dungeon [PATH]` resolves the harness from `--harness`, the most specific
-project override, user defaults or a prompt. It creates a missing dungeon,
+`dungeon [PATH]` resolves the harness from `--agent`, the most specific
+`folder` entry, `agent` in `config.toml` or a prompt. It creates a missing dungeon,
 asks before sharing a new path, and combines approved mount and static
 snapshot changes into one recreation. Otherwise it reuses the guest.
-Missing harnesses are installed using fixed npm package mappings. OpenCode
-uses attach when the host client is available, otherwise the guest CLI.
+Missing harnesses are installed using fixed npm package mappings. Every harness
+opens with its guest CLI. OpenCode's uses the guest's shared background service.
 
 `up`:
 
 1. Inspect `dungeon-NAME`. A same-named container without the env label is refused.
 2. If the container exists but its `dev.dungeon.spec` digest differs from the
-   current create arguments, it stops with "run `dungeon recreate`".
+   current create arguments, it stops with "apply them with `dungeon reload`". Interactive
+   `dungeon` first shows the difference from `created.json`, the arguments
+   recorded at creation, and recreates after a typed answer. If declined, it
+   opens the running guest with its old settings.
 3. If absent: build the image if missing, create the labeled volume if missing,
-   then create the container.
+   create the mount points inside it with a short-lived container, then create the
+   container. `reload` and `update` do this before removing the old one.
 4. Start the container if it is not running.
 5. Install the public key in `~/.dungeon/authorized_keys` through `engine exec`.
    Read and validate the guest host key, then write `known_hosts` and `ssh_config`.
 
-`recreate` = stop, remove container, `up`. `update system` = rebuild with
-`--pull --no-cache` (or pull a custom image), then recreate if a container existed.
+`update`:
+
+1. Show changed create arguments; on a terminal, ask unless `--yes`.
+2. Rebuild with `--pull --no-cache` (or pull a custom image) while the guest runs.
+3. List running work and ask before stopping it. `--yes` does not answer this.
+4. Install the selected harnesses into the home volume.
+5. Stop OpenCode's service and the container, remove it, then `up`.
+6. Start the service again if it was running, and remove unused older images
+   carrying Dungeon's image label.
+
+`reload` skips steps 2, 4 and pruning. The hidden `recreate` is `reload --yes`, and
+`update system` skips step 4. `share` and `unshare` save the change, then do steps 3, 5
+and 6; while work is running and nobody can answer, they leave it for `reload`. `update agent`
+restarts the OpenCode service unless an agent is working.
+
+Running work is every top-level guest process except init, sshd, the OpenCode
+service and an SSH tunnel's `cat`, plus the agents `/api/session/active` reports.
 `destroy` removes container, volume and the env directory after confirmation.
 
 ## Container options
 
-Security and network create arguments are fixed (see
+Security create arguments are fixed (see
 [container settings](../SECURITY.md#container-settings)). There is no SELinux label
-or network field, and `config.json` and `defaults.json` reject unknown fields.
-Private labeling ([#49](https://github.com/Dark-Roast-Cyber/dungeon/issues/49)) and
-`offline`/`restricted` networking ([#31](https://github.com/Dark-Roast-Cyber/dungeon/issues/31))
-are deferred, not implemented. The optional `pids_limit` and `git_guard` fields
-(`init --pids-limit`, `init --git-guard`) only narrow the guest and are off by default. A future option that changes containment must fail closed:
+field, and `config.json` and `config.toml` reject unknown fields.
+Private labeling ([#49](https://github.com/Dark-Roast-Cyber/dungeon/issues/49))
+is deferred, not implemented. The optional `pids_limit`, `git_guard` and
+`no_nested_containers` limits in `config.toml` (`init --pids-limit`, `--git-guard`,
+`--no-nested-containers`) only narrow the guest and are off by default. A future option that changes containment must fail closed:
 
-- a closed, typed field in `config.json`; absent means today's behavior;
+- a closed, typed field in `config.toml`; absent means today's behavior;
 - shown for review before it applies, never granted by project content;
-- part of `create_args`, so the spec digest reports drift and only `recreate`
+- part of `create_args`, so the spec digest reports drift and only `reload`
   applies it;
 - checked against the recorded engine before create, refusing an unsupported
   combination instead of falling back to wider access;
@@ -122,10 +161,49 @@ are deferred, not implemented. The optional `pids_limit` and `git_guard` fields
 - documented as available only after live validation is recorded in
   [validation](validation.md).
 
+### Network limits
+
+The `network` field ([what it covers](../SECURITY.md#network-limits)) is turned into a list of
+IPv4 routes by `src/network.rs`, which does no I/O. `engine.rs` makes a Podman network
+`dungeon-NAME-net-HASH` with those routes, no default route and `isolate=strict`, without which
+the guest could reach containers on Podman's other networks. HASH covers the rules, so changing them
+changes the create arguments and needs a reload. This computer's addresses are not part of it:
+a laptop changing networks should not ask for a restart. A stopped guest whose network no
+longer fits is made again on the next start, and `status` reports a running one.
+
+Routes are used because Podman keeps them with the network and applies them at each start. A
+firewall in the guest's network namespace would be gone after a restart by the engine, and a proxy
+would need a process of its own.
+
+## Windows
+
+`dungeon.exe` is a front end for the same Linux program. `src/windows/mod.rs` has the
+overview. `front.rs` creates the WSL distribution `dungeon` from Ubuntu 26.04, runs
+`setup.sh` in it, and repeats that script whenever the shipped files change, without
+restarting anything. It passes each command on as one encoded word holding the arguments,
+the folder and the Windows home. The Linux program decodes it and starts itself again
+with `DUNGEON_WINDOWS_HOME` set, which is how the rest of the code knows about Windows:
+
+- `cli/args.rs` translates path arguments only; arguments for an agent stay untouched.
+- `paths::user_home` is the Windows home. It is `~` in messages, the source of imports, and
+  protected like the Linux home.
+- `connect` writes `~/.ssh/dungeon` in the Windows home, and `up`, `key` and `destroy`
+  keep it current.
+
+WSL stops a distribution shortly after its last `wsl.exe` ends, even with services running.
+So each command leaves a windowless `wsl.exe` running `keep-awake`, of which one stays
+until no container and no command runs. WSL's own idle timeouts are not changed because
+they apply to all distributions.
+
+The alternative, WSL's built-in containers (`wslc`), would be a second engine with
+unconfirmed support for the options Dungeon needs.
+
 ## Guest image
 
 Based on `debian:trixie-slim` with bash, git, curl, Node.js/npm, OpenSSH, ripgrep and
-basic tools. The `dungeon` user gets the host UID/GID from build arguments. The home
+basic tools. The `dungeon` user gets the host UID/GID and home path from build arguments,
+and `/home/dungeon` links to that home. The image tag includes a hash of the recipe, so a
+changed one is rebuilt. A custom image needs a matching `dev.dungeon.home` label. The home
 skeleton includes `~/.config/opencode` and `~/.local/bin`, so read-only snapshot
 mount points sit inside a guest-owned, writable parent. The entrypoint creates the
 sshd host key in the home volume once, then execs key-only `sshd` as that user.
@@ -139,16 +217,19 @@ must succeed. The recorded engine is used from then on, with no fallback.
 
 ## Connect
 
-`connect` is a menu over existing handlers (`attach`, `code`, `ssh`, `key --add`)
-plus printed SSH details. Except for `key` and `attach` (which runs `up` itself),
-it runs `up` when the guest is not running. `up` creates or starts the configured
-container and refuses configuration drift. It adds no mounts and performs no login.
-The menu order and names come from `env::Client`: sessions (`ssh`, `attach`) come
-first, then client setup. `defaults.json` `connect` moves one
-client to the top. Only the interactive menu creates a missing dungeon, after the
-user types `yes`. It uses the same `create` path as `init`, and nothing is created
-before cancelling the personal-key picker or choosing `attach`, which needs
-OpenCode in the guest.
+Apps reach a guest through the SSH name `dungeon-NAME.COMPUTER` (`ssh::name`), so dungeons of the
+same name on two computers stay apart. Dungeon's own commands use the short `dungeon-NAME`
+(`ssh::alias`) with its private config. The container's hostname has the computer too, but
+is left out of the spec digest, so renaming a computer needs no restart. `src/remote.rs` renders the
+script that sets this name up on this or another computer and lists how to
+open each selected harness, and the line with which another computer fetches it; that list and `src/apps.sh`, which offers to set apps up, are the only per-app knowledge. `src/access.rs` limits what the other computer's key may do on this host. The host's own
+SSH server is the entry point for other computers, so there is no Dungeon service.
+
+`connect` offers those two places and nothing else; `ssh`, `code` and `key --add` are commands of
+their own, and `status -v` prints the SSH details. It runs `up` when the guest is not running,
+which creates or starts the configured container and refuses configuration drift. It adds no
+mounts and performs no login. Only the interactive menu creates a missing dungeon, after the
+user agrees, through the same `create` path as `init`.
 
 ## Guest services
 
@@ -157,7 +238,7 @@ keep one foreground `dungeon tunnel` per TCP service. The host user chooses
 the port and starts the forward. Dungeon does not start preview forwards
 from project files or guest output. No watcher, background service, persistent approval or
 additional engine publish is needed. The guest end connects to `localhost`,
-so services bound to guest `127.0.0.1` or `::1` both work. See the [preview example](../README.md#preview-a-guest-service).
+so services bound to guest `127.0.0.1` or `::1` both work. See the [preview example](guide.md#preview-a-web-app).
 
 - The host port defaults to the guest port. On a collision SSH exits; choose
   a free `--local-port` explicitly. Use a different host port per dungeon.
@@ -171,20 +252,7 @@ so services bound to guest `127.0.0.1` or `::1` both work. See the [preview exam
   span ports. Use a separate browser profile for untrusted previews.
 - [CLI guidance](https://github.com/Dark-Roast-Cyber/dungeon/issues/61) is
   separate from editor-managed forwards and the temporary forwards used
-  by [login and attach](../SECURITY.md#credentials-and-configuration-imports).
-
-## Attach
-
-`attach` runs `up` and compares the private client and guest OpenCode versions.
-On a missing or mismatched client it installs the fixed `@opencode/cli@latest`
-package with host npm in Dungeon's private client directory. Guest output never
-selects a package or release. If npm is unavailable it can use a host client on
-`PATH`. It warns on a remaining mismatch, then
-starts `opencode serve --hostname 127.0.0.1` detached in the guest with
-`OPENCODE_SERVER_PASSWORD`, recording its PID in `~/.dungeon`. It opens
-`ssh -N -L 127.0.0.1:RANDOM:127.0.0.1:PORT`, waits for an authenticated `200` from
-`/api/info`, then runs `opencode --server URL` with `OPENCODE_PASSWORD`. On exit it kills the
-tunnel and the guest server.
+  by [login](../SECURITY.md#credentials-and-configuration-imports).
 
 ## Browser login
 
