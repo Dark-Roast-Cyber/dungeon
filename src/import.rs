@@ -337,7 +337,24 @@ fn read_with_mode(root: &Path, rel: &Path) -> Result<(Vec<u8>, bool)> {
     Ok((bytes, meta.permissions().mode() & 0o100 != 0))
 }
 
+/// Ask before going on. `y` or `yes` agrees; anything else does not.
 pub(crate) fn confirm(prompt: &str) -> Result<bool> {
+    let answer = answer(prompt)?;
+    Ok(["y", "yes"].contains(&answer.as_str()))
+}
+
+/// Ask before work is stopped or something is deleted, which takes the whole word.
+pub(crate) fn confirm_loss(prompt: &str) -> Result<bool> {
+    loop {
+        match answer(prompt)?.as_str() {
+            "yes" => return Ok(true),
+            "y" => eprintln!("This cannot be undone, so type the whole word yes."),
+            _ => return Ok(false),
+        }
+    }
+}
+
+fn answer(prompt: &str) -> Result<String> {
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() {
         return Err(Error::new(
@@ -347,7 +364,7 @@ pub(crate) fn confirm(prompt: &str) -> Result<bool> {
     ui::prompt(prompt)?;
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line)?;
-    Ok(line.trim() == "yes")
+    Ok(line.trim().to_lowercase())
 }
 
 /// Compare actual bytes and executable bits, including same-size edits and files
@@ -388,7 +405,7 @@ pub(crate) fn refresh(env: &mut Env) -> Result<bool> {
         selection.warn_extensions(env);
         if !env.config.opencode_import.is_empty()
             && confirm(
-                "Your OpenCode settings here are gone. Type yes to remove them from the dungeon too and restart it: ",
+                "Your OpenCode settings here are gone. Type y to remove them from the dungeon too and restart it: ",
             )?
         {
             remove(env)?;
@@ -406,7 +423,7 @@ pub(crate) fn refresh(env: &mut Env) -> Result<bool> {
         &source,
         selection,
         false,
-        "Your OpenCode settings changed. Yes updates the dungeon's copy and restarts it.\nAny other answer keeps the copy it has.",
+        "Your OpenCode settings changed. Answering y updates the dungeon's copy and restarts it.\nAny other answer keeps the copy it has.",
     )?;
     if changed {
         env.config.opencode_config = Some(crate::env::ConfigMode::Follow);
@@ -538,7 +555,7 @@ fn publish(
         ],
         warnings: &warnings,
     });
-    if !yes && !confirm("Type yes to copy these settings: ")? {
+    if !yes && !confirm("Type y to copy these settings: ")? {
         return Ok(false);
     }
     let parent = env.dir.join("import");
@@ -665,6 +682,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "macOS is not a supported host")]
     fn refresh_detects_same_length_edits_and_removals() {
         let src = fixture();
         let out = tempfile::tempdir().unwrap();
@@ -706,6 +724,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "macOS is not a supported host")]
     fn copy_keeps_the_owner_executable_bit() {
         use std::os::unix::fs::PermissionsExt;
         let dir = fixture();
@@ -726,6 +745,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "macOS is not a supported host")]
     fn copy_reproduces_only_selected_bytes() {
         let dir = fixture();
         let s = select(dir.path(), &[]).unwrap();

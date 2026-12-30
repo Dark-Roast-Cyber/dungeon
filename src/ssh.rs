@@ -743,6 +743,7 @@ mod tests {
                 auth_setup: vec![],
                 connect_offered: false,
             },
+            saved: None,
             network: Default::default(),
             limits: Default::default(),
         }

@@ -349,7 +349,7 @@ pub(super) fn open(
     // Adding a project already listed and approved stopping the guest's work.
     let approved = recreate;
     recreate |= apply_config(&mut env, config, previous, harness)?;
-    env.save()?;
+    let drifted = env.save()? || drifted;
     unsaved.0 = None;
     if !existed {
         created(&env);
@@ -392,11 +392,7 @@ pub(super) fn open(
     } else if state != State::Absent && !approved {
         if recreate && !drifted {
             // The new OpenCode snapshot was approved; stopping work was not.
-            recreate = approve_stop(
-                true,
-                &guest.sessions()?,
-                "Type yes to stop this work and restart the dungeon: ",
-            )?;
+            recreate = approve_stop(true, &guest.sessions()?, "restart the dungeon")?;
             keep = !recreate;
         } else if spec != guest.spec()? {
             recreate = approve_drift(&guest, &spec, yes)?;
@@ -466,11 +462,7 @@ pub(super) fn approve_copy(
     if *state != State::Absent {
         eprintln!("{RESTARTS}");
     }
-    if !approve_stop(
-        yes,
-        &Guest::new(env).sessions()?,
-        "Type yes to make the copy: ",
-    )? {
+    if !approve_stop(yes, &Guest::new(env).sessions()?, "make the copy")? {
         return Err(Error::new("cancelled; nothing changed"));
     }
     Ok(())
@@ -588,7 +580,7 @@ pub(super) fn approve_mount(
     if *state != State::Absent {
         eprintln!("{RESTARTS}");
     }
-    if !approve_stop(yes, &Guest::new(env).sessions()?, "Type yes to share it: ")? {
+    if !approve_stop(yes, &Guest::new(env).sessions()?, "share it")? {
         return Err(Error::new("cancelled; nothing changed"));
     }
     Ok(())
@@ -637,7 +629,7 @@ pub(super) fn offer_folder(env: &mut Env, cwd: Option<&Path>) -> Result<()> {
         crate::paths::tilde(dir)
     );
     ui::warn(EDITS_REAL_FILES);
-    if import::confirm("Type yes to share it, or press Enter to skip: ")? {
+    if import::confirm("Type y to share it, or press Enter to skip: ")? {
         let project = env.add_project(dir, None, Mode::Live)?.clone();
         folder_warnings(env, &project);
     }

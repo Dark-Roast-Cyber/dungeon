@@ -10,6 +10,8 @@ use crate::paths::{
 use crate::settings::{Limits, Settings};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -176,11 +178,52 @@ impl Config {
     }
 }
 
+/// `ours` with what `theirs` changed since `before`. In lists, entries added or
+/// removed on either side count. `None` if both changed something else.
+fn merge(before: &Config, ours: &Config, theirs: &Config) -> Result<Option<Config>> {
+    let before = serde_json::to_value(before)?;
+    let ours = serde_json::to_value(ours)?;
+    let theirs = serde_json::to_value(theirs)?;
+    let mut merged = serde_json::Map::new();
+    let keys: BTreeSet<&String> = [&ours, &theirs]
+        .iter()
+        .filter_map(|config| config.as_object())
+        .flat_map(|config| config.keys())
+        .collect();
+    for key in keys {
+        // A setting that is left out reads as null.
+        let (b, o, t) = (&before[key], &ours[key], &theirs[key]);
+        let value = if o == b || o == t {
+            t.clone()
+        } else if t == b {
+            o.clone()
+        } else if ["projects", "harnesses", "auth_setup"].contains(&key.as_str()) {
+            let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+            let (b, o, mut both) = (list(b), list(o), list(t));
+            both.retain(|entry| o.contains(entry) || !b.contains(entry));
+            for entry in o {
+                if !b.contains(&entry) && !both.contains(&entry) {
+                    both.push(entry);
+                }
+            }
+            both.into()
+        } else {
+            return Ok(None);
+        };
+        if !value.is_null() {
+            merged.insert(key.clone(), value);
+        }
+    }
+    Ok(Some(serde_json::from_value(merged.into())?))
+}
+
 /// One dungeon: what Dungeon recorded about it, and the limits `config.toml` sets.
 pub(crate) struct Env {
     pub(crate) name: String,
     pub(crate) dir: PathBuf,
     pub(crate) config: Config,
+    /// `config` as last read or written; `None` for a dungeon not saved yet.
+    pub(crate) saved: Option<Config>,
     pub(crate) network: Network,
     pub(crate) limits: Limits,
 }
@@ -214,21 +257,29 @@ impl Env {
             name: name.into(),
             dir: Self::dir_for(name)?,
             config,
+            saved: None,
             network: settings.network(name),
             limits: settings.limits(name),
         })
     }
 
     pub(crate) fn load(name: &str) -> Result<Self> {
-        let dir = Self::dir_for(name)?;
-        let file = dir.join("config.json");
+        let config = Self::read(name)?.ok_or_else(|| {
+            Error::new(format!(
+                "dungeon {name:?} does not exist. Create it with `dungeon -d {name}`, or see `dungeon list`"
+            ))
+        })?;
+        let mut env = Self::new(name, config)?;
+        env.saved = Some(env.config.clone());
+        env.validate()?;
+        Ok(env)
+    }
+
+    fn read(name: &str) -> Result<Option<Config>> {
+        let file = Self::dir_for(name)?.join("config.json");
         let bytes = match fs::read(&file) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(Error::new(format!(
-                    "dungeon {name:?} does not exist. Create it with `dungeon -d {name}`, or see `dungeon list`"
-                )));
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
         let config: Config = serde_json::from_slice(&bytes).map_err(|e| {
@@ -253,9 +304,7 @@ impl Env {
                 config.schema
             )));
         }
-        let env = Self::new(name, config)?;
-        env.validate()?;
-        Ok(env)
+        Ok(Some(config))
     }
 
     pub(crate) fn create(name: &str, config: Config) -> Result<Self> {
@@ -263,27 +312,50 @@ impl Env {
         if dir.join("config.json").exists() {
             return Err(Error::new(format!("dungeon {name:?} already exists")));
         }
-        let env = Self::new(name, config)?;
-        env.validate()?;
+        let mut env = Self::new(name, config)?;
         env.save()?;
         Ok(env)
     }
 
-    pub(crate) fn save(&self) -> Result<()> {
+    /// Write `config.json`, keeping what other commands changed in it since this one
+    /// read it, perhaps while it waited for an answer. True if there was any such
+    /// change: a restart would apply it too, so it must be shown first.
+    pub(crate) fn save(&mut self) -> Result<bool> {
         self.validate()?;
+        let _lock = crate::settings::lock()?;
+        let now = Self::read(&self.name)?;
+        let changed = now != self.saved;
+        if changed {
+            let both = match (&self.saved, &now) {
+                (Some(before), Some(now)) => merge(before, &self.config, now)?,
+                _ => None,
+            };
+            let both = both.ok_or_else(|| self.changed_elsewhere())?;
+            let ours = std::mem::replace(&mut self.config, both);
+            if self.validate().is_err() {
+                self.config = ours;
+                return Err(self.changed_elsewhere());
+            }
+        }
         let mut bytes = serde_json::to_vec_pretty(&self.config)?;
         bytes.push(b'\n');
-        write_private(&self.dir.join("config.json"), &bytes)
+        write_private(&self.dir.join("config.json"), &bytes)?;
+        self.saved = Some(self.config.clone());
+        Ok(changed)
+    }
+
+    fn changed_elsewhere(&self) -> Error {
+        Error::new(format!(
+            "another command changed dungeon {:?} at the same time, so this one saved nothing. Run it again",
+            self.name
+        ))
     }
 
     /// Refuse to go on with settings that were changed while this command waited for
     /// an answer: it would undo them, and nobody was shown that.
     pub(crate) fn check_current(&self) -> Result<()> {
         let now = Self::load(&self.name)?;
-        if now.network == self.network
-            && now.limits == self.limits
-            && serde_json::to_value(&now.config)? == serde_json::to_value(&self.config)?
-        {
+        if now.network == self.network && now.limits == self.limits && now.config == self.config {
             return Ok(());
         }
         Err(Error::new(format!(
@@ -663,6 +735,7 @@ mod tests {
                 auth_setup: vec![],
                 connect_offered: false,
             },
+            saved: None,
             network: Default::default(),
             limits: Default::default(),
         }
@@ -679,6 +752,34 @@ mod tests {
         assert!(e.config.select(&[Harness::Codex, Harness::Claude]));
         assert!(!e.config.select(&[Harness::Claude]));
         assert_eq!(e.config.harnesses, [Harness::Claude, Harness::Codex]);
+    }
+
+    #[test]
+    fn changes_made_by_two_commands_are_combined() {
+        let config = |projects: Vec<Project>, harnesses: Vec<Harness>| Config {
+            harnesses,
+            ..env(projects).config
+        };
+        let live = |name: &str| project(&format!("/src/{name}"), name, Mode::Live);
+        let before = config(vec![live("a"), live("b")], vec![]);
+        // This one shares c while another stops sharing a and adds an agent.
+        let ours = config(vec![live("a"), live("b"), live("c")], vec![]);
+        let theirs = config(vec![live("b")], vec![Harness::Codex]);
+        let both = merge(&before, &ours, &theirs).unwrap().unwrap();
+        assert_eq!(
+            both,
+            config(vec![live("b"), live("c")], vec![Harness::Codex])
+        );
+        // Another image each: neither may win silently.
+        let image = |name: &str| Config {
+            image: Some(name.into()),
+            ..before.clone()
+        };
+        assert!(merge(&before, &image("a"), &image("b")).unwrap().is_none());
+        assert_eq!(
+            merge(&before, &image("a"), &before).unwrap(),
+            Some(image("a"))
+        );
     }
 
     #[test]

@@ -25,12 +25,7 @@ pub(super) fn apply_sharing(env: &Env, drifted: bool, done: &str) -> Result<()> 
     } else {
         let sessions = guest.sessions()?;
         sessions.is_empty()
-            || interactive()
-                && approve_stop(
-                    true,
-                    &sessions,
-                    "Type yes to stop this work and restart the dungeon: ",
-                )?
+            || interactive() && approve_stop(true, &sessions, "restart the dungeon")?
     };
     if now {
         restart(&guest).inspect_err(|_| pending())?;
@@ -88,10 +83,10 @@ pub(super) fn share(
     if existed && guest.state()?.0 != State::Absent {
         eprintln!("{RESTARTS}");
     }
-    if !yes && !import::confirm("Type yes to share it: ")? {
+    if !yes && !import::confirm("Type y to share it: ")? {
         return Err(Error::new("cancelled; nothing changed"));
     }
-    env.save()?;
+    let drifted = env.save()? || drifted;
     if !existed {
         created(&env);
     }
@@ -135,7 +130,7 @@ pub(super) fn unshare(name: &str, target: &str) -> Result<i32> {
     }
     let drifted = drifted(&env)?;
     let removed = env.config.projects.remove(index);
-    env.save()?;
+    let drifted = env.save()? || drifted;
     let done = format!(
         "Stopped sharing {}. Your files stay as they are.",
         crate::paths::tilde(&removed.path)
@@ -373,7 +368,7 @@ pub(super) fn write_back(env: &Env, target: &str, review: Review) -> Result<i32>
     }
     if !yes
         && !import::confirm(&format!(
-            "Type yes to apply {} to {}: ",
+            "Type y to apply {} to {}: ",
             ui::count(ready, "change"),
             crate::paths::tilde(source)
         ))?

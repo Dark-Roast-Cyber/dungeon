@@ -66,7 +66,8 @@ The npm package is a launcher for the native binary and implements no behavior.
 `config.toml` is for people; `config.json` is Dungeon's own. `src/settings.rs` reads the first,
 combines the general and the dungeon's own limits when an `Env` is loaded, and edits the file in
 place. The limits are not copied to `config.json`: the container's spec digest already tells
-whether they are in effect.
+whether they are in effect. A command that saves `config.json` keeps what another one changed in it
+since it was read (`Env::save`).
 
 `auth_setup` names harnesses whose setup was skipped or whose login command
 succeeded. It does not record credentials or indicate current login status.
@@ -103,7 +104,7 @@ opens with its guest CLI. OpenCode's uses the guest's shared background service.
 2. If the container exists but its `dev.dungeon.spec` digest differs from the
    current create arguments, it stops with "apply them with `dungeon reload`". Interactive
    `dungeon` first shows the difference from `created.json`, the arguments
-   recorded at creation, and recreates after a typed `yes`. If declined, it
+   recorded at creation, and recreates after a typed answer. If declined, it
    opens the running guest with its old settings.
 3. If absent: build the image if missing, create the labeled volume if missing,
    create the mount points inside it with a short-lived container, then create the
@@ -221,7 +222,7 @@ SSH server is the entry point for other computers, so there is no Dungeon servic
 their own, and `status -v` prints the SSH details. It runs `up` when the guest is not running,
 which creates or starts the configured container and refuses configuration drift. It adds no
 mounts and performs no login. Only the interactive menu creates a missing dungeon, after the
-user types `yes`, through the same `create` path as `init`.
+user agrees, through the same `create` path as `init`.
 
 ## Guest services
 
