@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install or upgrade Dungeon on Linux from its newest release:
 #   curl -fsSL https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scripts/install.sh | sh
-# DUNGEON_VERSION=0.4.1 picks a release. It writes only ~/.local/bin/dungeon.
+# DUNGEON_VERSION=0.4.2 picks a release. It writes only ~/.local/bin/dungeon.
 set -eu
 
 fail() {
