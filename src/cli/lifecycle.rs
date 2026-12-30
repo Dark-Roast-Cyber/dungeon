@@ -78,7 +78,11 @@ pub(super) fn update_harnesses(guest: &Guest<'_>, wanted: &[Harness]) -> Result<
     let working: Vec<String> = guest
         .sessions()?
         .into_iter()
-        .filter(|s| s.contains("OpenCode") || s.starts_with("unknown"))
+        .filter(|s| {
+            s.ends_with(" working")
+                || s.starts_with("OpenCode background")
+                || s.starts_with("unknown")
+        })
         .collect();
     let later = hint(&guest.env.name, "reload");
     if (!working.is_empty() && !interactive())
@@ -205,6 +209,15 @@ pub(super) fn note_unapplied(env: &Env) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn name_work(what: &str, sessions: &[String]) {
+    if !sessions.is_empty() {
+        ui::warn(what);
+    }
+    for session in sessions {
+        eprintln!("  - {session}");
+    }
+}
+
 /// Ask before going on. `yes` answers for the user unless work is running in
 /// the guest: stopping that always takes a typed answer. `action` says what for.
 pub(super) fn approve_stop(yes: bool, sessions: &[String], action: &str) -> Result<bool> {
@@ -215,10 +228,10 @@ pub(super) fn approve_stop(yes: bool, sessions: &[String], action: &str) -> Resu
             import::confirm(&format!("Type y to {action}: "))
         };
     }
-    ui::warn("Work is still running in the dungeon and would be stopped:");
-    for session in sessions {
-        eprintln!("  - {session}");
-    }
+    name_work(
+        "Work is still running in the dungeon and would be stopped:",
+        sessions,
+    );
     if !interactive() {
         return Err(Error::new(format!(
             "work is still running{}. Wait for it to finish, or run this again in a terminal to confirm",
@@ -525,6 +538,7 @@ pub(super) fn destroy(guest: &Guest<'_>, yes: bool) -> Result<i32> {
          Your shared folders stay as they are.",
         env.name
     );
+    name_work("Work is still running in it and stops:", &guest.sessions()?);
     if !yes && !import::confirm_loss("Type yes to delete it: ")? {
         return Err(Error::new("cancelled; nothing changed"));
     }

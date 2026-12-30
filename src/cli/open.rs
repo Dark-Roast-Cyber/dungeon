@@ -233,7 +233,8 @@ pub(super) fn open(
     let cwd = std::env::current_dir()
         .ok()
         .and_then(|p| std::fs::canonicalize(p).ok());
-    let chosen = Settings::load()?.at(target.as_deref().or(cwd.as_deref()));
+    let settings = Settings::load()?;
+    let chosen = settings.at(target.as_deref().or(cwd.as_deref()));
     let existed = exists(name)?;
     if !existed {
         ui::banner();
@@ -348,9 +349,10 @@ pub(super) fn open(
                 .unwrap_or_else(|| guest_home().into()),
         }
     };
-    if let (None, None, Some(cwd)) = (&target, &safe_project, cwd.as_deref())
-        && env.mapped(cwd).is_none()
-    {
+    let visible = target.is_some()
+        || safe_project.is_some()
+        || cwd.as_deref().is_some_and(|cwd| env.mapped(cwd).is_some());
+    if let Some(cwd) = cwd.as_deref().filter(|_| !visible) {
         suggest_dungeon(name, cwd);
     }
     let mut wanted = chosen.agents;
@@ -368,11 +370,10 @@ pub(super) fn open(
     // Adding a project already listed and approved stopping the guest's work.
     let approved = recreate;
     recreate |= apply_config(&mut env, config, previous, harness)?;
-    // Where in the copy, before other commands' changes can move it.
-    let inside = safe_project.as_ref().and_then(|project| {
-        let rest = workdir.strip_prefix(&env.guest_path(project))?;
-        Some(rest.to_string())
-    });
+    // The folder on this computer, before other commands' changes can move it.
+    let source: Option<PathBuf> = env
+        .supplier(&workdir)
+        .map(|(_, source)| source.components().collect());
     env.save()?;
     let drifted = drifted || env.saved.merged;
     unsaved.0 = None;
@@ -455,9 +456,9 @@ pub(super) fn open(
             }
         }
     }
-    let place = |env: &Env| match (&safe_project, &inside) {
-        (Some(project), Some(inside)) => Ok(copy_in_guest(env, project)? + inside),
-        _ => Ok::<String, Error>(workdir.clone()),
+    let place = |env: &Env| match &source {
+        Some(source) => in_guest(env, source, &workdir, safe_project.as_ref()),
+        None => Ok(workdir.clone()),
     };
     if !yes {
         let folder = place(&env)?;
@@ -467,33 +468,52 @@ pub(super) fn open(
     let guest = Guest::new(&env);
     // The guest's own client opens this directory on the background service
     // OpenCode Desktop also uses, so a session outlives this terminal.
-    let code = guest.exec(&[harness.command().into()], &workdir, &[])?;
+    // From a folder the agent cannot see, it opens in another one, whose session is
+    // not the one meant.
+    let keep = settings.keep_running && visible && harness != Harness::Opencode;
+    let argv = if keep {
+        crate::engine::kept_command(harness, &workdir)
+    } else {
+        vec![harness.command().into()]
+    };
+    let code = guest.exec(&argv, &workdir, &[])?;
     if let Some(project) = &safe_project {
         write_back(&env, &project.name, Review::Offer)?;
     }
     Ok(code)
 }
 
-/// Where the container has a safe copy. Asked of the container itself: if someone
-/// shares a folder around it meanwhile, the copy moves, and its old place may then
-/// have the real files.
-fn copy_in_guest(env: &Env, project: &crate::env::Project) -> Result<String> {
+/// Where the container has a folder of this computer, or a safe `copy`. Asked of the
+/// container itself: with changes waiting for a restart, `expected` may have the files
+/// of another folder, or the real ones instead of the copy.
+fn in_guest(
+    env: &Env,
+    source: &Path,
+    expected: &str,
+    copy: Option<&crate::env::Project>,
+) -> Result<String> {
     let guest = Guest::new(env);
     let (_, spec) = guest.state()?;
     let args = match guest.recorded_args(&spec) {
         Some(args) => args,
         None if spec == guest.spec()? => guest.create_args()?,
+        // Made by an older version, which kept no record.
+        None if copy.is_none() => return Ok(expected.into()),
         None => vec![],
     };
-    let source = env.copy_dir(project);
     args.iter()
         .filter_map(|arg| bind(arg))
-        .find(|(from, ..)| Path::new(from) == source)
-        .map(|(_, to, _)| to.to_string())
+        .filter_map(|(from, to, _)| Some((from, to, source.strip_prefix(from).ok()?)))
+        .max_by_key(|(from, ..)| from.len())
+        .map(|(_, to, rest)| Path::new(to).join(rest).components().collect::<PathBuf>())
+        .map(|place| place.display().to_string())
         .ok_or_else(|| {
             Error::new(format!(
-                "the safe copy {} is not in the running dungeon. Restart it with {}, then open the copy again",
-                project.name,
+                "{} is not in the running dungeon yet. Restart it with {}, then open it again",
+                match copy {
+                    Some(project) => format!("the safe copy {}", project.name),
+                    None => crate::paths::tilde(source),
+                },
                 hint(&env.name, "reload")
             ))
         })

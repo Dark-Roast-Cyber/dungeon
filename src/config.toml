@@ -12,6 +12,10 @@
 # Other agents to install as well.
 #agents = ["claude", "codex"]
 
+# Claude Code and Codex keep working when you close the terminal. Run `dungeon` in the same
+# folder again to return to them. OpenCode always does this.
+#keep_running = true
+
 # The dungeon that commands use when you don't name one with -d.
 #default_dungeon = "work"
 

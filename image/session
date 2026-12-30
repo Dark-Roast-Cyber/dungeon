@@ -1,7 +1,8 @@
 #!/bin/sh
-# dungeon-session AGENT [DIR]: open an agent over SSH. Claude Code and Codex run
-# in tmux, so running it again after a dropped connection returns to the same
-# session. OpenCode keeps its sessions in its own background service.
+# dungeon-session AGENT [DIR]: open an agent over SSH, or from `dungeon` with
+# `keep_running`, which brings this script along for older images. Claude Code
+# and Codex run in tmux, one session per agent and folder, so running it again
+# returns to that session. OpenCode has its own background service.
 set -eu
 agent=${1:-}
 dir=${2:-$HOME}
@@ -13,8 +14,24 @@ command -v "$agent" >/dev/null || {
     echo "$agent is not installed in this dungeon" >&2
     exit 127
 }
-cd "$dir"
-# Newer terminals may be unknown to this image.
-infocmp "${TERM:-}" >/dev/null 2>&1 || export TERM=xterm-256color
+cd -P -- "$dir"
+# Newer terminals may be unknown to this image, and tmux needs one it can clear.
+infocmp "${TERM:-}" 2>/dev/null | grep -q clear= || export TERM=xterm-256color
 [ "$agent" = opencode ] && exec opencode
-exec tmux -u new-session -A -s "$agent" -c "$dir" "$agent"
+[ -t 0 ] && [ -t 1 ] || exec "$agent"
+command -v tmux >/dev/null || {
+    echo "This dungeon has no tmux, so $agent stops when the terminal closes. Update it with \`dungeon update\`." >&2
+    exec "$agent"
+}
+# The folder's inode too: one moved away and replaced is another folder. A hash,
+# because tmux changes some characters in names.
+folder=$(pwd -P && stat -c %d:%i .)
+id=$(printf %s "$folder" | sha256sum | cut -c1-16)
+[ "${#id}" = 16 ] || { echo "cannot tell which session belongs to this folder" >&2; exit 1; }
+# After an error the screen stays, or tmux would take the message with it.
+run='"$0" || { code=$?; stty sane; echo; echo "$0 stopped with exit code $code. Press Enter to close."; read -r _; }'
+# tmux starts in the current folder; its -c option would run commands found in a
+# folder's name. The options undo what ~/.tmux.conf may say: the terminal must not
+# move to another folder's session, nor the session end with the terminal.
+exec tmux -u new-session -A -s "$agent-$id" sh -c "$run" "$agent" \; \
+    set-option detach-on-destroy on \; set-option destroy-unattached off

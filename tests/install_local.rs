@@ -101,7 +101,11 @@ fn update_uses_the_installed_source_not_the_current_project() {
     let bin = f.home.join("user bin");
     fs::create_dir(&bin).unwrap();
     let exe = bin.join("dungeon");
-    fs::copy(env!("CARGO_BIN_EXE_dungeon"), &exe).unwrap();
+    // Not `fs::copy`: a test starting a program meanwhile would hold the file open.
+    let copy = Command::new("cp")
+        .args([env!("CARGO_BIN_EXE_dungeon").as_ref(), exe.as_os_str()])
+        .status();
+    assert!(copy.unwrap().success());
     fs::write(f.checkout.join("Cargo.lock"), "").unwrap();
     let update = || {
         Command::new(&exe)

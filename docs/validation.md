@@ -35,6 +35,7 @@ does not apply.
 | Sign-in: cancelled, for each agent | 2026-12-27 | No | No |
 | Sign-in: completed | Claude Code, 2026-12-28; not yet checked after a `reload` | No | No |
 | Claude Code in `dungeon-session` survives a lost connection | 2026-12-27 | No | No |
+| `keep_running`: close the terminal and return, locally and over SSH, also to a safe copy | 2026-12-30, stand-in agents | No | No |
 | `connect local`, then the system's own `ssh` | No | No | 2026-12-23 |
 | Tab completion | Bash and Zsh; fish on Ubuntu 26.04 | – | 2026-12-27, PowerShell 5.1 |
 | Comes back without anyone starting it | Podman 4.9.3 system, 2026-12-27 | Docker service restart, 2026-12-27 | `wsl --terminate`, then the sign-in command, 2026-12-23 |
@@ -69,6 +70,7 @@ only the Linux row has tried both.
 ## Not tried anywhere
 
 - Whether a completed sign-in survives `reload` and `update`; completing one for OpenCode or Codex.
+- `keep_running` with a signed-in Claude Code or Codex, and logging out of the computer with it on.
 - Restarting a physical computer, and signing in to Windows after a restart.
 - Docker as the daily engine, Docker rootless and custom images.
 - A home outside `/home`.

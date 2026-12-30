@@ -24,6 +24,8 @@ pub(crate) struct Settings {
     pub(crate) agent: Option<Harness>,
     /// Installed besides it.
     pub(crate) agents: Vec<Harness>,
+    /// Whether `dungeon` opens Claude Code and Codex so that they outlive the terminal.
+    pub(crate) keep_running: bool,
     /// For new dungeons; an existing one keeps its image.
     pub(crate) image: Option<String>,
     /// The dungeon used without `-d` or `DUNGEON_ENV`.
@@ -704,7 +706,7 @@ mod tests {
         // Every setting there is has its line.
         let all = on(&|_| true);
         assert!(all.agent.is_some() && !all.agents.is_empty());
-        assert!(all.default_dungeon.is_some() && all.image.is_some());
+        assert!(all.default_dungeon.is_some() && all.image.is_some() && all.keep_running);
         let network = &all.network;
         assert!(network.localhost.is_some() && network.local_network.is_some());
         assert!(network.internet.is_some() && !network.allow.is_empty());

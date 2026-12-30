@@ -1176,7 +1176,8 @@ fn safe_mode_opens_a_copy_refreshes_it_and_writes_back_only_on_request() {
 
     fs::write(copy.join("main.rs"), "unsaved").unwrap();
     assert!(f.err(&["discard"]).contains("--yes"));
-    let discarded = f.ok(&["discard", "--yes"]);
+    let discarded = f.while_busy(&["discard", "--yes"]);
+    assert!(discarded.contains("- claude (running"), "{discarded}");
     assert!(discarded.contains("loses 1 change"), "{discarded}");
     assert!(!copy.exists());
     assert_eq!(
@@ -2159,6 +2160,127 @@ fn help_is_short_and_lists_everything_only_on_request() {
             .contains("only the agents")
     );
     assert!(f.err(&["help", "nope"]).contains("no command"));
+}
+
+#[test]
+fn keep_running_opens_agents_so_that_they_outlive_the_terminal() {
+    let f = Fixture::new();
+    f.init();
+    let app = f.work("app");
+    let kept = |calls: &str| calls.contains(" dungeon-session claude /workspace/app\n");
+    let direct = |calls: &str, agent| opened(calls, "/workspace/app", "dungeon-default", agent);
+    f.ok(&["--agent", "claude", &app]);
+    let calls = f.take_calls();
+    assert!(direct(&calls, "claude") && !kept(&calls), "{calls}");
+    assert!(f.ok(&["config"]).contains("only OpenCode keeps working"));
+
+    let text = fs::read_to_string(f.settings()).unwrap();
+    fs::write(f.settings(), format!("keep_running = true\n{text}")).unwrap();
+    assert!(f.ok(&["config"]).contains("agents keep working"));
+    f.take_calls();
+    f.ok(&[]);
+    let calls = f.take_calls();
+    assert!(kept(&calls) && !direct(&calls, "claude"), "{calls}");
+    assert!(!calls.lines().any(|l| l.starts_with("rm ")), "{calls}");
+    f.ok(&["--agent", "opencode"]);
+    assert!(direct(&f.take_calls(), "opencode"));
+    f.ok(&["run", "claude"]);
+    assert!(!kept(&f.take_calls()));
+    // It opens in the only shared folder, but not in that folder's session.
+    f.run_in(&[], "work/lib", &[]);
+    assert!(direct(&f.take_calls(), "claude"));
+
+    fs::write(f.fake.join("sessions"), "tmux claude-0f:/src/a:b\n").unwrap();
+    let refused = f.err(&["stop"]);
+    assert!(
+        refused.contains("- Claude Code in /src/a:b (keeps"),
+        "{refused}"
+    );
+    assert!(!f.take_calls().contains("stop --time"));
+    let deleted = f.ok(&["destroy", "--yes"]);
+    assert!(deleted.contains("- Claude Code in /src/a:b"), "{deleted}");
+}
+
+/// Run a shell command on a terminal, with `"$D"` as this program.
+fn on_terminal(f: &Fixture, cwd: &str, shell: &str, answer: &str) -> String {
+    use std::io::Write;
+    let mut child = std::process::Command::new("/usr/bin/script")
+        .args(["-qec", shell, "/dev/null"])
+        .env_clear()
+        .envs([("HOME", &f.home), ("FAKE", &f.fake), ("PATH", &f.tools)])
+        .envs([("D", env!("CARGO_BIN_EXE_dungeon")), ("SHELL", "/bin/sh")])
+        .current_dir(f.root.join(cwd))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(answer.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+#[cfg_attr(target_os = "macos", ignore = "macOS is not a supported host")]
+fn a_declined_restart_never_opens_the_files_of_another_folder() {
+    let f = Fixture::new();
+    for dir in ["work/a/app/sub", "work/b/app"] {
+        fs::create_dir_all(f.root.join(dir)).unwrap();
+    }
+    let (a, b) = (f.work("a/app"), f.work("b/app"));
+    let decline = |cwd: &str| {
+        f.take_calls();
+        let said = on_terminal(&f, cwd, "\"$D\" --agent claude --auth skip", "n\n");
+        assert!(said.contains("Type y"), "{said}");
+        (said, f.take_calls())
+    };
+    let at = |calls: &str, dir: &str| opened(calls, dir, "dungeon-default", "claude");
+    f.ok(&["--agent", "claude", "--auth", "skip", "--yes", &a]);
+    let config = f.env_dir().join("config.json");
+    let edit = |from: &str, to: &str| {
+        let text = fs::read_to_string(&config).unwrap();
+        assert!(text.contains(from), "{text}");
+        fs::write(&config, text.replace(from, to)).unwrap();
+    };
+    edit(
+        "\"schema\": 3,",
+        "\"schema\": 3, \"connect_offered\": true,",
+    );
+
+    // Only the access changed, or a folder inside the shared one is shared instead.
+    edit("\"live\"", "\"readonly\"");
+    assert!(at(&decline("work/a/app").1, "/workspace/app"));
+    assert!(at(&decline("work/a/app/sub").1, "/workspace/app/sub"));
+    edit("a/app\"", "a/app/sub\"");
+    assert!(at(&decline("work/a/app/sub").1, "/workspace/app/sub"));
+
+    // `/workspace/app` is to be another folder.
+    edit(&format!("{a}/sub"), &b);
+    let (said, calls) = decline("work/b/app");
+    assert!(
+        said.contains("b/app is not in the running dungeon yet"),
+        "{said}"
+    );
+    assert!(!calls.contains("--workdir /workspace/app"), "{calls}");
+    fs::remove_file(f.env_dir().join("created.json")).unwrap();
+    assert!(at(&decline("work/b/app").1, "/workspace/app"));
+}
+
+#[test]
+#[cfg_attr(target_os = "macos", ignore = "macOS is not a supported host")]
+fn a_folder_that_is_gone_has_no_session_to_return_to() {
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["--agent", "claude"]);
+    let text = fs::read_to_string(f.settings()).unwrap();
+    fs::write(f.settings(), format!("keep_running = true\n{text}")).unwrap();
+    f.take_calls();
+    fs::create_dir(f.root.join("gone")).unwrap();
+    let gone = "rm -r ../gone; \"$D\" --yes --auth skip";
+    let said = on_terminal(&f, "gone", gone, "");
+    let calls = f.take_calls();
+    assert!(calls.contains("dungeon-default claude"), "{said}{calls}");
+    assert!(!calls.contains("dungeon-session"), "{calls}");
 }
 
 #[test]
