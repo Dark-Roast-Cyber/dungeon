@@ -58,7 +58,7 @@ only the Linux row has tried both.
 
 | From | To a Linux host | To a Windows host |
 | --- | --- | --- |
-| Linux | 2026-12-29, a Fedora desktop; also a container, twice, and `--undo` | 2026-12-27, a container |
+| Linux | 2026-12-29, a Fedora desktop; 2026-12-30, a container, and `--undo` | 2026-12-27, a container |
 | macOS 27.2 | 2026-12-26 | No |
 | Windows 11, Git Bash | 2026-12-26 | No |
 
@@ -68,7 +68,7 @@ only the Linux row has tried both.
 | --- | --- |
 | OpenCode in a terminal | Works, 2026-12-28 |
 | Claude Code and Codex in a terminal | Open to their sign-in screens, 2026-12-22 |
-| VS Code 1.151 on Linux | `connect` installed its Remote - SSH extension, 2026-12-29. Opening a dungeon was not tried |
+| VS Code 1.151 on Linux | From a container, `connect` installed its Remote - SSH extension and VS Code opened a shared folder in a Podman dungeon with the computer's own key, 2026-12-30. Automatic port forwarding was not tried |
 | OpenCode Desktop, Claude Desktop, ChatGPT Desktop | Not tried. Only their SSH connection was, and editing a copy of Claude's settings on macOS |
 
 ## Not tried anywhere
