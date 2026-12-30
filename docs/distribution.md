@@ -5,7 +5,7 @@ that binary and must not reimplement configuration, lifecycle or SSH behavior.
 
 ## Availability
 
-- **Release archives:** [v0.4.0](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.0)
+- **Release archives:** [v0.4.1](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.1)
   is published as a GitHub prerelease. The release workflow builds Linux x64,
   macOS (arm64, x64) and Windows x64 archives and a separate `SHA256SUMS`. Each
   Unix tar holds `dungeon`, `README.md` and `LICENSE`. The Windows zip also

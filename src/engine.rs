@@ -910,7 +910,8 @@ impl<'a> Guest<'a> {
         self.remove_container()?;
         self.start(prepared)?;
         // An upgrade of Dungeon brought another image; nothing else removes the old one.
-        if image.is_some_and(|old| old.starts_with(IMAGE) && Some(old) != self.image().ok()) {
+        // Dungeon 0.4.0 kept no record of the image.
+        if image.is_none_or(|old| old.starts_with(IMAGE) && Some(old) != self.image().ok()) {
             self.prune_images();
         }
         Ok(())

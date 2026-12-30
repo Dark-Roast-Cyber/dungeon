@@ -4,9 +4,9 @@ Dungeon provides persistent Podman/Docker development guests for coding agents. 
 should stay small: one Rust binary, one engine boundary, and guest state that
 survives recreation. Agents and external harnesses own orchestration.
 
-## Current: 0.4.0 Linux engineering preview
+## Current: 0.4.1 Linux engineering preview
 
-[v0.4.0](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.0) is a
+[v0.4.1](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.1) is a
 GitHub prerelease with release archives; npm is not published. It provides engine
 auto-selection and override, a persistent guest home, live, read-only and copied
 projects, reviewed OpenCode static snapshots, loopback key-only SSH, `connect`,
@@ -15,7 +15,7 @@ and status with login guidance. See [validation](docs/validation.md) for what ha
 been exercised live.
 
 [Guest previews](docs/guide.md#preview-a-web-app) use a foreground command.
-On `main`, `dungeon tunnel --help` includes a worked example and guidance
+`dungeon tunnel --help` includes a worked example and guidance
 for host port conflicts ([#61](https://github.com/Dark-Roast-Cyber/dungeon/issues/61)).
 
 ## Next
