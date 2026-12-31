@@ -11,6 +11,8 @@ that binary and must not reimplement configuration, lifecycle or SSH behavior.
   Unix tar holds `dungeon`, `README.md` and `LICENSE`. The Windows zip also
   holds `dungeon-linux`, which `dungeon.exe` runs in WSL; 0.4.0 predates that and does
   not work on Windows. Since 0.4.2 the Linux program is static and runs on any distribution.
+  macOS is experimental: its program is only built and asked for its version, and a release goes
+  out without it when GitHub has no Mac free or the build fails.
 - **Install script:** `scripts/install.sh` installs or upgrades the Linux archive in
   `~/.local/bin`. It checks the archive against `SHA256SUMS`, which catches a bad download but not
   a compromised release, and runs the program once before replacing the old one. It changes
