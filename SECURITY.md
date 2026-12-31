@@ -384,6 +384,19 @@ not parse the login terminal stream or log redirect URLs.
   Interactive OpenCode launch can propose updating the snapshot when the static
   files change. There is no live mount of host configuration, authentication or
   sessions. A host process can replace a file between listing and approval.
+- `dungeon import opencode` also reads the `plugins` list in the host's `opencode.json` and
+  `opencode.jsonc`, without following links: to count npm packages for the default import's hint, and to
+  install them when that command names `plugins`. At most 100 entries per file are accepted, and only
+  registry package names with at most one version or tag, so no address, path, archive, alias
+  or option reaches npm. Plain folder paths are named as left out; other entries only by their
+  position, because an address can hold a password. Plugin options and everything
+  else in these files are neither shown, recorded nor copied, unless you choose to copy the file.
+  After approval, or with `--yes` and `plugins` named, the guest's own `opencode plugin add`
+  downloads each package from npm and runs it in the guest, with the guest's logins, shared folders
+  and network. Without a version that is the latest one. This starts a stopped guest and installs
+  OpenCode if it is missing; the review says so. Packages the guest's own list names are skipped, and if
+  that list cannot be read nothing is installed. Nothing is pinned, checked or attested,
+  later host changes are not followed, and removing the import does not uninstall them.
 - Snapshots are mounted read-only and the original source is never mounted. The guest
   can still shadow a read-only path by writing elsewhere in its writable home, so a read-only
   mount does not guarantee trusted execution.
@@ -427,7 +440,7 @@ The service listens on guest loopback and its password stays in the guest.
 - By default the agent can send project data or guest credentials anywhere reachable,
   including your local network and cloud metadata addresses. Open outbound access is the
   deliberate default; [network limits](#network-limits) narrow it by address, not by site or content.
-- `update` and `update agent` install the latest packages from the npm registry, and
+- `update`, `update agent` and imported npm plugins install the latest packages from the npm registry, and
   `update` and `update system` pull the latest `debian:trixie-slim` and packages. Nothing is pinned or attested.
 - Docker rootless, Docker userns-remap, remote engines and macOS hosts are not supported. Windows support is new and was validated on one computer.
 - Live validation is limited to the combination recorded in [validation](docs/validation.md).

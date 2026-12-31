@@ -168,18 +168,21 @@ pub(crate) fn run() -> Result<i32> {
             let mut env = Env::load(&name)?;
             // Before anything is saved: applying it needs a working engine.
             Guest::new(&env).state()?;
-            env.config.opencode_config = Some(if remove {
-                ConfigMode::None
-            } else {
-                ConfigMode::Copy
-            });
             if remove {
+                env.config.opencode_config = Some(ConfigMode::None);
                 import::remove(&mut env)?;
-            } else {
-                import::import(&mut env, &entries, yes, add)?;
+                apply_import(&env, yes)?;
+                ui::note(&format!(
+                    "plugins you installed from npm stay in the dungeon. Remove one with {}, with its name as you added it.",
+                    hint(&name, "exec -- opencode plugin remove NAME")
+                ));
+                return Ok(0);
             }
-            apply_import(&env, yes)?;
-            Ok(0)
+            let imported = import::import(&mut env, &entries, yes, add)?;
+            if imported.copied {
+                apply_import(&env, yes)?;
+            }
+            install_packages(&mut env, imported.packages)
         }
         command => {
             let mut env = Env::load(&name)?;

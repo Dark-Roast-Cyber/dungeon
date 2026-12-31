@@ -85,6 +85,10 @@ case "$1" in
       *"grep -qxF"*) eval "key=\${$#}"
         [ ! -e "$s/grep-broken" ] || exit 127
         cat "$s/stdin" "$s/copied" 2>/dev/null | grep -qxF -- "$key" ;;
+      *"exec cat -- "*/opencode.json) [ ! -e "$s/guest-opencode.json" ] || cat "$s/guest-opencode.json" ;;
+      *"exec cat -- "*/opencode.jsonc) ;;
+      *"opencode plugin add "*) eval "spec=\${$#}"
+        ! grep -qxF -- "$spec" "$s/no-such-package" 2>/dev/null || { echo "synthetic 404" >&2; exit 1; } ;;
       *"auth login"*|*"login --device-auth"*) [ ! -e "$s/login-failed" ] || exit 17 ;;
       *"opencode --version"*) echo "opencode v2.6.3" ;;
       *"failed to load plugin"*) [ ! -e "$s/plugin-failed" ] || echo '     25 /home/me/.config/opencode/plugins/host.js' ;;
