@@ -355,7 +355,8 @@ and session databases. Inside those directories it skips hidden directories
 such as `.git`, `.github` and `.ruff_cache`, and `__pycache__`. Claude Code
 and Codex settings aren't imported.
 
-Following covers the default selection and whatever else you imported, such as `plugins`.
+Following covers the default selection and whatever else you imported, such as `plugins`. If you
+don't open OpenCode through `dungeon`, `dungeon status` says when the copy is out of date.
 An import that leaves out some of the default selection, or includes `opencode.json` or
 `opencode.jsonc`, is a one-time copy. So is every import into a dungeon that already has one, which
 includes all imports made with 0.4.2 or older. To follow from then on:

@@ -1518,6 +1518,7 @@ fn a_copy_that_is_not_followed_stays_so_until_asked() {
     assert_eq!(mode(), "copy");
     fs::write(source.join("plugins/local.js"), "changed").unwrap();
     assert!(!f.answer(OPEN, "").contains(COPY));
+    assert!(!f.ok(&["status"]).contains("out of date"));
     // Importing again keeps the choice, and says how to change it.
     let out = f.ok(&["import", "opencode", "--add", "plugins", "--yes"]);
     assert!(out.contains("--agent opencode --config follow`"), "{out}");
@@ -1540,6 +1541,41 @@ fn a_copy_that_is_not_followed_stays_so_until_asked() {
     assert_eq!(mode(), "none");
     assert!(!snapshot.exists());
     assert!(!f.answer(OPEN, "").contains(COPY));
+}
+
+#[test]
+fn status_says_when_the_copy_of_the_settings_is_out_of_date() {
+    let (f, source) = following_plugins();
+    let line = "out of date; update it with `dungeon --agent opencode`";
+    let shown = || {
+        let brief = f.ok(&["status"]).contains(line);
+        assert_eq!(f.ok(&["--verbose", "status"]).contains(line), brief);
+        brief
+    };
+    assert!(!shown());
+    let before = config(&f.env_dir());
+    fs::write(source.join("plugins/local.js"), "changed").unwrap();
+    assert!(shown());
+    assert_eq!(config(&f.env_dir()), before);
+    let list = f.ok(&["list", "--json"]);
+    assert!(!list.contains("out of date"), "{list}");
+    assert!(!f.ok(&["status"]).contains("After a restart"));
+
+    // Not when it cannot be told.
+    fs::set_permissions(source.join("plugins"), fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(!shown());
+    fs::set_permissions(source.join("plugins"), fs::Permissions::from_mode(0o700)).unwrap();
+    f.answer(OPEN, "y\n");
+    assert!(!shown());
+
+    // Not without a copy, and not when the settings themselves are shared.
+    fs::write(source.join("AGENTS.md"), "changed").unwrap();
+    assert!(shown());
+    f.ok(&["share", source.to_str().unwrap(), "--yes"]);
+    assert!(!shown());
+    f.ok(&["unshare", source.to_str().unwrap()]);
+    f.ok(&["import", "opencode", "--remove"]);
+    assert!(!shown());
 }
 
 #[test]

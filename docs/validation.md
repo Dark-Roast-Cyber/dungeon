@@ -36,7 +36,7 @@ does not apply.
 | Sharing `~/.config/opencode` live | 2026-12-22 | No | 2026-12-27, read-only |
 | `import opencode`, with a broken plugin | 2026-12-27 | No | No |
 | `import opencode --add plugins` with npm plugins, running and stopped, one failing; OpenCode 2.7.0 uses them without a restart | 2026-12-31 | No | No |
-| Following imported plugins: nothing changed, a changed file declined and accepted | 2026-12-31, synthetic settings, OpenCode 2.7.0 | No | No |
+| Following imported plugins: nothing changed, a changed file declined and accepted, the line in `status` | 2026-12-31, synthetic settings, OpenCode 2.7.0 | No | No |
 | An agent writes, runs and tests code | 2026-12-27, OpenCode | No | 2026-12-23, a shell command only |
 | Sign-in: cancelled, for each agent | 2026-12-27 | No | No |
 | Sign-in: completed | Claude Code, 2026-12-28; not yet checked after a `reload` | No | No |

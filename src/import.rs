@@ -437,6 +437,16 @@ fn has(env: &Env, source: &Path, selection: &Selection) -> Result<bool> {
         && matches_snapshot(source, selection, &snapshot_dir(env))?)
 }
 
+/// Whether opening OpenCode would offer to update the copy. False if that cannot be told.
+pub(crate) fn outdated(env: &Env) -> bool {
+    let differs = || {
+        let source = source_dir()?;
+        let selection = followed(env, &source, &env.config.opencode_import)?;
+        Ok::<_, Error>(!has(env, &source, &selection)?)
+    };
+    follows(env) && !env.config.opencode_import.is_empty() && differs().unwrap_or(false)
+}
+
 /// During interactive launch offer to refresh reviewed static entries only.
 pub(crate) fn refresh(env: &mut Env) -> Result<bool> {
     use std::io::IsTerminal;
