@@ -429,10 +429,10 @@ pub(crate) fn refresh(env: &mut Env) -> Result<bool> {
         env.config.opencode_config = Some(crate::env::ConfigMode::Follow);
     } else if env.config.opencode_import.is_empty() {
         env.config.opencode_config = Some(crate::env::ConfigMode::None);
-        eprintln!(
+        ui::say(&format!(
             "Not copied. The dungeon uses its own OpenCode settings. To copy yours later, run {}.",
-            ui::command(&crate::cli::hint(&env.name, "--config follow"))
-        );
+            crate::cli::hint(&env.name, "--config follow")
+        ));
     }
     Ok(changed)
 }
@@ -488,10 +488,10 @@ fn opt_in(env: &Env, names: &[String]) -> String {
     format!(
         "They may need files or packages that are only on this computer.\n\
          To include them anyway:\n  {}",
-        ui::command(&crate::cli::hint(
+        crate::cli::hint(
             &env.name,
             &format!("import opencode --add {}", names.join(" "))
-        ))
+        )
     )
 }
 

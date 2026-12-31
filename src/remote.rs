@@ -9,6 +9,7 @@ use std::net::{IpAddr, UdpSocket};
 use std::path::Path;
 use std::process::Command;
 
+const STYLE: &str = include_str!("style.sh");
 /// Offers to set up desktop apps, as the last part of the script.
 const APPS: &str = include_str!("apps.sh");
 const CLAUDE: &str = include_str!("claude.pl");
@@ -84,39 +85,39 @@ fn destination(user: &str, host: &str, port: u16) -> String {
     }
 }
 
-/// How to open each selected agent, and VS Code, once `ssh ALIAS` works.
-pub(crate) fn openings(
-    harnesses: &[Harness],
-    alias: &str,
-    folder: &str,
-) -> Vec<(&'static str, String)> {
-    let mut rows = Vec::new();
-    let terminal = |agent: Harness| {
-        let command = agent.command();
-        format!("ssh -t {alias} dungeon-session {command} {folder}")
-    };
-    for harness in harnesses {
-        match harness {
-            Harness::Opencode => rows.push((
-                "OpenCode Desktop",
-                format!("Add SSH server: {alias}, then open {folder}"),
-            )),
-            Harness::Claude => rows.push((
+/// The apps that can open the dungeon, and where its SSH name goes in each.
+pub(crate) fn apps(harnesses: &[Harness]) -> Vec<(&'static str, &'static str)> {
+    let mut rows: Vec<_> = harnesses
+        .iter()
+        .map(|harness| match harness {
+            Harness::Opencode => ("OpenCode Desktop", "Add SSH server, then open the folder"),
+            Harness::Claude => (
                 "Claude Desktop",
-                format!("Code tab, environment menu, Add SSH connection: {alias}"),
-            )),
-            Harness::Codex => rows.push((
+                "Code tab, environment menu, Add SSH connection",
+            ),
+            Harness::Codex => (
                 "ChatGPT Desktop",
-                format!("Settings, Connections, turn on {alias}"),
-            )),
-        }
-        rows.push((harness.name(), terminal(*harness)));
-    }
-    rows.push(("VS Code", format!("Remote-SSH, Connect to Host: {alias}")));
+                "Settings, Connections, turn on the SSH name",
+            ),
+        })
+        .collect();
+    rows.push((
+        "VS Code",
+        "Remote-SSH, Connect to Host, then open the folder",
+    ));
     rows
 }
 
-/// Shell lines that test the connection and print the openings.
+/// The command that opens each selected agent in a terminal.
+pub(crate) fn commands(harnesses: &[Harness], alias: &str, folder: &str) -> Vec<String> {
+    let open = |agent: &Harness| {
+        let command = agent.command();
+        format!("ssh -t {alias} dungeon-session {command} {folder}")
+    };
+    harnesses.iter().map(open).collect()
+}
+
+/// Shell lines that test the connection and show how to open the dungeon.
 fn finish(env: &Env, folder: &str) -> String {
     let alias = ssh::name(env);
     // Host paths may have spaces or quotes; the short link never does.
@@ -129,15 +130,26 @@ fn finish(env: &Env, folder: &str) -> String {
     let folder = if plain(folder) { folder } else { &short };
     let mut text = format!(
         r#"if [ "$(ssh -n -o BatchMode=yes {alias} whoami)" != dungeon ]; then
-  echo "Set up, but the test login to {alias} failed."
-  exit 1
+  fail "Set up, but the test login to {alias} failed."
 fi
 echo
-echo "Connected. Open {folder} from:"
-"#
+ok "Connected to dungeon {name}."
+echo
+value "SSH name" "{alias}"
+value "Folder" "{folder}"
+heading "Open it in an app"
+"#,
+        name = env.name
     );
-    for (app, how) in openings(&env.config.harnesses, &alias, folder) {
+    for (app, how) in apps(&env.config.harnesses) {
         text.push_str(&format!("echo \"  {app:<17} {how}\"\n"));
+    }
+    let commands = commands(&env.config.harnesses, &alias, folder);
+    if !commands.is_empty() {
+        text.push_str("heading \"Or in a terminal\"\n");
+    }
+    for command in commands {
+        text.push_str(&format!("run \"{command}\"\n"));
     }
     let agents: Vec<_> = env.config.harnesses.iter().map(|h| h.command()).collect();
     text + &claude() + &format!("name={alias}\nagents=\"{}\"\n{APPS}", agents.join(" "))
@@ -172,7 +184,7 @@ fi
 fn quoted(what: &str, body: &str) -> String {
     format!(
         "sh -c '\n# {what}. Safe to run again.\nset -eu\numask 077\n\
-         dir=\"$HOME/.ssh\"\nmkdir -p \"$dir\"\n{body}'"
+         {STYLE}dir=\"$HOME/.ssh\"\nmkdir -p \"$dir\"\n{body}'"
     )
 }
 
@@ -299,15 +311,15 @@ fn render(
   case " {targets} " in
     *" $old "*) ;;
     *)
-      echo "This computer already uses the name {alias} for a dungeon it reaches"
-      echo "through $old. If that is another computer, rename one of the two."
-      echo "If it is this one at a new address, delete $dir/{alias}.conf and run this again."
-      exit 1 ;;
+      fail "This computer already uses the name {alias} for a dungeon it reaches
+through $old. If that is another computer, rename one of the two.
+If it is this one at a new address, delete this file and run this again:
+  $dir/{alias}.conf" ;;
   esac
 fi
 key="$dir/{alias}.key"
 if [ ! -e "$key" ]; then
-  echo "Making an SSH key that opens only this dungeon: $key"
+  step "Making an SSH key that opens only this dungeon"
   rm -f "$key.pub"
   ssh-keygen -q -t ed25519 -N "" -C "{alias}" -f "$key"
 fi
@@ -315,16 +327,15 @@ if [ ! -e "$key.pub" ]; then pub=$(ssh-keygen -y -f "$key"); echo "$pub" > "$key
 pub=$(cat "$key.pub")
 jump=
 for target in {targets}; do
-  echo "Authorizing this key through $target"
+  step "Authorizing this key through $target"
   code=0
   echo "$pub" | ssh -o ConnectTimeout=5 "$target" "{add}" || code=$?
   if [ "$code" = 0 ]; then jump=$target; break; fi
-  if [ "$code" != 255 ]; then echo "The dungeon host refused the key."; exit 1; fi
+  if [ "$code" != 255 ]; then fail "The dungeon host refused the key."; fi
 done
 if [ -z "$jump" ]; then
-  echo "Could not log in to the dungeon host over SSH. After several failed logins it may"
-  echo "refuse this computer for a short while; then wait a minute and run this again."
-  exit 1
+  fail "Could not log in to the dungeon host over SSH. After several failed logins it may
+refuse this computer for a short while; then wait a minute and run this again."
 fi
 {allow}way=$(ssh -G "$jump" | grep -iE "^(hostname|port|user|hostkeyalias|proxyjump|proxycommand) " | grep -v " none$")
 echo "{alias} {host_key}" > "$dir/{alias}.known_hosts"
@@ -382,10 +393,10 @@ pub(crate) fn undo_script(name: &str, remote: bool, env: Option<&Env>) -> Result
             r#"if [ -e "$key.pub" ]; then
   done=
   for target in {}; do
-    echo "Revoking this computer through $target"
+    step "Revoking this computer through $target"
     if ssh -o ConnectTimeout=5 "$target" "{exe} -d {} key --remove -" < "$key.pub"{shut}; then done=yes; break; fi
   done
-  if [ -z "$done" ]; then echo "Could not revoke the key, so nothing was removed here."; exit 1; fi
+  if [ -z "$done" ]; then fail "Could not revoke the key, so nothing was removed here."; fi
 fi
 "#,
             targets()?.join(" "),
@@ -394,7 +405,7 @@ fi
     }
     body.push_str(&format!(
         r#"if claude check {alias} && ! claude remove {alias}; then
-  echo "Remove the SSH connection {alias} from ~/.claude/settings.json yourself."
+  warn "Remove the SSH connection {alias} from ~/.claude/settings.json yourself."
 fi
 "#
     ));
@@ -411,13 +422,17 @@ fi
         ));
     }
     let end = if remote {
-        format!("This computer no longer uses {alias}.")
+        format!(
+            "echo\nok \"This computer no longer uses {alias}.\"\n\
+             echo \"Remove that name yourself in apps where you added it.\"\n"
+        )
     } else {
-        "Your SSH settings stay, so terminals can still use the name.".into()
+        format!(
+            "echo \"Your SSH settings stay, so terminals can still use the name.\"\n\
+             echo \"Remove {alias} yourself in apps where you added it.\"\n"
+        )
     };
-    body.push_str(&format!(
-        "echo \"{end}\"\necho \"Remove {alias} yourself in apps where you added it.\"\n"
-    ));
+    body.push_str(&end);
     Ok(quoted(
         &format!("Disconnect this computer from dungeon {name}"),
         &body,
@@ -618,7 +633,11 @@ echo private > "$2"; echo "ssh-ed25519 AAAAnew" > "$2.pub"
         let undo = undo_script("work", true, None).unwrap();
         for _ in 0..2 {
             let (ok, text) = run(home, &undo);
-            assert!(ok, "{text}");
+            assert!(
+                ok && text.contains("\n[ok] This computer no longer uses"),
+                "{text}"
+            );
+            assert!(!text.contains('\x1b'), "not a terminal: {text}");
         }
         let names: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
@@ -650,15 +669,15 @@ echo private > "$2"; echo "ssh-ed25519 AAAAnew" > "$2.pub"
         // Only this dungeon's agents are listed.
         for row in [
             &named(
-                "  Claude Desktop    Code tab, environment menu, Add SSH connection: dungeon-work\n",
+                "\n[ok] Connected to dungeon work.\n\n  SSH name\n    dungeon-work\n  Folder\n    /workspace/app\n",
             ),
-            &named(
-                "  Codex             ssh -t dungeon-work dungeon-session codex /workspace/app\n",
-            ),
-            &named("  VS Code           Remote-SSH, Connect to Host: dungeon-work\n"),
+            "\n  Claude Desktop    Code tab, environment menu, Add SSH connection\n",
+            "\n  VS Code           Remote-SSH, Connect to Host, then open the folder\n",
+            &named("\n  ssh -t dungeon-work dungeon-session codex /workspace/app\n"),
         ] {
             assert!(text.contains(row), "{text}");
         }
+        assert!(!text.contains('\x1b'), "not a terminal: {text}");
         assert!(!text.contains("OpenCode"), "{text}");
         assert_eq!(
             std::fs::read_to_string(home.join("received")).unwrap(),

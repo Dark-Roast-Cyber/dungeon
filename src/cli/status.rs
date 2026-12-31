@@ -30,7 +30,7 @@ pub(super) fn check(problems: &mut u32, ok: bool, text: &str, fix: &str) {
         *problems += 1;
         ui::failed(text);
         if !fix.is_empty() {
-            eprintln!("    {fix}");
+            ui::say(&format!("    {fix}"));
         }
     }
 }
@@ -84,10 +84,9 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
         Some(missing) if missing.is_empty() => {
             ui::ok("dungeons you leave running start again after a reboot");
         }
-        Some(_) => ui::note(&format!(
-            "dungeons stay stopped after a reboot. Change that with {}.",
-            ui::command("`dungeon config boot`")
-        )),
+        Some(_) => ui::note(
+            "dungeons stay stopped after a reboot. Change that with `dungeon config boot`.",
+        ),
         None => {}
     }
     for project in &env.config.projects {
@@ -190,7 +189,7 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
 pub(super) fn list() -> Result<i32> {
     let names = crate::env::list()?;
     if names.is_empty() {
-        eprintln!("There are no dungeons yet. Create one with `dungeon`.");
+        ui::say("There are no dungeons yet. Create one with `dungeon`.");
     }
     summaries("", &names);
     Ok(0)
@@ -244,14 +243,15 @@ impl Listed {
 fn summaries(indent: &str, names: &[String]) {
     let width = names.iter().map(String::len).max().unwrap_or(0);
     for name in names {
-        println!("{indent}{name:<width$}  {}", summary(name));
+        let shown = ui::name(&format!("{name:<width$}"));
+        println!("{indent}{shown}  {}", summary(name));
     }
 }
 
 fn summary(name: &str) -> String {
     let line = Env::load(name).and_then(|env| {
         let (state, _) = Guest::new(&env).state()?;
-        let state = state.describe();
+        let state = ui::state(state.describe());
         let shares: Vec<String> = env
             .config
             .projects
@@ -302,8 +302,8 @@ pub(super) fn status(guest: &Guest<'_>) -> Result<i32> {
     let env = guest.env;
     let (state, spec) = guest.state()?;
     let running = state == State::Running;
-    println!("{}: {}", env.name, state.describe());
-    let row = |label: &str, text: &str| println!("  {label:<8} {text}");
+    println!("{}: {}", ui::name(&env.name), ui::state(state.describe()));
+    let row = |label: &str, text: &str| ui::row(&format!("  {label:<8}"), text);
     let mut review = None;
     for (i, project) in env.config.projects.iter().enumerate() {
         let detail = match (project.mode, pending(env, project)) {
@@ -398,7 +398,7 @@ pub(super) fn status(guest: &Guest<'_>) -> Result<i32> {
     } else {
         format!("Use it from other apps with {}.", hint(name, "connect"))
     };
-    println!("{next}");
+    ui::say_out(&next);
     other_dungeons(name)?;
     Ok(0)
 }
@@ -423,7 +423,10 @@ pub(super) fn other_dungeons(current: &str) -> Result<()> {
     if others.is_empty() {
         return Ok(());
     }
-    println!("\nOther dungeons (choose one with -d NAME):");
+    println!(
+        "\n{} (choose one with -d NAME):",
+        ui::name("Other dungeons")
+    );
     summaries("  ", &others);
     Ok(())
 }
@@ -438,9 +441,9 @@ pub(super) fn outdated() -> Result<i32> {
         });
         if stale.unwrap_or(false) {
             // Always with -d: the line may be used from another folder.
-            println!(
+            ui::say_out(&format!(
                 "Dungeon {name:?} needs a restart to use this version: `dungeon -d {name} reload`"
-            );
+            ));
         }
     }
     Ok(0)
@@ -487,19 +490,24 @@ pub(super) fn probe(guest: &Guest<'_>) -> Probe {
     (agents, out.lines().filter_map(tmux_session).collect())
 }
 
+/// A line of `status --verbose`.
+fn detail(label: &str, text: &str) {
+    ui::row(&format!("{label:<12}"), text);
+}
+
 /// What an app on this computer needs to connect without the set-up of `connect local`.
 fn ssh_details(env: &Env) {
-    println!(
-        "             user dungeon, key file {}",
-        ssh::key_path(env).display()
+    detail(
+        "",
+        &format!("user dungeon, key file {}", ssh::key_path(env).display()),
     );
     if let Some(pin) = ssh::host_fingerprint(env) {
-        println!("             host key {pin}");
+        detail("", &format!("host key {pin}"));
     }
     if let Some(config) =
         shell_path(&ssh::config_path(env)).filter(|_| ssh::config_path(env).exists())
     {
-        println!("             ssh -F {config} {}", ssh::name(env));
+        detail("", &format!("ssh -F {config} {}", ssh::name(env)));
     }
 }
 
@@ -513,20 +521,23 @@ pub(super) fn status_details(guest: &Guest<'_>) -> Result<i32> {
         State::Stopped => format!("stopped (start it with {})", hint(&env.name, "up")),
         State::Other(s) => s.clone(),
     };
-    println!("Dungeon      {} ({})", env.name, env.dir.display());
-    println!("Engine       {}", env.config.engine.program());
+    detail("Dungeon", &format!("{} ({})", env.name, env.dir.display()));
+    detail("Engine", env.config.engine.program());
     let image = guest.image()?;
     let present = if guest.image_present()? {
         "present"
     } else {
         "built at the next start"
     };
-    println!("Image        {image} ({present})");
-    println!("Container    {} {state_text}", guest.container());
+    detail("Image", &format!("{image} ({present})"));
+    detail("Container", &format!("{} {state_text}", guest.container()));
     if drift {
-        println!(
-            "             changes are waiting for a restart: {}",
-            hint(&env.name, "reload")
+        detail(
+            "",
+            &format!(
+                "changes are waiting for a restart: {}",
+                hint(&env.name, "reload")
+            ),
         );
     }
     let volume = if guest.volume_present()? {
@@ -534,15 +545,21 @@ pub(super) fn status_details(guest: &Guest<'_>) -> Result<i32> {
     } else {
         "created at the first start"
     };
-    println!(
-        "Home         {} at {} ({volume}; not your own home)",
-        guest.volume(),
-        guest_home()
+    detail(
+        "Home",
+        &format!(
+            "{} at {} ({volume}; not your own home)",
+            guest.volume(),
+            guest_home()
+        ),
     );
     if env.config.projects.is_empty() {
-        println!(
-            "Shares       nothing (share a folder with {})",
-            hint(&env.name, "share PATH")
+        detail(
+            "Shares",
+            &format!(
+                "nothing (share a folder with {})",
+                hint(&env.name, "share PATH")
+            ),
         );
     }
     for (i, project) in env.config.projects.iter().enumerate() {
@@ -561,14 +578,17 @@ pub(super) fn status_details(guest: &Guest<'_>) -> Result<i32> {
         } else {
             project.path.display().to_string()
         };
-        println!(
-            "{label:<12} {source} at {} ({})",
-            env.guest_path(project),
-            project.mode.describe()
+        detail(
+            label,
+            &format!(
+                "{source} at {} ({})",
+                env.guest_path(project),
+                project.mode.describe()
+            ),
         );
     }
     for (label, text) in limits(guest, state == State::Running)? {
-        println!("{label:<12} {text}");
+        detail(label, &text);
     }
     let imported = if env.config.opencode_import.is_empty() {
         "nothing copied in".to_string()
@@ -576,19 +596,25 @@ pub(super) fn status_details(guest: &Guest<'_>) -> Result<i32> {
         format!("{} (read-only copy)", env.config.opencode_import.join(", "))
     };
     if import::shared(env) {
-        println!("OpenCode     uses your own settings, shared (~/.config/opencode)");
+        detail(
+            "OpenCode",
+            "uses your own settings, shared (~/.config/opencode)",
+        );
     } else {
-        println!(
-            "OpenCode     settings: {}, {imported}",
-            env.config.config_mode().label()
+        detail(
+            "OpenCode",
+            &format!("settings: {}, {imported}", env.config.config_mode().label()),
         );
     }
     let fingerprint = ssh::fingerprint(env).unwrap_or_else(|| "no key yet".into());
     let extra = ssh::extra_keys(env)?.lines().count();
-    println!(
-        "SSH          127.0.0.1:{}, key only, {fingerprint}, {} added",
-        env.config.ssh_port,
-        ui::count(extra, "key")
+    detail(
+        "SSH",
+        &format!(
+            "127.0.0.1:{}, key only, {fingerprint}, {} added",
+            env.config.ssh_port,
+            ui::count(extra, "key")
+        ),
     );
     if crate::windows::home().is_none() {
         ssh_details(env);
@@ -598,16 +624,19 @@ pub(super) fn status_details(guest: &Guest<'_>) -> Result<i32> {
     }
     let reachable = ssh::config_path(env).exists() && ssh::reachable(env);
     if reachable {
-        println!(
-            "             works: {}, {}, {}",
-            hint(&env.name, "connect"),
-            hint(&env.name, "ssh"),
-            hint(&env.name, "tunnel PORT")
+        detail(
+            "",
+            &format!(
+                "works: {}, {}, {}",
+                hint(&env.name, "connect"),
+                hint(&env.name, "ssh"),
+                hint(&env.name, "tunnel PORT")
+            ),
         );
     } else {
-        println!(
-            "             cannot connect; fix it with {}",
-            hint(&env.name, "up")
+        detail(
+            "",
+            &format!("cannot connect; fix it with {}", hint(&env.name, "up")),
         );
     }
     let (agents, kept) = probe(guest);
@@ -624,10 +653,10 @@ pub(super) fn status_details(guest: &Guest<'_>) -> Result<i32> {
             "no" => format!("{version}, not signed in; use {login}"),
             _ => format!("{version}; sign in with {login} or /connect inside it"),
         };
-        println!("{label:<12} {name}: {text}");
+        detail(label, &format!("{name}: {text}"));
     }
     for session in kept {
-        println!("Running      {session}");
+        detail("Running", &session);
     }
     Ok(0)
 }

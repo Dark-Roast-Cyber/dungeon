@@ -68,7 +68,7 @@ pub(super) fn connect(name: &str, to: Option<ConnectCmd>) -> Result<i32> {
         Some(ConnectCmd::Remote { undo: true, script }) => {
             return disconnect(name, existed, true, script);
         }
-        Some(ConnectCmd::Local { undo: true }) => return disconnect(name, existed, false, true),
+        Some(ConnectCmd::Local { undo: true }) => return disconnect(name, existed, false, false),
         _ => {}
     }
     let terminal = std::io::stdin().is_terminal();
@@ -174,10 +174,10 @@ pub(super) fn refresh_access(guest: &Guest<'_>, added: Option<&ssh::PublicKey>) 
         ))
     })?;
     if state != State::Running {
-        eprintln!(
+        ui::say(&format!(
             "The dungeon accepts the change after {}.",
             hint(&guest.env.name, "up")
-        );
+        ));
         return Ok(());
     }
     match added {
@@ -277,7 +277,7 @@ pub(super) fn connect_computer(guest: &Guest<'_>, remote: bool, folder: &str) ->
     } else {
         "Paste this whole block"
     });
-    eprintln!("Run it {place}. It sets up SSH, tests it and shows how to open each agent.\n");
+    eprintln!("Run it {place}.\nIt sets up SSH, tests it and shows how to open each agent.\n");
     if remote && crate::windows::home().is_some() {
         ui::note(
             "this needs Windows' SSH server: Settings > System > Optional features > OpenSSH Server. Start it with `Start-Service sshd` as administrator.",
@@ -285,12 +285,13 @@ pub(super) fn connect_computer(guest: &Guest<'_>, remote: bool, folder: &str) ->
         eprintln!();
     }
     let mut out = std::io::stdout().lock();
-    writeln!(out, "{command}")?;
+    writeln!(out, "{}", ui::paste(&command))?;
     out.flush()?;
     drop(out);
     eprintln!();
     if let Some(line) = by_address {
-        eprintln!("If that computer does not find the name, use the address:\n\n{line}\n");
+        by_address_line(&line);
+        eprintln!();
     }
     if !guest
         .script("command -v dungeon-session >/dev/null", &[], None, 30)?
@@ -299,10 +300,17 @@ pub(super) fn connect_computer(guest: &Guest<'_>, remote: bool, folder: &str) ->
     {
         ui::note(&format!(
             "the terminal commands it shows need a newer version of this dungeon. Run {} once.",
-            ui::command(&hint(&env.name, "reload"))
+            hint(&env.name, "reload")
         ));
     }
     Ok(0)
+}
+
+fn by_address_line(line: &str) {
+    eprintln!(
+        "If that computer does not find the name, use the address:\n\n{}",
+        ui::command(line)
+    );
 }
 
 /// Print what to paste to undo `connect`. It neither needs nor starts the dungeon, but a
@@ -316,15 +324,29 @@ fn disconnect(name: &str, exists: bool, remote: bool, script: bool) -> Result<i3
                 "Run it in a terminal on the computer to disconnect (on Windows, Git Bash).\n"
             );
             let (line, by_address) = crate::remote::remote_lines(env, true)?;
-            println!("{line}");
+            println!("{}", ui::paste(&line));
             if let Some(line) = by_address {
-                eprintln!("\nIf that computer does not find the name, use the address:\n\n{line}");
+                eprintln!();
+                by_address_line(&line);
             }
         }
-        env => println!(
-            "{}",
-            crate::remote::undo_script(name, remote, env.as_ref())?
-        ),
+        env => {
+            let command = crate::remote::undo_script(name, remote, env.as_ref())?;
+            if script {
+                println!("{command}");
+                return Ok(0);
+            }
+            ui::section("Paste this whole block");
+            eprintln!(
+                "Run it in a terminal on {}.\n",
+                if remote {
+                    "the computer to disconnect (on Windows, Git Bash)"
+                } else {
+                    "this computer"
+                }
+            );
+            println!("{}", ui::paste(&command));
+        }
     }
     Ok(0)
 }
@@ -336,12 +358,23 @@ pub(super) fn connect_windows(env: &Env, folder: &str) -> Result<i32> {
     crate::windows::ssh::set_up(&home)?;
     let alias = ssh::name(env);
     ui::ok(&format!(
-        "Windows apps and terminals can now reach this dungeon as {alias}."
+        "Windows apps and terminals can now reach dungeon {:?}.",
+        env.name
     ));
     eprintln!("Its settings are in ~/.ssh/dungeon, and one line in ~/.ssh/config names them.");
-    ui::section(&format!("Open {folder} from"));
-    for (app, how) in crate::remote::openings(&env.config.harnesses, &alias, folder) {
-        eprintln!("  {}  {how}", ui::dim(&format!("{app:<17}")));
+    eprintln!();
+    ui::value("SSH name", &alias);
+    ui::value("Folder", folder);
+    ui::section("Open it in an app");
+    for (app, how) in crate::remote::apps(&env.config.harnesses) {
+        eprintln!("  {app:<17} {how}");
+    }
+    let commands = crate::remote::commands(&env.config.harnesses, &alias, folder);
+    if !commands.is_empty() {
+        ui::section("Or in a terminal");
+    }
+    for command in commands {
+        eprintln!("  {}", ui::command(&command));
     }
     Ok(0)
 }
@@ -382,7 +415,7 @@ pub(super) fn offer_connect(env: &mut Env, folder: &str) -> Result<()> {
 pub(super) fn connect_note(env: &Env) {
     ui::later(&format!(
         "to use this dungeon from desktop apps or another computer, run {}.",
-        ui::command(&hint(&env.name, "connect"))
+        hint(&env.name, "connect")
     ));
 }
 

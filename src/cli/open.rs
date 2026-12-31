@@ -7,7 +7,7 @@ use super::*;
 pub(super) fn apply_import(env: &Env, yes: bool) -> Result<()> {
     use std::io::IsTerminal;
     let guest = Guest::new(env);
-    let recreate = ui::command(&hint(&env.name, "reload"));
+    let recreate = hint(&env.name, "reload");
     let (state, spec) = guest.state()?;
     if state == State::Absent {
         eprintln!("The dungeon uses them when it starts.");
@@ -18,7 +18,9 @@ pub(super) fn apply_import(env: &Env, yes: bool) -> Result<()> {
             env.name
         ));
     } else {
-        eprintln!("Not in effect yet. Restart the dungeon with {recreate}.");
+        ui::say(&format!(
+            "Not in effect yet. Restart the dungeon with {recreate}."
+        ));
     }
     Ok(())
 }
@@ -151,12 +153,12 @@ pub(super) fn init(
     limits: LimitArgs,
 ) -> Result<i32> {
     create(name, engine, projects, image, ssh_port, limits)?;
-    eprintln!(
+    ui::say(&format!(
         "Open an agent with {}. To only start it, use {}, then sign in with {}.",
-        ui::command(&hint(name, "")),
-        ui::command(&hint(name, "up")),
-        ui::command(&hint(name, "login AGENT"))
-    );
+        hint(name, ""),
+        hint(name, "up"),
+        hint(name, "login AGENT")
+    ));
     Ok(0)
 }
 
@@ -600,13 +602,13 @@ pub(super) fn suggest_dungeon(current: &str, cwd: &Path) {
         .into_iter()
         .filter(|other| other != current)
         .filter(|other| Env::load(other).is_ok_and(|env| env.mapped(cwd).is_some()))
-        .map(|other| ui::command(&hint(&other, "")))
+        .map(|other| hint(&other, ""))
         .collect();
     if others.is_empty() {
         if crate::paths::check_project_path(cwd).is_ok() {
             ui::later(&format!(
                 "the agent could not see this folder, because it is not shared. Share it with {}.",
-                ui::command(&hint(current, "share ."))
+                hint(current, "share .")
             ));
         }
     } else {

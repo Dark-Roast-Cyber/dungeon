@@ -51,12 +51,12 @@ pub(super) fn guest_login(env: &mut Env, harness: Harness, browser: bool) -> Res
             ""
         }
     );
-    eprintln!("Try again: {}", ui::command(&hint(&env.name, &retry)));
+    ui::say(&format!("Try again: {}", hint(&env.name, &retry)));
     if device {
-        eprintln!(
+        ui::say(&format!(
             "If your organisation disables device codes: {}",
-            ui::command(&hint(&env.name, "login codex --browser"))
-        );
+            hint(&env.name, "login codex --browser")
+        ));
     }
     Ok(code)
 }
@@ -110,11 +110,11 @@ pub(super) fn auth_choice(env: &Env, harness: Harness, flag: Option<Auth>) -> Re
         eprintln!("  {} Sign in", number("1"));
     }
     let skip = if codex { "3" } else { "2" };
-    eprintln!(
+    ui::say(&format!(
         "  {} Skip and keep any existing login\n\nSign in later: {}",
         number(skip),
-        ui::command(&hint(&env.name, &format!("login {}", harness.command())))
-    );
+        hint(&env.name, &format!("login {}", harness.command()))
+    ));
     let choices = if codex {
         "1/2/3, default 3"
     } else {

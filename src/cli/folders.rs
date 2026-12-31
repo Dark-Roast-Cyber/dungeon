@@ -386,12 +386,12 @@ pub(super) fn write_back(env: &Env, target: &str, review: Review) -> Result<i32>
         eprintln!("{can}");
     } else {
         let diff = hint(&env.name, &format!("diff {}", project.name));
-        eprintln!("{can} See what is in them with {diff}.");
+        ui::say(&format!("{can} See what is in them with {diff}."));
     }
     let yes = match review {
         Review::Diff => {
             if ready > 0 {
-                eprintln!("Apply them with {apply_hint}.");
+                ui::say(&format!("Apply them with {apply_hint}."));
             }
             return Ok(0);
         }
@@ -402,7 +402,7 @@ pub(super) fn write_back(env: &Env, target: &str, review: Review) -> Result<i32>
         return Ok(i32::from(conflicts > 0 && review != Review::Offer));
     }
     if review == Review::Offer && !std::io::stdin().is_terminal() {
-        eprintln!("Apply them with {apply_hint}.");
+        ui::say(&format!("Apply them with {apply_hint}."));
         return Ok(0);
     }
     if !yes
@@ -413,9 +413,9 @@ pub(super) fn write_back(env: &Env, target: &str, review: Review) -> Result<i32>
         ))?
     {
         if review == Review::Offer {
-            eprintln!(
+            ui::say(&format!(
                 "Your folder is unchanged, and the copy keeps the changes. Apply them later with {apply_hint}."
-            );
+            ));
             return Ok(0);
         }
         return Err(Error::new("cancelled; nothing changed"));
@@ -566,7 +566,9 @@ fn take_commits(env: &Env, project: &crate::env::Project, review: Review) -> Res
     }
     if !ask {
         let apply = hint(&env.name, &format!("apply {}", project.name));
-        eprintln!("To get them as branch {branch}, run {apply} in a terminal.\n");
+        ui::say(&format!(
+            "To get them as branch {branch}, run {apply} in a terminal.\n"
+        ));
         return Ok(false);
     }
     if !import::confirm(&format!(
@@ -611,7 +613,9 @@ fn take_commits(env: &Env, project: &crate::env::Project, review: Review) -> Res
         "Branch {branch} in {shown} has {} from the safe copy.",
         ui::count(total, "commit")
     ));
-    eprintln!("See what is in it with `git log -p ..{branch}`. Take it with `git merge {branch}`.");
+    ui::say(&format!(
+        "See what is in it with `git log -p ..{branch}`. Take it with `git merge {branch}`."
+    ));
     if commits.uncommitted > 0 {
         ui::note(&format!(
             "{} in the copy also changed outside those commits. After the merge, {} offers the rest.",

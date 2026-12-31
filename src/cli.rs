@@ -112,10 +112,8 @@ pub(crate) fn run() -> Result<i32> {
         Cmd::Config { change } => configure(change),
         Cmd::Status { outdated: true, .. } => outdated(),
         Cmd::Status { .. } if !exists(&name)? => {
-            println!(
-                "{name}: does not exist yet\nCreate it with {}.",
-                hint(&name, "")
-            );
+            println!("{}: does not exist yet", ui::name(&name));
+            ui::say_out(&format!("Create it with {}.", hint(&name, "")));
             other_dungeons(&name)?;
             Ok(0)
         }
@@ -212,7 +210,6 @@ pub(crate) fn run() -> Result<i32> {
 }
 
 fn help(all: bool, names: &[String]) -> Result<i32> {
-    use std::io::IsTerminal;
     let mut root = Cli::command();
     root.build();
     let mut command = &mut root;
@@ -226,7 +223,7 @@ fn help(all: bool, names: &[String]) -> Result<i32> {
         return Ok(0);
     }
     let text = command.render_help();
-    if std::io::stdout().is_terminal() {
+    if ui::styled_out() {
         print!("{}", text.ansi());
     } else {
         print!("{text}");
@@ -369,11 +366,11 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             argv.extend(args);
             let code = guest.exec(&argv, &cwd, &[])?;
             if code == 127 {
-                eprintln!(
+                ui::say(&format!(
                     "{} is not installed in this dungeon. Install it with {}.",
                     harness.name(),
                     hint(&env.name, &format!("update agent {}", harness.command()))
-                );
+                ));
             }
             Ok(code)
         }
@@ -400,7 +397,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             require_ssh(env)?;
             ssh::ensure_name(env)?;
             print!("{}", ssh::render_config(env));
-            eprintln!(
+            ui::say(&format!(
                 "Written to {}. For VS Code or plain `ssh {}`, add this line near the top\n\
                  of your SSH config, before any Host or Match block:\n  Include {}\n\
                  For a client that uses your own key, run {}.",
@@ -408,7 +405,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
                 ssh::name(env),
                 crate::paths::root()?.join("ssh_config").display(),
                 hint(&env.name, "key --add")
-            );
+            ));
             Ok(0)
         }
         Cmd::Key {
@@ -479,9 +476,9 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
                 shared = shared.display(),
             );
             if !on_path("code") {
-                eprintln!(
+                ui::say(&format!(
                     "VS Code's `code` command is not on PATH, so nothing was opened.\n{setup}"
-                );
+                ));
                 return Ok(1);
             }
             let status = std::process::Command::new("code")
@@ -489,7 +486,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
                 .arg(format!("ssh-remote+{}", ssh::name(env)))
                 .arg(path.unwrap_or(cwd))
                 .status()?;
-            eprintln!("{setup}");
+            ui::say(&setup);
             Ok(crate::engine::exit_code(status))
         }
         Cmd::Tunnel { port, local_port } => {
@@ -548,44 +545,56 @@ fn configure(change: Option<ConfigCmd>) -> Result<i32> {
         Some(ConfigCmd::Boot) => return start_at_boot(),
         None => {
             let settings = Settings::load()?;
-            println!(
-                "Agent    {} (change: `dungeon config agent NAME`)",
-                settings.agent.map_or("not chosen yet", Harness::name)
+            let row = |label: &str, text: &str| ui::row(&format!("{label:<8}"), text);
+            row(
+                "Agent",
+                &format!(
+                    "{} (change: `dungeon config agent NAME`)",
+                    settings.agent.map_or("not chosen yet", Harness::name)
+                ),
             );
-            println!(
-                "Dungeon  {} (change: `dungeon config default NAME`)",
-                fallback_name(settings.default_dungeon.as_deref())
+            row(
+                "Dungeon",
+                &format!(
+                    "{} (change: `dungeon config default NAME`)",
+                    fallback_name(settings.default_dungeon.as_deref())
+                ),
             );
-            println!(
-                "Closing  {}",
+            row(
+                "Closing",
                 if settings.keep_running {
                     "agents keep working when you close the terminal"
                 } else {
                     "only OpenCode keeps working when you close the terminal"
-                }
+                },
             );
             // No dungeon has an empty name, so these are the general ones.
-            println!(
-                "Network  dungeons can reach {}",
-                settings.network("").describe()
+            row(
+                "Network",
+                &format!("dungeons can reach {}", settings.network("").describe()),
             );
-            println!("Limits   {}", settings.limits("").describe());
+            row("Limits", &settings.limits("").describe());
             let boot = Engine::select(EngineChoice::Auto)
                 .ok()
                 .and_then(crate::boot::missing);
-            println!(
-                "Boot     {}",
+            row(
+                "Boot",
                 match boot {
-                    Some(missing) if missing.is_empty() =>
-                        "dungeons you leave running start again after a reboot",
-                    Some(_) =>
-                        "dungeons stay stopped after a reboot (change: `dungeon config boot`)",
+                    Some(missing) if missing.is_empty() => {
+                        "dungeons you leave running start again after a reboot"
+                    }
+                    Some(_) => {
+                        "dungeons stay stopped after a reboot (change: `dungeon config boot`)"
+                    }
                     None => "decided by the container engine",
-                }
+                },
             );
-            println!(
-                "File     {} (change anything: `dungeon config edit`)",
-                crate::paths::tilde(&settings::path()?)
+            row(
+                "File",
+                &format!(
+                    "{} (change anything: `dungeon config edit`)",
+                    crate::paths::tilde(&settings::path()?)
+                ),
             );
             let dungeons = crate::env::list()?;
             let differ: Vec<&str> = settings.dungeon.keys().map(String::as_str).collect();
