@@ -21,9 +21,9 @@ does not apply.
 | Safe mode: `diff`, `apply`, conflicts, `discard` | 2026-12-27 | 2026-12-27, making the copy | No |
 | Safe mode: commits as a branch, with Claude Code signed in | 2026-12-30 | No | No |
 | Your Git name on commits, over `exec` and SSH, and turned off | 2026-12-30 | No | No |
-| `share`, `unshare`, `reload`, also with work running | 2026-12-27 | 2026-12-27, `reload` only | 2026-12-23, `share` only |
+| `share`, `unshare`, `reload`, also with work running | 2026-12-27 | 2026-12-27, `reload` only | 2026-12-23, `share`; 2026-12-30, `reload` with nothing running |
 | `update` | 2026-12-27 | No | No |
-| Upgrade a dungeon made with 0.4.0 or 0.4.1: files, SSH, settings kept, old image removed | 2026-12-30 | No | – |
+| Upgrade a dungeon made with 0.4.0 or 0.4.1: files, SSH, settings kept, old image removed | 2026-12-30 | No | 2026-12-30, from a 0.4.0 build; the old image was not checked |
 | `scripts/install.sh`: installs 0.4.2 in clean Ubuntu 24.04, Debian 12, Fedora 44 and Alpine containers | 2026-12-30 | – | – |
 | `stop`, then `ssh` starts it again | 2026-12-28 | No | No |
 | SSH with Dungeon's key, key rotation | 2026-12-27 | 2026-12-27 | 2026-12-23, no rotation |
@@ -54,13 +54,13 @@ It was not tried with Docker, a real agent, macOS or Windows.
 
 `connect remote`, pasted there, followed by that system's own `ssh`. Since 2026-12-28 it
 prints one line that fetches the script, and since 2026-12-29 each computer gets its own key;
-only the Linux row has tried both.
+every row has tried both.
 
 | From | To a Linux host | To a Windows host |
 | --- | --- | --- |
-| Linux | 2026-12-29, a Fedora desktop; 2026-12-30, a container, and `--undo` | 2026-12-27, a container |
-| macOS 27.2 | 2026-12-26 | No |
-| Windows 11, Git Bash | 2026-12-26 | No |
+| Linux | 2026-12-29, a Fedora desktop; 2026-12-30, a container, and `--undo` | 2026-12-30, a container, also that the key opens nothing but the dungeon, and `--undo` |
+| macOS 27.2 | 2026-12-30, also that the key opens nothing but the dungeon, and `--undo` | No |
+| Windows 11, Git Bash | 2026-12-30, then also Windows' own `ssh`, that the key opens nothing but the dungeon, and `--undo` | No |
 
 ### Apps
 
@@ -69,7 +69,7 @@ only the Linux row has tried both.
 | OpenCode in a terminal | Works, 2026-12-28 |
 | Claude Code and Codex in a terminal | Open to their sign-in screens, 2026-12-22 |
 | VS Code 1.151 on Linux | From a container, `connect` installed its Remote - SSH extension and VS Code opened a shared folder in a Podman dungeon with the computer's own key, 2026-12-30. Automatic port forwarding was not tried |
-| OpenCode Desktop, Claude Desktop, ChatGPT Desktop | Not tried. Only their SSH connection was, and editing a copy of Claude's settings on macOS |
+| OpenCode Desktop, Claude Desktop, ChatGPT Desktop | Not tried. Only their SSH connection was. On macOS `connect` also added the dungeon to Claude's settings, and `--undo` removed it, 2026-12-30 |
 
 ## Not tried anywhere
 
