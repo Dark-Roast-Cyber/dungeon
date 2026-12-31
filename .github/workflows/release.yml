@@ -91,8 +91,11 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # macOS is experimental: a release goes out without its files if GitHub has no Mac free or
+  # they do not build. "Create checksums" requires the others.
   publish:
-    needs: build
+    needs: [quality, build]
+    if: ${{ !cancelled() && needs.quality.result == 'success' }}
     runs-on: ubuntu-26.04
     permissions:
       contents: write
@@ -127,8 +130,15 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          archive_count="$(find . -maxdepth 1 -type f \( -name 'dungeon-*.tar.gz' -o -name 'dungeon-*.zip' \) | wc -l)"
-          test "$archive_count" -eq 4
+          version="${GITHUB_REF_NAME#v}"
+          test -f "dungeon-$version-linux-x64.tar.gz"
+          test -f "dungeon-$version-win32-x64.zip"
+          for target in darwin-arm64 darwin-x64; do
+            if [ ! -f "dungeon-$version-$target.tar.gz" ]; then
+              echo "::warning::This release has no $target file"
+              printf '\nThis release has no `%s` file. macOS builds are experimental.\n' "$target" >> ../release-notes.md
+            fi
+          done
           sha256sum dungeon-* > SHA256SUMS
           cat SHA256SUMS
       # Lets anyone check that a file was built here: gh attestation verify FILE -R OWNER/REPO

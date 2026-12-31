@@ -40,8 +40,9 @@ less install.sh
 DUNGEON_VERSION=0.4.2 sh install.sh
 ```
 
-**Windows 11** support is new; see [Windows](docs/guide.md#windows). **macOS** is not supported; CI
-only builds that binary and checks its version.
+**Windows 11** support is new; see [Windows](docs/guide.md#windows). **macOS** is
+experimental: dungeons do not run there yet, and a release can come without its files. Connecting
+from a Mac to a dungeon on another computer works.
 
 **From source** (also needs Git and Rust):
 
