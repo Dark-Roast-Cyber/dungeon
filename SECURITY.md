@@ -382,8 +382,10 @@ not parse the login terminal stream or log redirect URLs.
   this finds broken plugins, not malicious ones. Owner-executable files stay executable.
   Instructions, skills and mounted projects may still reference executable code.
   Interactive OpenCode launch can propose updating the snapshot when the static
-  files change. There is no live mount of host configuration, authentication or
-  sessions. A host process can replace a file between listing and approval.
+  files change. That covers the default entries and those imported before, also plugins and tools,
+  with the same review and typed answer. It never reads the host's `opencode.json` or installs packages.
+  There is no live mount of host
+  configuration, authentication or sessions. A host process can replace a file between listing and approval.
 - `dungeon import opencode` also reads the `plugins` list in the host's `opencode.json` and
   `opencode.jsonc`, without following links: to count npm packages for the default import's hint, and to
   install them when that command names `plugins`. At most 100 entries per file are accepted, and only

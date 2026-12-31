@@ -344,7 +344,7 @@ authentication enabled. See [how forwarding works](architecture.md#guest-service
 
 | Launch option | Behavior |
 | --- | --- |
-| `--config follow` | Review changes to host settings at launch (default) |
+| `--config follow` | Review changes to host settings when OpenCode opens (default) |
 | `--config copy` | Keep a one-time copy |
 | `--config renew` | Review and replace the copy |
 | `--config none` | Remove imported settings, keeping the dungeon's logins and sessions |
@@ -354,6 +354,17 @@ Dungeon mounts the approved copy read-only. The default selection includes
 and session databases. Inside those directories it skips hidden directories
 such as `.git`, `.github` and `.ruff_cache`, and `__pycache__`. Claude Code
 and Codex settings aren't imported.
+
+Following covers the default selection and whatever else you imported, such as `plugins`.
+An import that leaves out some of the default selection, or includes `opencode.json` or
+`opencode.jsonc`, is a one-time copy. So is every import into a dungeon that already has one, which
+includes all imports made with 0.4.2 or older. To follow from then on:
+
+```sh
+dungeon --agent opencode --config follow
+```
+
+A copy with `opencode.json` or `opencode.jsonc` in it is never followed.
 
 Plugins and custom tools may depend on missing host packages or services.
 A plugin or tool that loads a file from your home that isn't shared with the
