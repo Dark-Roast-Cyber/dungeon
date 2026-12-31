@@ -8,6 +8,8 @@ use serde_json::Value;
 
 /// OpenCode reads both.
 pub(crate) const CONFIGS: &[&str] = &["opencode.json", "opencode.jsonc"];
+/// Plugins in one file. Far more than anyone uses, and it bounds comparing them.
+const MAX_PLUGINS: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Package {
@@ -40,15 +42,15 @@ impl Packages {
 
     /// Add the plugins that the configuration file `file` with this `text` names.
     pub(crate) fn read(&mut self, file: &str, text: &str) {
-        let Ok(config) = serde_json::from_str::<Value>(&plain_json(text)) else {
-            // The error could quote the file.
-            self.left_out
-                .push(format!("plugins in {file} (the file is not valid JSON)"));
-            return;
+        let entries = match plugins(text) {
+            Ok(entries) => entries,
+            Err(why) => {
+                self.left_out.push(format!("plugins in {file} ({why})"));
+                return;
+            }
         };
-        let entries = config["plugins"].as_array().map_or(&[][..], Vec::as_slice);
         for (index, entry) in entries.iter().enumerate() {
-            let text = entry.as_str().or(entry["package"].as_str()).unwrap_or("");
+            let text = specifier(entry);
             if is_package(text) {
                 let options = !entry["options"].is_null();
                 let name = split(text).0;
@@ -59,7 +61,10 @@ impl Packages {
                         options,
                     }),
                 }
-            } else if ["/", "./", "../", "~/"].iter().any(|p| text.starts_with(p)) {
+            } else if ["/", "./", "../", "~/"].iter().any(|p| text.starts_with(p))
+                && !text.contains("//")
+                && !text.contains([':', '@'])
+            {
                 self.left_out
                     .push(format!("{text} (a folder or file on this computer)"));
             } else {
@@ -75,21 +80,25 @@ impl Packages {
         }
     }
 
-    /// Set aside the packages that `text`, the dungeon's own configuration, names.
-    pub(crate) fn skip_present(&mut self, text: &str) {
-        let mut own = Packages::default();
-        own.read("", text);
+    /// Set aside the packages that `text`, the dungeon's own configuration, names in
+    /// any version. False if that cannot be told.
+    pub(crate) fn skip_present(&mut self, text: &str) -> bool {
+        let Ok(entries) = plugins(text) else {
+            return false;
+        };
+        let own: Vec<&str> = entries.iter().map(|e| split(specifier(e)).0).collect();
         self.wanted.retain(|package| {
-            let present = own.wanted.iter().any(|o| o.name() == package.name());
+            let present = own.contains(&package.name());
             if present {
                 self.present.push(package.name().into());
             }
             !present
         });
+        true
     }
 
     /// What is downloaded and what is not, before the user agrees.
-    pub(crate) fn review(&self, starts: bool) {
+    pub(crate) fn review(&self, running: bool, opencode: bool) {
         if self.is_empty() {
             return;
         }
@@ -115,10 +124,14 @@ impl Packages {
         }
         eprintln!();
         if !self.wanted.is_empty() {
-            if starts {
+            if !running {
                 eprintln!(
-                    "This starts the dungeon, and installs OpenCode there if it is missing. Plugins it\n\
-                     already has are skipped."
+                    "This starts the dungeon, and adds OpenCode to its agents if it is missing. Plugins\n\
+                     it already has are skipped."
+                );
+            } else if !opencode {
+                eprintln!(
+                    "This also adds OpenCode to the dungeon's agents, because it is missing."
                 );
             }
             eprintln!("If you change your list later, the dungeon keeps the plugins it has.");
@@ -130,6 +143,25 @@ impl Packages {
     }
 }
 
+/// The `plugins` list of a configuration, or why it cannot be used. The reason never
+/// quotes the file.
+fn plugins(text: &str) -> Result<Vec<Value>, &'static str> {
+    let mut config: Value = plain_json(text)
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .ok_or("the file is not valid JSON")?;
+    match config.get_mut("plugins").map(Value::take) {
+        Some(Value::Array(entries)) if entries.len() > MAX_PLUGINS => Err("more than 100 entries"),
+        Some(Value::Array(entries)) => Ok(entries),
+        _ => Ok(vec![]),
+    }
+}
+
+/// What an entry of the list loads: a string, or an object's `package`.
+fn specifier(entry: &Value) -> &str {
+    let text = entry.as_str().or(entry["package"].as_str());
+    text.unwrap_or("").trim()
+}
+
 /// A package specifier as (name, version). A scope starts with `@` too.
 fn split(spec: &str) -> (&str, Option<&str>) {
     match spec.char_indices().skip(1).find(|(_, c)| *c == '@') {
@@ -139,7 +171,8 @@ fn split(spec: &str) -> (&str, Option<&str>) {
 }
 
 /// Whether this is a name on the npm registry with at most a version or tag. npm
-/// also takes paths, addresses and aliases, which these characters cannot form.
+/// also takes paths, addresses and aliases, which these characters cannot form, and
+/// archive files, which it recognises by how they end.
 fn is_package(spec: &str) -> bool {
     let word = |text: &str, more: &str| {
         text.starts_with(|c: char| c.is_ascii_alphanumeric())
@@ -155,13 +188,27 @@ fn is_package(spec: &str) -> bool {
             .is_some_and(|(scope, name)| part(scope) && part(name)),
         None => part(name),
     };
-    let versioned = version
-        .is_none_or(|version| word(version.strip_prefix(['^', '~']).unwrap_or(version), "._-+"));
-    named && versioned && spec.len() <= 256
+    let archive = |text: &str| {
+        let text = text.to_ascii_lowercase();
+        [".tgz", ".tar", ".tar.gz"]
+            .iter()
+            .any(|end| text.ends_with(end))
+    };
+    let versioned = version.is_none_or(|version| {
+        !archive(version)
+            && match version.strip_prefix(['^', '~']) {
+                Some(range) => {
+                    range.starts_with(|c: char| c.is_ascii_digit()) && word(range, "._-")
+                }
+                None => word(version, "._-"),
+            }
+    });
+    named && !archive(name) && versioned && spec.len() <= 256
 }
 
-/// JSON with comments and trailing commas, as plain JSON.
-fn plain_json(text: &str) -> String {
+/// JSON with comments and trailing commas, as plain JSON. `None` if a comment does
+/// not end.
+fn plain_json(text: &str) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.trim_start_matches('\u{feff}').chars().peekable();
     while let Some(c) = chars.next() {
@@ -181,7 +228,8 @@ fn plain_json(text: &str) -> String {
             '/' if chars.peek() == Some(&'*') => {
                 chars.next();
                 let mut last = ' ';
-                for c in chars.by_ref() {
+                loop {
+                    let c = chars.next()?;
                     if last == '*' && c == '/' {
                         break;
                     }
@@ -199,7 +247,7 @@ fn plain_json(text: &str) -> String {
             c => out.push(c),
         }
     }
-    out
+    Some(out)
 }
 
 #[cfg(test)]
@@ -223,7 +271,7 @@ mod tests {
               "provider": {"url": "https://example.invalid/*x*/", "key": "a\",]"},
               /* "plugins": ["commented"], **/
               "plugins": [
-                "@scope/name@latest", "plain", "tilde@^1.2.3-rc.1+b",
+                "@scope/name@latest", "plain", "tilde@^1.2.3-rc.1",
                 {"package": "with-options", "options": {"apiKey": "SECRET"}},
                 {"package": "without"}, // last
               ],
@@ -234,7 +282,7 @@ mod tests {
             [
                 "@scope/name@latest",
                 "plain",
-                "tilde@^1.2.3-rc.1+b",
+                "tilde@^1.2.3-rc.1",
                 "with-options",
                 "without"
             ]
@@ -249,7 +297,10 @@ mod tests {
         assert_eq!(specs(&found)[1..].len(), 5);
         assert!(!specs(&found).contains(&"plain@2"));
 
-        found.skip_present(r#"{"plugins":["@scope/name@1.0.0",{"package":"plain"},]}"#);
+        // The dungeon's own list may use versions that are not accepted from here.
+        assert!(found.skip_present(
+            r#"{"plugins":["@scope/name@>=1.0.0 <2",{"package":"plain@npm:x@1"},]}"#
+        ));
         assert_eq!(found.present, ["@scope/name", "plain"]);
         assert!(!specs(&found).contains(&"@scope/name@latest"));
     }
@@ -275,6 +326,25 @@ mod tests {
             "a@-1",
             "a@1 || 2",
             "a@npm:TOKEN",
+            "demo.tgz",
+            "demo.tar",
+            "demo.tar.gz",
+            "@scope/demo.tgz",
+            "a@demo.tgz",
+            "a@demo.TGZ",
+            "a@Demo.Tar",
+            "a@demo.tar.gz",
+            "@scope/a@demo.tgz",
+            "a@^beta",
+            "a@~beta",
+            "a@^1.0.tgz",
+            "@scope/a@^beta",
+            "a@beta+1",
+            "//user:TOKEN@example.invalid/p",
+            "./https://user:TOKEN@example.invalid/x",
+            "//example/TOKEN",
+            "/https:/TOKEN",
+            "../user@TOKEN",
             "a@https://TOKEN@example.invalid/x",
             "TOKEN@github.com:a/b",
             "user/TOKEN",
@@ -301,7 +371,26 @@ mod tests {
     }
 
     #[test]
+    fn a_list_that_is_too_long_is_refused_on_both_sides() {
+        let list = |n: usize| {
+            let names: Vec<String> = (0..n).map(|i| format!("p{i}")).collect();
+            serde_json::json!({ "plugins": names }).to_string()
+        };
+        assert_eq!(read(&list(MAX_PLUGINS)).wanted.len(), MAX_PLUGINS);
+        let mut found = read(&list(MAX_PLUGINS + 1));
+        assert!(found.wanted.is_empty());
+        assert_eq!(
+            found.left_out,
+            ["plugins in opencode.json (more than 100 entries)"]
+        );
+        assert!(!found.skip_present(&list(MAX_PLUGINS + 1)));
+    }
+
+    #[test]
     fn a_file_that_is_not_json_is_named_but_not_quoted() {
+        let unfinished = read(r#"{"plugins":["a"]} /* SECRET"#);
+        assert!(unfinished.wanted.is_empty());
+        assert!(unfinished.left_out[0].ends_with("(the file is not valid JSON)"));
         let found = read(r#"{"key": SECRET"#);
         assert_eq!(
             found.left_out,

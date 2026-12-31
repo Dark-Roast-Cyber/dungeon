@@ -368,13 +368,14 @@ dungeon import opencode --add plugins
 
 `plugins` covers your files in `plugins/` and the plugins that are npm packages, which
 `opencode.json` and `opencode.jsonc` name in their `plugins` list. After the same review Dungeon
-installs those in the dungeon with `opencode plugin add`. OpenCode uses them without a restart.
+installs those in the dungeon with `opencode plugin add`. OpenCode uses them within seconds, without a restart.
 
 - Plugins from a folder on this computer, Git or a web address are left out, and the review says so.
 - Options are not copied, because they can hold keys. Set them in the dungeon if a plugin needs them.
 - Plugins the dungeon already has are skipped, in whatever version. Later changes to your list do
   not follow by themselves: run the command again to add new ones.
-- A stopped dungeon is started, as for signing in. If changes are waiting for a restart, run
+- Only naming `plugins` installs them. `--add agents`, for example, never does.
+- A stopped dungeon is started, and OpenCode is added if it is missing, as for signing in. If changes are waiting for a restart, run
   `dungeon reload` first.
 - If you copy `opencode.json` itself, the dungeon gets the list with it and nothing is installed separately.
 - `dungeon import opencode --remove` leaves them installed. Remove one with

@@ -1345,7 +1345,8 @@ fn plugins_from_npm_are_installed_in_the_dungeon_after_the_review() {
         source.join("opencode.json"),
         r#"{"provider": {"x": {"apiKey": "SECRET"}}, "plugins": [
             "@scope/quota@latest", "/home/me/dev/plugin",
-            "git+https://me:SECRET@example.invalid/x.git", "--global; touch x"]}"#,
+            "git+https://me:SECRET@example.invalid/x.git", "--global; touch x",
+            "//me:SECRET@example.invalid/p", "./https://me:SECRET@example.invalid/x"]}"#,
     )
     .unwrap();
     fs::write(
@@ -1371,6 +1372,9 @@ fn plugins_from_npm_are_installed_in_the_dungeon_after_the_review() {
         "  /home/me/dev/plugin (a folder or file on this computer)\n",
         "  entry 3 in opencode.json (a Git or web address)\n",
         "  entry 4 in opencode.json (not an npm package name)\n",
+        "  entry 5 in opencode.json (not an npm package name)\n",
+        "  entry 6 in opencode.json (a Git or web address)\n",
+        "This also adds OpenCode to the dungeon's agents",
         "[ok] Installed other",
     ] {
         assert!(out.contains(text), "{text}: {out}");
@@ -1378,6 +1382,7 @@ fn plugins_from_npm_are_installed_in_the_dungeon_after_the_review() {
     assert!(!out.contains("SECRET") && !out.contains("reload") && !out.contains("starts the"));
     assert_eq!(added_plugins(&f), ["@scope/quota@latest", "other"]);
     let after = config(&f.env_dir());
+    assert_eq!(after["harnesses"], serde_json::json!(["opencode"]));
     assert_eq!(after["opencode_import"], before["opencode_import"]);
     assert_eq!(after["opencode_config"], before["opencode_config"]);
     assert!(!after.to_string().contains("quota"));
@@ -1387,6 +1392,7 @@ fn plugins_from_npm_are_installed_in_the_dungeon_after_the_review() {
     let out = f.run(&["import", "opencode", "plugins", "--yes"]);
     let text = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(!text.contains("adds OpenCode"), "{text}");
     assert!(
         text.contains("Could not install @scope/quota@latest")
             && text.contains("`dungeon exec -- opencode plugin add @scope/quota@latest`"),
@@ -1397,12 +1403,22 @@ fn plugins_from_npm_are_installed_in_the_dungeon_after_the_review() {
     // Those in the dungeon stay as they are, also in another version.
     fs::write(
         f.fake.join("guest-opencode.json"),
-        r#"{"plugins":["@scope/quota@1.0.0"]}"#,
+        r#"{"plugins":["@scope/quota@>=1.0.0"]}"#,
     )
     .unwrap();
     let out = f.ok(&["import", "opencode", "plugins", "--yes"]);
     assert!(out.contains("Already in the dungeon:\n  @scope/quota\n"));
+    assert!(!out.contains(">=1.0.0"), "{out}");
     assert_eq!(added_plugins(&f), ["other"]);
+
+    // Nothing is replaced when what it has cannot be told.
+    fs::write(f.fake.join("guest-opencode.json"), "{ GUEST").unwrap();
+    let out = f.err(&["import", "opencode", "plugins", "--yes"]);
+    assert!(
+        out.contains("no plugins were installed") && !out.contains("GUEST"),
+        "{out}"
+    );
+    assert_eq!(added_plugins(&f), [""; 0]);
     let removed = f.ok(&["import", "opencode", "--remove"]);
     assert!(removed.contains("stay in the dungeon"), "{removed}");
 
@@ -1454,6 +1470,24 @@ fn plugins_from_npm_come_with_copied_settings_and_need_a_running_dungeon() {
     fs::remove_file(own).unwrap();
     assert_eq!(added_plugins(&f), [""; 0]);
 
+    // Adding something else installs nothing, also not what is new in the list.
+    fs::write(
+        source.join("opencode.json"),
+        r#"{"plugins":["quota","new"]}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(source.join("skills")).unwrap();
+    let out = f.ok(&["import", "opencode", "--add", "skills", "--yes"]);
+    assert!(!out.contains("npm"), "{out}");
+    assert_eq!(added_plugins(&f), [""; 0]);
+    assert_eq!(
+        config(&f.env_dir())["opencode_import"],
+        serde_json::json!(["AGENTS.md", "plugins", "skills"])
+    );
+    fs::write(source.join("opencode.json"), r#"{"plugins":["quota"]}"#).unwrap();
+    f.ok(&["reload"]);
+    f.take_calls();
+
     // Stopped with nothing waiting: it starts.
     f.ok(&["down"]);
     f.ok(&add);
@@ -1472,7 +1506,14 @@ fn plugins_from_npm_come_with_copied_settings_and_need_a_running_dungeon() {
 
     // A copied opencode.json brings its list along, read-only.
     f.ok(&["reload"]);
-    let out = f.ok(&["import", "opencode", "--add", "opencode.json", "--yes"]);
+    let out = f.ok(&[
+        "import",
+        "opencode",
+        "--add",
+        "opencode.json",
+        "plugins",
+        "--yes",
+    ]);
     assert!(out.contains("reads the plugin list"), "{out}");
     assert_eq!(added_plugins(&f), [""; 0]);
 }

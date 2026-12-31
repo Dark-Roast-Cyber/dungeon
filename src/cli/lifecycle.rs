@@ -552,12 +552,15 @@ pub(super) fn install_packages(env: &mut Env, wanted: Vec<Package>) -> Result<i3
             ))
         })?;
     }
-    ensure_installed(&guest, &[Harness::Opencode])?;
+    let adds_opencode = !guest.has_opencode()?;
+    if adds_opencode {
+        ensure_installed(&guest, &[Harness::Opencode])?;
+    }
     let mut packages = Packages {
         wanted,
         ..Packages::default()
     };
-    import::skip_present(&guest, &mut packages);
+    import::skip_present(&guest, &mut packages)?;
     for name in &packages.present {
         ui::ok(&format!("The dungeon already has {name}."));
     }
@@ -582,7 +585,7 @@ pub(super) fn install_packages(env: &mut Env, wanted: Vec<Package>) -> Result<i3
             ));
         }
     }
-    if env.config.select(&[Harness::Opencode]) {
+    if adds_opencode && env.config.select(&[Harness::Opencode]) {
         env.save()?;
     }
     Ok(code)

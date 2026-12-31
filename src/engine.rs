@@ -1089,11 +1089,28 @@ impl<'a> Guest<'a> {
         Ok(command)
     }
 
+    pub(crate) fn has_opencode(&self) -> Result<bool> {
+        let look = r#"command -v "$1" >/dev/null 2>&1 || echo "$1""#;
+        let (status, missing) = self.script(look, &["opencode"], None, 30)?;
+        if !status.success() {
+            return Err(Error::new("could not check whether OpenCode is installed"));
+        }
+        Ok(missing.trim().is_empty())
+    }
+
     /// One of OpenCode's configuration files in the running guest, which can write it.
-    pub(crate) fn opencode_config(&self, file: &str) -> Option<String> {
+    /// `None` if it is missing or empty.
+    pub(crate) fn opencode_config(&self, file: &str) -> Result<Option<String>> {
         let path = format!("{}/{file}", crate::import::guest_dir());
-        let read = self.script(r#"exec cat -- "$1""#, &[&path], None, 30);
-        read.ok().filter(|(s, _)| s.success()).map(|(_, text)| text)
+        let read = r#"[ -e "$1" ] || exit 0; exec cat -- "$1""#;
+        let (status, text) = self.script(read, &[&path], None, 30)?;
+        // `capture` cuts off longer output, which could then still look complete.
+        if !status.success() || text.len() >= 1 << 20 {
+            return Err(Error::new(format!(
+                "could not read ~/.config/opencode/{file} in the dungeon, so no plugins were installed"
+            )));
+        }
+        Ok(Some(text).filter(|text| !text.trim().is_empty()))
     }
 
     /// Have Git in the safe copy at `dir` not report `files` as deleted.

@@ -352,6 +352,9 @@ fn read_with_mode(root: &Path, rel: &Path) -> Result<(Vec<u8>, bool)> {
     }
     let mut bytes = Vec::new();
     file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err(Error::new("a configuration file is larger than 4 MiB"));
+    }
     Ok((bytes, meta.permissions().mode() & 0o100 != 0))
 }
 
@@ -481,13 +484,18 @@ pub(crate) fn import(
         requested.to_vec()
     };
     let default = entries.is_empty();
+    // Adding something else is no request to install packages.
+    let named = requested.iter().any(|e| e == PLUGINS);
     let running = Guest::new(env).state()?.0 == State::Running;
     let mut packages = Packages::default();
-    if default || entries.iter().any(|e| e == PLUGINS) {
+    if default || named {
         packages = host_packages(&source, &entries);
         // A list in imported settings goes away with them.
         if running && !env.config.opencode_import.iter().any(|e| config_file(e)) {
-            skip_present(&Guest::new(env), &mut packages);
+            let known = skip_present(&Guest::new(env), &mut packages);
+            if named {
+                known?;
+            }
         }
         let listed = entries.iter().any(|e| config_file(e));
         if listed {
@@ -508,6 +516,7 @@ pub(crate) fn import(
     selection.leave_out_broken(&source, env)?;
 
     let installs = !packages.wanted.is_empty();
+    let opencode = !installs || !running || Guest::new(env).has_opencode()?;
     let unchanged = env.config.opencode_import == selection.entries
         && (selection.entries.is_empty()
             || matches_snapshot(&source, &selection, &snapshot_dir(env))?);
@@ -519,14 +528,14 @@ pub(crate) fn import(
     };
     if copied && empty && !installs {
         // Says why before the error below.
-        packages.review(false);
+        packages.review(running, opencode);
     }
     if copied && !(installs && empty) {
         review_copy(env, &source, &selection, replaces(env))?;
     } else if copied {
         ui::note("This removes the copy of your OpenCode settings that the dungeon has now.");
     }
-    packages.review(!running);
+    packages.review(running, opencode);
     if !copied && !installs {
         ui::ok("The dungeon already has these plugins.");
         return Ok(Imported {
@@ -596,9 +605,9 @@ fn host_packages(source: &Path, entries: &[String]) -> Packages {
         }
         match read_no_follow(source, Path::new(file)) {
             Ok(text) => found.read(file, &String::from_utf8_lossy(&text)),
-            Err(_) => found
-                .left_out
-                .push(format!("plugins in {file} (a link, or not readable)")),
+            Err(_) => found.left_out.push(format!(
+                "plugins in {file} (a link, larger than 4 MiB, or not readable)"
+            )),
         }
     }
     // OpenCode adds to whichever file there is, and cannot change a read-only one.
@@ -613,16 +622,21 @@ fn host_packages(source: &Path, entries: &[String]) -> Packages {
     found
 }
 
-/// Set aside the packages that the running guest has already.
-pub(crate) fn skip_present(guest: &Guest<'_>, packages: &mut Packages) {
+/// Set aside the packages that the running guest has already. An error if that cannot
+/// be told: installing one again would replace the version chosen there.
+pub(crate) fn skip_present(guest: &Guest<'_>, packages: &mut Packages) -> Result<()> {
     if packages.wanted.is_empty() {
-        return;
+        return Ok(());
     }
     for file in packages::CONFIGS {
-        if let Some(text) = guest.opencode_config(file) {
-            packages.skip_present(&text);
+        let text = guest.opencode_config(file)?;
+        if text.is_some_and(|text| !packages.skip_present(&text)) {
+            return Err(Error::new(format!(
+                "no plugins were installed: the list in ~/.config/opencode/{file} in the dungeon is not valid JSON or has more than 100 entries. Correct it there, then run this again"
+            )));
         }
     }
+    Ok(())
 }
 
 /// `--add`: the current snapshot's entries that still exist on the host (the
@@ -843,6 +857,21 @@ mod tests {
         assert!(select(dir.path(), &["auth.json".into()]).is_err());
         assert!(select(dir.path(), &["sessions".into()]).is_err());
         assert!(select(dir.path(), &["../x".into()]).is_err());
+    }
+
+    #[test]
+    fn a_file_that_is_too_large_is_refused_instead_of_cut_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut text = r#"{"plugins":["a"]}"#.to_string();
+        text.extend(std::iter::repeat_n(' ', MAX_FILE as usize));
+        text.push_str("SECRET");
+        fs::write(dir.path().join("opencode.json"), text).unwrap();
+        let found = host_packages(dir.path(), &[]);
+        assert!(found.wanted.is_empty());
+        assert_eq!(
+            found.left_out,
+            ["plugins in opencode.json (a link, larger than 4 MiB, or not readable)"]
+        );
     }
 
     #[test]
