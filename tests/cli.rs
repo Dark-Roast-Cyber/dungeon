@@ -414,7 +414,7 @@ fn opencode_config_modes_are_persisted_and_applied_with_one_recreate() {
     fs::create_dir_all(&source).unwrap();
     fs::write(source.join("AGENTS.md"), "synthetic").unwrap();
     f.ok(&["import", "opencode", "--yes"]);
-    assert_eq!(config(&f.env_dir())["opencode_config"], "copy");
+    assert_eq!(config(&f.env_dir())["opencode_config"], "follow");
     f.ok(&["up"]);
     f.take_calls();
 
@@ -424,7 +424,7 @@ fn opencode_config_modes_are_persisted_and_applied_with_one_recreate() {
             .status
             .success()
     );
-    assert_eq!(config(&f.env_dir())["opencode_config"], "copy");
+    assert_eq!(config(&f.env_dir())["opencode_config"], "follow");
 
     f.ok(&[
         "--agent",
@@ -1371,7 +1371,7 @@ fn plugins_from_npm_are_installed_in_the_dungeon_after_the_review() {
         "  other  without its options, which can hold keys\n",
         "  /home/me/dev/plugin (a folder or file on this computer)\n",
         "  entry 3 in opencode.json (a Git or web address)\n",
-        "  entry 4 in opencode.json (not an npm package name)\n",
+        "Switched off on this computer:\n  entry 4 in opencode.json\n",
         "  entry 5 in opencode.json (not an npm package name)\n",
         "  entry 6 in opencode.json (a Git or web address)\n",
         "This also adds OpenCode to the dungeon's agents",
@@ -1430,6 +1430,217 @@ fn plugins_from_npm_are_installed_in_the_dungeon_after_the_review() {
         out.contains("./mine (a folder") && out.contains("nothing to import"),
         "{out}"
     );
+}
+
+/// A dungeon that follows a copy with AGENTS.md and plugins/, and the settings here.
+fn following_plugins() -> (Fixture, PathBuf) {
+    let f = Fixture::new();
+    f.init();
+    let source = f.home.join(".config/opencode");
+    fs::create_dir_all(source.join("plugins")).unwrap();
+    fs::write(source.join("AGENTS.md"), "synthetic").unwrap();
+    fs::write(source.join("plugins/local.js"), "synthetic").unwrap();
+    f.ok(&["import", "opencode", "--add", "plugins", "--yes"]);
+    // Past the questions of a first start.
+    f.answer(&["--agent", "opencode", "--auth", "skip"], "");
+    (f, source)
+}
+
+const COPY: &str = "Type y to copy these settings";
+const OPEN: &[&str] = &["--agent", "opencode"];
+
+#[test]
+fn an_import_with_plugins_is_followed_and_keeps_them() {
+    let (f, source) = following_plugins();
+    let snapshot = f.env_dir().join("import/opencode");
+    let state = || {
+        let cfg = config(&f.env_dir());
+        (
+            cfg["opencode_import"].clone(),
+            cfg["opencode_config"].clone(),
+        )
+    };
+    let is = |entries: &[&str], mode: &str| {
+        assert_eq!(state(), (serde_json::json!(entries), mode.into()));
+    };
+    is(&["AGENTS.md", "plugins"], "follow");
+    // Broken JSON shows that opening does not read it, or it would be named.
+    fs::write(source.join("opencode.json"), "{ SECRET").unwrap();
+    let out = f.answer(OPEN, "");
+    assert!(
+        !out.contains(COPY) && !out.contains("opencode.json"),
+        "{out}"
+    );
+
+    // A plugin that changed is offered, in full, and any other answer keeps the copy.
+    fs::write(source.join("plugins/local.js"), "changed!!").unwrap();
+    fs::write(source.join("plugins/new.js"), "synthetic").unwrap();
+    let out = f.answer(OPEN, "n\n");
+    assert!(out.contains(COPY) && out.contains("new.js"), "{out}");
+    assert!(!snapshot.join("plugins/new.js").exists());
+    f.answer(OPEN, "y\n");
+    assert!(snapshot.join("plugins/new.js").exists());
+    assert_eq!(
+        fs::read(snapshot.join("plugins/local.js")).unwrap(),
+        b"changed!!"
+    );
+    f.take_calls();
+    assert!(!f.answer(OPEN, "").contains(COPY));
+    assert!(added_plugins(&f).is_empty());
+
+    // A plugin that cannot load in the dungeon stays out without being asked about.
+    let missing = f.home.join(".local/x.mjs").display().to_string();
+    fs::write(
+        source.join("plugins/broken.js"),
+        format!("import \"{missing}\";"),
+    )
+    .unwrap();
+    assert!(!f.answer(OPEN, "").contains(COPY));
+
+    // New default entries join; one that is gone here leaves.
+    fs::create_dir_all(source.join("agents")).unwrap();
+    fs::write(source.join("agents/a.md"), "synthetic").unwrap();
+    f.answer(OPEN, "y\n");
+    is(&["AGENTS.md", "plugins", "agents"], "follow");
+    fs::remove_dir_all(source.join("plugins")).unwrap();
+    assert!(f.answer(OPEN, "y\n").contains(COPY));
+    is(&["AGENTS.md", "agents"], "follow");
+    assert!(!snapshot.join("plugins").exists());
+    assert!(!f.answer(OPEN, "").contains(COPY));
+}
+
+#[test]
+fn a_copy_that_is_not_followed_stays_so_until_asked() {
+    let (f, source) = following_plugins();
+    let snapshot = f.env_dir().join("import/opencode");
+    let mode = || config(&f.env_dir())["opencode_config"].clone();
+    f.answer(&["--agent", "opencode", "--config", "copy"], "y\n");
+    assert_eq!(mode(), "copy");
+    fs::write(source.join("plugins/local.js"), "changed").unwrap();
+    assert!(!f.answer(OPEN, "").contains(COPY));
+    assert!(!f.ok(&["status"]).contains("out of date"));
+    // Importing again keeps the choice, and says how to change it.
+    let out = f.ok(&["import", "opencode", "--add", "plugins", "--yes"]);
+    assert!(out.contains("--agent opencode --config follow`"), "{out}");
+    assert_eq!(mode(), "copy");
+    f.answer(&["--agent", "opencode", "--config", "follow"], "");
+    assert_eq!(mode(), "follow");
+    assert!(snapshot.join("plugins/local.js").exists());
+
+    // Following would ask for AGENTS.md at once, or read opencode.json.
+    fs::write(source.join("opencode.json"), "{}").unwrap();
+    for entries in [&["plugins"][..], &["AGENTS.md", "opencode.json"]] {
+        f.ok(&["import", "opencode", "--remove"]);
+        let import = [&["import", "opencode"], entries, &["--yes"]].concat();
+        f.ok(&import);
+        assert_eq!(mode(), "copy", "{entries:?}");
+        assert!(!f.answer(OPEN, "").contains(COPY), "{entries:?}");
+    }
+
+    f.answer(&["--agent", "opencode", "--config", "none"], "");
+    assert_eq!(mode(), "none");
+    assert!(!snapshot.exists());
+    assert!(!f.answer(OPEN, "").contains(COPY));
+}
+
+#[test]
+fn an_import_does_not_need_settings_that_were_not_chosen() {
+    let f = Fixture::new();
+    f.init();
+    let source = f.home.join(".config/opencode");
+    for dir in ["plugins", "agents"] {
+        fs::create_dir_all(source.join(dir)).unwrap();
+    }
+    fs::write(source.join("plugins/local.js"), "synthetic").unwrap();
+    fs::set_permissions(source.join("agents"), fs::Permissions::from_mode(0o000)).unwrap();
+    f.ok(&["import", "opencode", "plugins", "--yes"]);
+    fs::set_permissions(source.join("agents"), fs::Permissions::from_mode(0o700)).unwrap();
+    let cfg = config(&f.env_dir());
+    assert_eq!(cfg["opencode_import"], serde_json::json!(["plugins"]));
+    assert_eq!(cfg["opencode_config"], "copy");
+}
+
+#[test]
+fn plugins_switched_off_here_are_not_installed_and_their_files_are_named() {
+    let (f, source) = following_plugins();
+    f.take_calls();
+    fs::write(
+        source.join("opencode.json"),
+        r#"{"plugins":["quota","off@1.2.0","-off","-local","-SECRET x"]}"#,
+    )
+    .unwrap();
+    let out = f.ok(&["import", "opencode", "--add", "plugins", "--yes"]);
+    assert_eq!(added_plugins(&f), ["quota"]);
+    assert!(
+        out.contains(
+            "Switched off on this computer:\n  off\n  local\n  entry 5 in opencode.json\n"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("will run in the dungeon"), "{out}");
+    assert!(
+        !out.contains("SECRET") && !out.contains("not an npm"),
+        "{out}"
+    );
+    // The file stays, so following has nothing to ask.
+    assert!(
+        f.env_dir()
+            .join("import/opencode/plugins/local.js")
+            .exists()
+    );
+    assert!(!f.answer(OPEN, "").contains(COPY));
+
+    // Without files there is nothing to warn about.
+    fs::remove_dir_all(source.join("plugins")).unwrap();
+    let out = f.ok(&["import", "opencode", "--add", "plugins", "--yes"]);
+    assert!(out.contains("Switched off") && !out.contains("will run in the dungeon"));
+}
+
+#[test]
+fn status_says_when_the_copy_of_the_settings_is_out_of_date() {
+    let (f, source) = following_plugins();
+    let line = "out of date; update it with `dungeon --agent opencode`";
+    let shown = || {
+        let brief = f.ok(&["status"]).contains(line);
+        assert_eq!(f.ok(&["--verbose", "status"]).contains(line), brief);
+        brief
+    };
+    assert!(!shown());
+    let before = config(&f.env_dir());
+    fs::write(source.join("plugins/local.js"), "changed").unwrap();
+    assert!(shown());
+    assert_eq!(config(&f.env_dir()), before);
+    let list = f.ok(&["list", "--json"]);
+    assert!(!list.contains("out of date"), "{list}");
+    assert!(!f.ok(&["status"]).contains("After a restart"));
+
+    // Not when it cannot be told.
+    fs::set_permissions(source.join("plugins"), fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(!shown());
+    fs::set_permissions(source.join("plugins"), fs::Permissions::from_mode(0o700)).unwrap();
+    f.answer(OPEN, "y\n");
+    assert!(!shown());
+
+    // Nor when the copy cannot be read. Opening offers a new one, and importing makes one.
+    let copy = f.env_dir().join("import/opencode/plugins");
+    let lock = || fs::set_permissions(&copy, fs::Permissions::from_mode(0o000)).unwrap();
+    lock();
+    assert!(!shown());
+    assert!(f.answer(OPEN, "y\n").contains(COPY));
+    assert!(copy.join("local.js").exists());
+    lock();
+    f.ok(&["import", "opencode", "--add", "plugins", "--yes"]);
+    assert!(copy.join("local.js").exists());
+    assert!(!shown());
+
+    // Not without a copy, and not when the settings themselves are shared.
+    fs::write(source.join("AGENTS.md"), "changed").unwrap();
+    assert!(shown());
+    f.ok(&["share", source.to_str().unwrap(), "--yes"]);
+    assert!(!shown());
+    f.ok(&["unshare", source.to_str().unwrap()]);
+    f.ok(&["import", "opencode", "--remove"]);
+    assert!(!shown());
 }
 
 #[test]

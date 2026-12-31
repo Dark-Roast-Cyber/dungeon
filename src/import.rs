@@ -391,13 +391,13 @@ fn answer(prompt: &str) -> Result<String> {
 /// Compare actual bytes and executable bits, including same-size edits and files
 /// removed on the host.
 fn matches_snapshot(source: &Path, selection: &Selection, snapshot: &Path) -> Result<bool> {
-    if !snapshot.is_dir() {
-        return Ok(false);
+    for entry in &selection.entries {
+        match fs::symlink_metadata(snapshot.join(entry)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            found => found?,
+        };
     }
-    // An entry that is missing from the snapshot is an error here.
-    let Ok(saved) = select(snapshot, &selection.entries) else {
-        return Ok(false);
-    };
+    let saved = select(snapshot, &selection.entries)?;
     if saved.entries != selection.entries || saved.files != selection.files {
         return Ok(false);
     }
@@ -409,22 +409,52 @@ fn matches_snapshot(source: &Path, selection: &Selection, snapshot: &Path) -> Re
     Ok(true)
 }
 
+/// What following copies: the entries in `current` that still exist on the host, and
+/// the default ones.
+fn followed(env: &Env, source: &Path, current: &[String]) -> Result<Selection> {
+    let defaults = select(source, &[])?;
+    let entries = merged(source, current, &defaults.entries)?;
+    let mut selection = select(source, &entries)?;
+    selection.omitted_extensions = defaults.omitted_extensions;
+    selection
+        .omitted_extensions
+        .retain(|entry| !entries.contains(entry));
+    selection.leave_out_broken(source, env)?;
+    Ok(selection)
+}
+
+/// JSON settings are never implicitly read from the host, so a copy with them is not
+/// followed.
+fn follows(env: &Env) -> bool {
+    env.config.config_mode() == ConfigMode::Follow
+        && !shared(env)
+        && !env.config.opencode_import.iter().any(|e| config_file(e))
+}
+
+/// Whether the dungeon's copy is this selection.
+fn has(env: &Env, source: &Path, selection: &Selection) -> Result<bool> {
+    Ok(env.config.opencode_import == selection.entries
+        && matches_snapshot(source, selection, &snapshot_dir(env))?)
+}
+
+/// Whether opening OpenCode would offer to update the copy. False if that cannot be told.
+pub(crate) fn outdated(env: &Env) -> bool {
+    let differs = || {
+        let source = source_dir()?;
+        let selection = followed(env, &source, &env.config.opencode_import)?;
+        Ok::<_, Error>(!has(env, &source, &selection)?)
+    };
+    follows(env) && !env.config.opencode_import.is_empty() && differs().unwrap_or(false)
+}
+
 /// During interactive launch offer to refresh reviewed static entries only.
-/// JSON settings are never implicitly read from the host.
 pub(crate) fn refresh(env: &mut Env) -> Result<bool> {
     use std::io::IsTerminal;
-    if !std::io::stdin().is_terminal()
-        || shared(env)
-        || env
-            .config
-            .opencode_import
-            .iter()
-            .any(|s| EXPLICIT_ONLY.contains(&s.as_str()))
-    {
+    if !std::io::stdin().is_terminal() || !follows(env) {
         return Ok(false);
     }
     let source = source_dir()?;
-    let selection = select(&source, &[])?;
+    let selection = followed(env, &source, &env.config.opencode_import)?;
     if selection.entries.is_empty() {
         selection.warn_extensions(env);
         if !env.config.opencode_import.is_empty()
@@ -437,9 +467,8 @@ pub(crate) fn refresh(env: &mut Env) -> Result<bool> {
         }
         return Ok(false);
     }
-    if env.config.opencode_import == selection.entries
-        && matches_snapshot(&source, &selection, &snapshot_dir(env))?
-    {
+    // A copy that cannot be read is offered again.
+    if has(env, &source, &selection).unwrap_or(false) {
         return Ok(false);
     }
     let changed = publish(
@@ -450,9 +479,9 @@ pub(crate) fn refresh(env: &mut Env) -> Result<bool> {
         "Your OpenCode settings changed. Answering y updates the dungeon's copy and restarts it.\nAny other answer keeps the copy it has.",
     )?;
     if changed {
-        env.config.opencode_config = Some(crate::env::ConfigMode::Follow);
+        env.config.opencode_config = Some(ConfigMode::Follow);
     } else if env.config.opencode_import.is_empty() {
-        env.config.opencode_config = Some(crate::env::ConfigMode::None);
+        env.config.opencode_config = Some(ConfigMode::None);
         ui::say(&format!(
             "Not copied. The dungeon uses its own OpenCode settings. To copy yours later, run {}.",
             crate::cli::hint(&env.name, "--config follow")
@@ -519,8 +548,12 @@ pub(crate) fn import(
     let opencode = !installs || !running || Guest::new(env).has_opencode()?;
     let unchanged = env.config.opencode_import == selection.entries
         && (selection.entries.is_empty()
-            || matches_snapshot(&source, &selection, &snapshot_dir(env))?);
+            || matches_snapshot(&source, &selection, &snapshot_dir(env)).unwrap_or(false));
     let empty = selection.entries.is_empty();
+    let files = selection
+        .files
+        .iter()
+        .any(|(rel, _)| rel.starts_with("plugin") || rel.starts_with(PLUGINS));
     let copied = if installs {
         !unchanged
     } else {
@@ -528,14 +561,14 @@ pub(crate) fn import(
     };
     if copied && empty && !installs {
         // Says why before the error below.
-        packages.review(running, opencode);
+        packages.review(running, opencode, files);
     }
     if copied && !(installs && empty) {
         review_copy(env, &source, &selection, replaces(env))?;
     } else if copied {
         ui::note("This removes the copy of your OpenCode settings that the dungeon has now.");
     }
-    packages.review(running, opencode);
+    packages.review(running, opencode, files);
     if !copied && !installs {
         ui::ok("The dungeon already has these plugins.");
         return Ok(Imported {
@@ -552,8 +585,26 @@ pub(crate) fn import(
         return Err(Error::new("cancelled; nothing changed"));
     }
     if copied {
-        env.config.opencode_config = Some(ConfigMode::Copy);
+        // Following a copy that lacks some of the default entries would ask for them at
+        // once, and default entries that cannot be read cannot be followed. A copy that is
+        // not followed stays so: that may have been the user's choice.
+        let config = selection.entries.iter().any(|e| config_file(e));
+        let follow = env.config.config_mode() != ConfigMode::Copy
+            && !config
+            && followed(env, &source, &selection.entries)
+                .is_ok_and(|all| all.entries == selection.entries);
+        env.config.opencode_config = Some(if follow {
+            ConfigMode::Follow
+        } else {
+            ConfigMode::Copy
+        });
         store(env, &source, selection)?;
+        if !follow && !config && !empty {
+            ui::note(&format!(
+                "the dungeon keeps this copy as it is. To be offered your changes when you open OpenCode, run {}.",
+                crate::cli::hint(&env.name, "--agent opencode --config follow")
+            ));
+        }
     }
     Ok(Imported {
         copied,
@@ -755,13 +806,14 @@ fn store(env: &mut Env, source: &Path, selection: Selection) -> Result<()> {
     env.config.opencode_import = selection.entries;
     env.save_locked(&lock)?;
     let target = snapshot_dir(env);
-    let old = parent.join(".previous");
-    let _ = fs::remove_dir_all(&old);
+    // Deleted at the end if possible. One that cannot be is not in the way of the next.
+    let old = tempfile::Builder::new()
+        .prefix(".previous-")
+        .tempdir_in(&parent)?;
     if target.exists() {
-        fs::rename(&target, &old)?;
+        fs::rename(&target, old.path())?;
     }
     fs::rename(staging.keep(), &target)?;
-    let _ = fs::remove_dir_all(&old);
     ui::ok(if env.config.opencode_import.is_empty() {
         "Removed the copy of your OpenCode settings."
     } else {
@@ -904,6 +956,11 @@ mod tests {
         fs::write(&file, "y").unwrap();
         assert!(!matches());
         fs::remove_file(file).unwrap();
+        assert!(!matches());
+        copy(src.path(), &current(), out.path()).unwrap();
+        fs::remove_file(out.path().join("agents/nested/x.md")).unwrap();
+        assert!(matches());
+        fs::remove_dir_all(out.path().join("agents")).unwrap();
         assert!(!matches());
     }
 

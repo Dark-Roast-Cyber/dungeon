@@ -328,6 +328,9 @@ pub(super) fn status(guest: &Guest<'_>) -> Result<i32> {
     for (label, text) in limits(guest, running)? {
         row(label, &text);
     }
+    if import::outdated(env) {
+        row("OpenCode", &outdated_copy(env));
+    }
     let mut sign_in = None;
     let mut reachable = true;
     if running {
@@ -490,6 +493,13 @@ pub(super) fn probe(guest: &Guest<'_>) -> Probe {
     (agents, out.lines().filter_map(tmux_session).collect())
 }
 
+fn outdated_copy(env: &Env) -> String {
+    format!(
+        "its copy of your settings is out of date; update it with {}",
+        hint(&env.name, "--agent opencode")
+    )
+}
+
 /// A line of `status --verbose`.
 fn detail(label: &str, text: &str) {
     ui::row(&format!("{label:<12}"), text);
@@ -605,6 +615,9 @@ pub(super) fn status_details(guest: &Guest<'_>) -> Result<i32> {
             "OpenCode",
             &format!("settings: {}, {imported}", env.config.config_mode().label()),
         );
+        if import::outdated(env) {
+            detail("", &outdated_copy(env));
+        }
     }
     let fingerprint = ssh::fingerprint(env).unwrap_or_else(|| "no key yet".into());
     let extra = ssh::extra_keys(env)?.lines().count();

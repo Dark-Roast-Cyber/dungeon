@@ -194,7 +194,12 @@ impl Fixture {
     }
 
     pub fn run_in(&self, args: &[&str], cwd: &str, vars: &[(&str, &str)]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_dungeon"))
+        self.command(args, cwd, vars).output().unwrap()
+    }
+
+    fn command(&self, args: &[&str], cwd: &str, vars: &[(&str, &str)]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dungeon"));
+        command
             .args(args)
             .env_clear()
             .envs(vars.iter().copied())
@@ -204,9 +209,8 @@ impl Fixture {
             .env("CONTAINER_HOST", "ssh://remote.invalid")
             .env("PATH", &self.tools)
             .current_dir(self.root.join(cwd))
-            .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap()
+            .stdin(std::process::Stdio::null());
+        command
     }
 
     pub fn ok(&self, args: &[&str]) -> String {
@@ -222,6 +226,32 @@ impl Fixture {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         )
+    }
+
+    /// Run a command that must succeed with `input` typed on a terminal, then end of file.
+    pub fn answer(&self, args: &[&str], input: &str) -> String {
+        use std::io::Write;
+        use std::os::fd::{FromRawFd, OwnedFd};
+        let (mut terminal, mut stdin) = (0, 0);
+        let none = std::ptr::null_mut();
+        // SAFETY: both point to integers; the other arguments may be null.
+        let opened =
+            unsafe { libc::openpty(&mut terminal, &mut stdin, none, none.cast(), none.cast()) };
+        assert_eq!(opened, 0);
+        // SAFETY: openpty just made both, and nothing else owns them.
+        let (terminal, stdin) =
+            unsafe { (OwnedFd::from_raw_fd(terminal), OwnedFd::from_raw_fd(stdin)) };
+        let mut terminal = fs::File::from(terminal);
+        write!(terminal, "{input}{}", "\x04".repeat(8)).unwrap();
+        let out = self
+            .command(args, "work/app", &[])
+            .stdin(stdin)
+            .output()
+            .unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        let text = String::from_utf8_lossy(&text).into_owned();
+        assert!(out.status.success(), "{args:?}: {text}");
+        text
     }
 
     /// Run a command while an agent works, so it saves a change without applying it.

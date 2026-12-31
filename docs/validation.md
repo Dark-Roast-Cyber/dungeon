@@ -36,6 +36,7 @@ does not apply.
 | Sharing `~/.config/opencode` live | 2026-12-22 | No | 2026-12-27, read-only |
 | `import opencode`, with a broken plugin | 2026-12-27 | No | No |
 | `import opencode --add plugins` with npm plugins, running and stopped, one failing; OpenCode 2.7.0 uses them without a restart | 2026-12-31 | No | No |
+| Following imported plugins: nothing changed, a changed file declined and accepted, the line in `status`; plugins switched off in the list | 2026-12-31, synthetic settings, OpenCode 2.7.0 | No | No |
 | An agent writes, runs and tests code | 2026-12-27, OpenCode | No | 2026-12-23, a shell command only |
 | Sign-in: cancelled, for each agent | 2026-12-27 | No | No |
 | Sign-in: completed | Claude Code, 2026-12-28; not yet checked after a `reload` | No | No |
@@ -106,6 +107,8 @@ Worth knowing before changing these parts:
   Network limits leave out all of them.
 - **A plain second Podman network** let a guest reach containers on other networks, which the
   default (pasta) does not. `isolate=strict` stops that.
+- **A `-NAME` entry in OpenCode's `plugins`** (2.7.0) matches only the ID that a plugin's code exports, as
+  `ID`, `PREFIX.*` or `*`. The name of its file, folder or package has no effect.
 - **Host services** (Podman 5.8 with pasta, 2026-12-29): one listening on all addresses answers
   at `host.containers.internal`; one on `127.0.0.1` or `::1` does not.
 - **SELinux**: the guest's PID 1 ran as `container_runtime_t` on the Fedora host, because
