@@ -1371,7 +1371,7 @@ fn plugins_from_npm_are_installed_in_the_dungeon_after_the_review() {
         "  other  without its options, which can hold keys\n",
         "  /home/me/dev/plugin (a folder or file on this computer)\n",
         "  entry 3 in opencode.json (a Git or web address)\n",
-        "  entry 4 in opencode.json (not an npm package name)\n",
+        "Switched off on this computer:\n  entry 4 in opencode.json\n",
         "  entry 5 in opencode.json (not an npm package name)\n",
         "  entry 6 in opencode.json (a Git or web address)\n",
         "This also adds OpenCode to the dungeon's agents",
@@ -1541,6 +1541,42 @@ fn a_copy_that_is_not_followed_stays_so_until_asked() {
     assert_eq!(mode(), "none");
     assert!(!snapshot.exists());
     assert!(!f.answer(OPEN, "").contains(COPY));
+}
+
+#[test]
+fn plugins_switched_off_here_are_not_installed_and_their_files_are_named() {
+    let (f, source) = following_plugins();
+    f.take_calls();
+    fs::write(
+        source.join("opencode.json"),
+        r#"{"plugins":["quota","off@1.2.0","-off","-local","-SECRET x"]}"#,
+    )
+    .unwrap();
+    let out = f.ok(&["import", "opencode", "--add", "plugins", "--yes"]);
+    assert_eq!(added_plugins(&f), ["quota"]);
+    assert!(
+        out.contains(
+            "Switched off on this computer:\n  off\n  local\n  entry 5 in opencode.json\n"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("will run in the dungeon"), "{out}");
+    assert!(
+        !out.contains("SECRET") && !out.contains("not an npm"),
+        "{out}"
+    );
+    // The file stays, so following has nothing to ask.
+    assert!(
+        f.env_dir()
+            .join("import/opencode/plugins/local.js")
+            .exists()
+    );
+    assert!(!f.answer(OPEN, "").contains(COPY));
+
+    // Without files there is nothing to warn about.
+    fs::remove_dir_all(source.join("plugins")).unwrap();
+    let out = f.ok(&["import", "opencode", "--add", "plugins", "--yes"]);
+    assert!(out.contains("Switched off") && !out.contains("will run in the dungeon"));
 }
 
 #[test]

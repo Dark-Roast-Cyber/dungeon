@@ -33,14 +33,23 @@ pub(crate) struct Packages {
     pub(crate) present: Vec<String>,
     /// Entries that cannot be installed, with the reason.
     pub(crate) left_out: Vec<String>,
+    /// What the list switches off: `ID`, `PREFIX.*` or `*`, or the position of an entry
+    /// that is not safe to show. A plugin's code chooses its ID, so only a package that
+    /// uses its own name can be recognised.
+    pub(crate) off: Vec<String>,
 }
 
 impl Packages {
     pub(crate) fn is_empty(&self) -> bool {
-        self.wanted.is_empty() && self.present.is_empty() && self.left_out.is_empty()
+        self.wanted.is_empty()
+            && self.present.is_empty()
+            && self.left_out.is_empty()
+            && self.off.is_empty()
     }
 
-    /// Add the plugins that the configuration file `file` with this `text` names.
+    /// Add the plugins that the configuration file `file` with this `text` names. Like
+    /// OpenCode, apply the entries in order: one starting with `-` switches off what is
+    /// named before it, and naming it again switches it on.
     pub(crate) fn read(&mut self, file: &str, text: &str) {
         let entries = match plugins(text) {
             Ok(entries) => entries,
@@ -51,7 +60,18 @@ impl Packages {
         };
         for (index, entry) in entries.iter().enumerate() {
             let text = specifier(entry);
-            if is_package(text) {
+            if let Some(id) = entry.as_str().and_then(|text| text.strip_prefix('-')) {
+                if is_selector(id) {
+                    self.wanted.retain(|package| !selects(id, package.name()));
+                    self.off.retain(|off| off != id);
+                    self.off.push(id.into());
+                } else {
+                    self.off.push(format!("entry {} in {file}", index + 1));
+                }
+            } else if text == "*" || text.ends_with(".*") || text.starts_with("opencode.") {
+                // Switches on plugins that OpenCode has already; there is nothing to install.
+            } else if is_package(text) {
+                self.off.retain(|off| off != split(text).0);
                 let options = !entry["options"].is_null();
                 let name = split(text).0;
                 match self.wanted.iter_mut().find(|p| p.name() == name) {
@@ -98,11 +118,12 @@ impl Packages {
     }
 
     /// What is downloaded and what is not, before the user agrees.
-    pub(crate) fn review(&self, running: bool, opencode: bool) {
+    /// `files` says that plugin files are in the dungeon's copy of the settings.
+    pub(crate) fn review(&self, running: bool, opencode: bool, files: bool) {
         if self.is_empty() {
             return;
         }
-        ui::section("OpenCode plugins from npm");
+        ui::section("Plugins in your OpenCode settings");
         if !self.wanted.is_empty() {
             eprintln!("Downloaded from npm and run in the dungeon:");
         }
@@ -117,10 +138,17 @@ impl Packages {
         for (title, list) in [
             ("Already in the dungeon:", &self.present),
             ("Left out:", &self.left_out),
+            ("Switched off on this computer:", &self.off),
         ] {
             if !list.is_empty() {
                 eprintln!("{title}\n{}", ui::clean_lines(list));
             }
+        }
+        if files && !self.off.is_empty() {
+            ui::warn(
+                "Files in plugins/ are copied even if they belong to a plugin that is switched off\n\
+                 here. They will run in the dungeon.",
+            );
         }
         eprintln!();
         if !self.wanted.is_empty() {
@@ -160,6 +188,22 @@ fn plugins(text: &str) -> Result<Vec<Value>, &'static str> {
 fn specifier(entry: &Value) -> &str {
     let text = entry.as_str().or(entry["package"].as_str());
     text.unwrap_or("").trim()
+}
+
+/// Whether switching off `selector` covers the plugin `id`, as OpenCode compares them.
+fn selects(selector: &str, id: &str) -> bool {
+    match selector.strip_suffix('*') {
+        Some(prefix) => id.starts_with(prefix),
+        None => selector == id,
+    }
+}
+
+/// `*`, `PREFIX.*` or an ID in the characters of a package name, so it can be shown.
+fn is_selector(text: &str) -> bool {
+    match text.strip_suffix(".*") {
+        Some(prefix) => is_package(prefix) && split(prefix).1.is_none(),
+        None => text == "*" || (is_package(text) && split(text).1.is_none()),
+    }
 }
 
 /// A package specifier as (name, version). A scope starts with `@` too.
@@ -309,8 +353,11 @@ mod tests {
     fn anything_but_a_registry_name_is_left_out_and_addresses_are_not_repeated() {
         for hostile in [
             "",
-            "-g",
             "--registry=evil",
+            "-git+https://TOKEN@example.invalid/x",
+            "-a@TOKEN",
+            "-a b",
+            "-",
             "@-scope/x",
             "@scope/-x",
             "@scope",
@@ -358,9 +405,10 @@ mod tests {
             let text = serde_json::json!({ "plugins": ["ok", hostile] }).to_string();
             let found = read(&text);
             assert_eq!(specs(&found), ["ok"], "{hostile:?}");
-            assert_eq!(found.left_out.len(), 1, "{hostile:?}");
-            let shown = &found.left_out[0];
-            assert!(shown.starts_with("entry 2 in opencode.json ("), "{shown}");
+            let shown = [found.left_out, found.off].concat();
+            assert_eq!(shown.len(), 1, "{hostile:?}");
+            let shown = &shown[0];
+            assert!(shown.starts_with("entry 2 in opencode.json"), "{shown}");
             assert!(!shown.contains("TOKEN"), "{shown}");
         }
         for path in ["/home/me/plugin", "./plugin", "../plugin", "~/plugin"] {
@@ -368,6 +416,42 @@ mod tests {
             assert!(found.wanted.is_empty());
             assert!(found.left_out[0].starts_with(path));
         }
+    }
+
+    #[test]
+    fn a_leading_dash_switches_off_what_is_named_before_it() {
+        for (list, wanted, off) in [
+            (r#"["a","b@2","-b"]"#, &["a"][..], &["b"][..]),
+            (r#"["-b","b@2"]"#, &["b@2"], &[]),
+            (r#"["b","-b","b"]"#, &["b"], &[]),
+            (r#"["a","-*","b"]"#, &["b"], &["*"]),
+            (r#"["acme.x","acme","-acme.*"]"#, &["acme"], &["acme.*"]),
+            (r#"["@s/a","-@s/a","-other"]"#, &[], &["@s/a", "other"]),
+            // Names for plugins that OpenCode has, not for packages.
+            (
+                r#"["*","-opencode.provider.*","opencode.provider.openai"]"#,
+                &[],
+                &["opencode.provider.*"],
+            ),
+        ] {
+            let found = read(&format!(r#"{{"plugins":{list}}}"#));
+            assert_eq!(specs(&found), wanted, "{list}");
+            assert_eq!(found.off, off, "{list}");
+            assert!(found.left_out.is_empty(), "{list}");
+        }
+        // The second file goes on where the first one ended.
+        let mut found = read(r#"{"plugins":["a","-b"]}"#);
+        found.read("opencode.jsonc", r#"{"plugins":["-a","b"]}"#);
+        assert_eq!(specs(&found), ["b"]);
+        assert_eq!(found.off, ["a"]);
+        // Only a string can switch off, and what cannot be shown is not.
+        let found = read(r#"{"plugins":["a",{"package":"-a"},"-SECRET"]}"#);
+        assert_eq!(specs(&found), ["a"]);
+        assert_eq!(
+            found.left_out,
+            ["entry 2 in opencode.json (not an npm package name)"]
+        );
+        assert_eq!(found.off, ["entry 3 in opencode.json"]);
     }
 
     #[test]

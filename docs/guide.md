@@ -383,6 +383,10 @@ dungeon import opencode --add plugins
 installs those in the dungeon with `opencode plugin add`. OpenCode uses them within seconds, without a restart.
 
 - Plugins from a folder on this computer, Git or a web address are left out, and the review says so.
+- An entry such as `-NAME` switches a plugin off by the ID in its code. A package of exactly that name
+  is not installed. Dungeon cannot tell which file in `plugins/` has that ID, so files are copied anyway and
+  run in the dungeon. To switch one off there, add the same entry to `plugins` in the dungeon's own
+  `~/.config/opencode/opencode.json`, or move the file out of `plugins/` here.
 - Options are not copied, because they can hold keys. Set them in the dungeon if a plugin needs them.
 - Plugins the dungeon already has are skipped, in whatever version. Later changes to your list do
   not follow by themselves: run the command again to add new ones.

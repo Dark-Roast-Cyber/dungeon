@@ -549,6 +549,10 @@ pub(crate) fn import(
         && (selection.entries.is_empty()
             || matches_snapshot(&source, &selection, &snapshot_dir(env))?);
     let empty = selection.entries.is_empty();
+    let files = selection
+        .files
+        .iter()
+        .any(|(rel, _)| rel.starts_with("plugin") || rel.starts_with(PLUGINS));
     let copied = if installs {
         !unchanged
     } else {
@@ -556,14 +560,14 @@ pub(crate) fn import(
     };
     if copied && empty && !installs {
         // Says why before the error below.
-        packages.review(running, opencode);
+        packages.review(running, opencode, files);
     }
     if copied && !(installs && empty) {
         review_copy(env, &source, &selection, replaces(env))?;
     } else if copied {
         ui::note("This removes the copy of your OpenCode settings that the dungeon has now.");
     }
-    packages.review(running, opencode);
+    packages.review(running, opencode, files);
     if !copied && !installs {
         ui::ok("The dungeon already has these plugins.");
         return Ok(Imported {
