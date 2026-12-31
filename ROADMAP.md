@@ -29,9 +29,9 @@ for host port conflicts ([#61](https://github.com/Dark-Roast-Cyber/dungeon/issue
    Check browser callback forwarding with real providers, cancellation and
    occupied ports. Confirm temporary forwards close. Never log callback URLs.
 3. **Native remote clients ([#30](https://github.com/Dark-Roast-Cyber/dungeon/issues/30)).**
-   A [model-driven edit and test](docs/validation.md#results) passed in a terminal. VS Code opens a dungeon
-   through `connect`. Validate its automatic forwarding under the existing loopback
-   limits, and OpenCode Desktop.
+   A [model-driven edit and test](docs/validation.md#results) passed in a terminal. VS Code and OpenCode
+   Desktop on macOS open a dungeon through `connect`. Validate VS Code's automatic forwarding
+   under the existing loopback limits.
    Check other clients only through vendor-supported protocols.
 4. **Private SELinux labeling ([#49](https://github.com/Dark-Roast-Cyber/dungeon/issues/49), deferred).**
    The controls guide and SELinux troubleshooting are in [SECURITY.md](SECURITY.md#container-settings).

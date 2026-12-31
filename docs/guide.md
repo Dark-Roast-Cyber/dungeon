@@ -182,6 +182,11 @@ this dungeon. `dungeon` offers it once when you first open a dungeon.
 Dungeon has not been tested with Claude Desktop or ChatGPT Desktop yet. Claude
 Desktop from the Microsoft Store may not support the jump host this uses.
 
+**OpenCode Desktop needs the same version as the dungeon.** If they differ, it says "Server
+update required". **Update and reconnect** then puts the app's own version in the dungeon, even
+if that is older, and restarts OpenCode there, which can interrupt running work. To avoid that,
+update the app and run `dungeon update agent opencode` when nothing is running.
+
 **Terminal sessions survive a dropped connection.** `dungeon-session` runs Claude
 Code and Codex in tmux, one session for each agent and folder; run the same command again
 to return to it. OpenCode keeps its sessions in its own service. Existing dungeons need one
