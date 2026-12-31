@@ -63,11 +63,13 @@ fn paint(style: &str, text: impl Display) -> String {
     }
 }
 
-/// `text` with each command in backticks painted by `paint`.
+/// `text` without control characters, and each command in backticks painted by `paint`.
+/// Every message goes through this, so `text` must not be painted before.
 fn commands(text: &str, paint: impl Fn(&str, String) -> String) -> String {
+    let text = clean_text(text);
     let parts: Vec<&str> = text.split('`').collect();
     if parts.len().is_multiple_of(2) {
-        return text.into();
+        return text;
     }
     let painted = parts.iter().enumerate().map(|(i, part)| match i % 2 {
         0 => part.to_string(),
@@ -152,12 +154,20 @@ pub(crate) fn warn(text: &str) {
     }
 }
 
+fn ok_mark() -> String {
+    paint(GREEN, glyph("✓", "[ok]"))
+}
+
+fn failed_mark() -> String {
+    paint(RED, glyph("×", "[failed]"))
+}
+
 pub(crate) fn ok(text: &str) {
-    eprintln!("{} {}", paint(GREEN, glyph("✓", "[ok]")), marked(text));
+    eprintln!("{} {}", ok_mark(), marked(text));
 }
 
 pub(crate) fn failed(text: &str) {
-    eprintln!("{} {}", paint(RED, glyph("×", "[failed]")), marked(text));
+    eprintln!("{} {}", failed_mark(), marked(text));
 }
 
 /// The top-level error line.
@@ -209,7 +219,7 @@ pub(crate) fn row(label: &str, text: &str) {
     println!(
         "{} {}",
         paint_out(DIM, label.into()),
-        commands(text, paint_out)
+        commands(&clean(text), paint_out)
     );
 }
 
@@ -236,6 +246,18 @@ pub(crate) fn clean(text: &str) -> String {
         .collect()
 }
 
+/// `clean` for text that may have several lines, such as an error.
+pub(crate) fn clean_text(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .chars()
+        .map(|c| match c {
+            '\n' | '\t' => c,
+            c if c.is_control() => '?',
+            c => c,
+        })
+        .collect()
+}
+
 /// The name of a changed file above what changed in it, for standard output.
 pub(crate) fn diff_heading(what: &str, name: &str) -> String {
     paint_out(BOLD, format!("== {what}: {}", clean(name)))
@@ -243,8 +265,7 @@ pub(crate) fn diff_heading(what: &str, name: &str) -> String {
 
 /// A cleaned line of a file's changes, for standard output. Tabs stay.
 pub(crate) fn diff_line(line: &str) -> String {
-    let text: Vec<String> = line.split('\t').map(clean).collect();
-    let text = text.join("\t");
+    let text = clean_text(line);
     match line.as_bytes().first() {
         Some(b'+') => paint_out(GREEN, text),
         Some(b'-') => paint_out(RED, text),
@@ -473,19 +494,12 @@ pub(crate) fn run(command: &mut Command, task: Task<'_>) -> Result<ExitStatus> {
 }
 
 fn finish(task: &Task<'_>, status: ExitStatus, step: Option<(u32, u32)>, start: Instant) {
-    if status.success() {
-        ok(&format!(
-            "{}  {}",
-            task.done,
-            paint(DIM, detail(None, start))
-        ));
+    let (mark, text, step) = if status.success() {
+        (ok_mark(), task.done, None)
     } else {
-        failed(&format!(
-            "{}  {}",
-            task.failed,
-            paint(DIM, detail(step, start))
-        ));
-    }
+        (failed_mark(), task.failed, step)
+    };
+    eprintln!("{mark} {text}  {}", paint(DIM, detail(step, start)));
 }
 
 fn detail(step: Option<(u32, u32)>, start: Instant) -> String {
@@ -570,6 +584,8 @@ mod tests {
         assert_eq!(shown("`a`"), "<`a`>");
         assert_eq!(shown("a ` b"), "a ` b");
         assert_eq!(shown("plain"), "plain");
+        // Text from outside cannot bring its own styles; an error keeps its lines.
+        assert_eq!(shown("\x1b[31m `a\x1b[m`\r\n\tb\r"), "?[31m <`a?[m`>\n\tb?");
     }
 
     #[test]

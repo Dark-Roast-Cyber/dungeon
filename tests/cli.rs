@@ -922,6 +922,39 @@ fn list_json_has_what_other_programs_need_and_says_what_it_could_not_find_out() 
 }
 
 #[test]
+fn paths_and_errors_cannot_control_the_terminal() {
+    let f = Fixture::new();
+    let dir = f.home.join("cfg\x1b[31m");
+    let vars = [("XDG_CONFIG_HOME", dir.to_str().unwrap())];
+    let run = |args: &[&str]| {
+        let out = f.run_in(args, "work/app", &vars);
+        String::from_utf8([out.stdout, out.stderr].concat()).unwrap()
+    };
+    run(&["init", "--ssh-port", "42999"]);
+    let check = |args: &[&str], shown: &str| {
+        let text = run(args);
+        assert!(!text.contains('\x1b'), "{args:?}: {text:?}");
+        assert!(text.contains("cfg?[31m") && text.contains(shown), "{text}");
+    };
+    check(&["status", "-v"], "Dungeon      default (");
+    check(&["config"], "File     ");
+    let file = dir.join("dungeon/envs/default/config.json");
+    let text = fs::read_to_string(&file).unwrap();
+    let mut config: serde_json::Value = serde_json::from_str(&text).unwrap();
+    config["schema"] = 1.into();
+    fs::write(&file, config.to_string()).unwrap();
+    check(&["list"], "default  not usable: ");
+    check(&["status"], "dungeon: ");
+    // An error with several lines keeps them.
+    fs::write(dir.join("dungeon/config.toml"), "agnet = 1\n").unwrap();
+    let text = run(&["list"]);
+    assert!(
+        !text.contains('\x1b') && text.contains("\n1 | agnet = 1\n"),
+        "{text}"
+    );
+}
+
+#[test]
 fn an_engine_that_does_not_work_is_an_error_and_nothing_is_forgotten() {
     let f = Fixture::new();
     f.init();

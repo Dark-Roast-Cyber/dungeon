@@ -357,6 +357,7 @@ pub(super) fn connect_windows(env: &Env, folder: &str) -> Result<i32> {
     let home = crate::windows::home().ok_or_else(|| Error::new("this is not Windows"))?;
     crate::windows::ssh::set_up(&home)?;
     let alias = ssh::name(env);
+    let folder = &crate::remote::pasteable(env, folder);
     ui::ok(&format!(
         "Windows apps and terminals can now reach dungeon {:?}.",
         env.name

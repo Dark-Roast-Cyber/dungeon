@@ -162,3 +162,20 @@ fn opencode_settings_shared_live_are_the_ones_the_dungeon_reads() {
         assert!(args.contains(&part), "{part}: {args}");
     }
 }
+
+#[test]
+fn commands_to_paste_never_hold_a_folder_the_shell_would_read_differently() {
+    let w = Windows::new();
+    fs::create_dir_all(w.home.join("src/my app/a b;$(id)")).unwrap();
+    w.ok(r"C:\", &["share", r"~\src\my app", "--yes"]);
+    w.ok(r"C:\", &["update", "agent", "claude"]);
+    let text = w.ok(r"C:\Users\Me\src\my app\a b;$(id)", &["connect", "local"]);
+    let (_, folder) = text.split_once("  Folder\n    ").expect(&text);
+    let folder = folder.lines().next().unwrap();
+    assert_eq!(folder, "/workspace/my-app");
+    let command = format!(
+        "\n  ssh -t {} dungeon-session claude {folder}\n",
+        ssh_name("default")
+    );
+    assert!(text.contains(&command), "{text}");
+}

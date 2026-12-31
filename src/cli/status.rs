@@ -272,7 +272,7 @@ fn summary(name: &str) -> String {
             format!("{state}, shares {}", shares.join(", "))
         })
     });
-    line.unwrap_or_else(|e| format!("not usable: {e}"))
+    line.unwrap_or_else(|e| format!("not usable: {}", ui::clean_text(&e.to_string())))
 }
 
 /// What limits the dungeon, and whether the running guest really has it.

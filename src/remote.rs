@@ -108,7 +108,20 @@ pub(crate) fn apps(harnesses: &[Harness]) -> Vec<(&'static str, &'static str)> {
     rows
 }
 
-/// The command that opens each selected agent in a terminal.
+/// `folder` as it can be typed in any shell. Host paths may have spaces or quotes; the
+/// short link to the shared folder never does.
+pub(crate) fn pasteable(env: &Env, folder: &str) -> String {
+    if plain(folder) {
+        return folder.into();
+    }
+    let shared = &env.config.projects;
+    shared
+        .iter()
+        .find(|p| Path::new(folder).starts_with(env.guest_path(p)))
+        .map_or("/workspace".into(), crate::env::workspace_path)
+}
+
+/// The command that opens each selected agent in a terminal. `folder` is `pasteable`.
 pub(crate) fn commands(harnesses: &[Harness], alias: &str, folder: &str) -> Vec<String> {
     let open = |agent: &Harness| {
         let command = agent.command();
@@ -120,14 +133,7 @@ pub(crate) fn commands(harnesses: &[Harness], alias: &str, folder: &str) -> Vec<
 /// Shell lines that test the connection and show how to open the dungeon.
 fn finish(env: &Env, folder: &str) -> String {
     let alias = ssh::name(env);
-    // Host paths may have spaces or quotes; the short link never does.
-    let short = env
-        .config
-        .projects
-        .iter()
-        .find(|p| Path::new(folder).starts_with(env.guest_path(p)))
-        .map_or("/workspace".into(), crate::env::workspace_path);
-    let folder = if plain(folder) { folder } else { &short };
+    let folder = pasteable(env, folder);
     let mut text = format!(
         r#"if [ "$(ssh -n -o BatchMode=yes {alias} whoami)" != dungeon ]; then
   fail "Set up, but the test login to {alias} failed."
@@ -144,7 +150,7 @@ heading "Open it in an app"
     for (app, how) in apps(&env.config.harnesses) {
         text.push_str(&format!("echo \"  {app:<17} {how}\"\n"));
     }
-    let commands = commands(&env.config.harnesses, &alias, folder);
+    let commands = commands(&env.config.harnesses, &alias, &folder);
     if !commands.is_empty() {
         text.push_str("heading \"Or in a terminal\"\n");
     }
@@ -416,7 +422,7 @@ left=
 for conf in "$dir"/dungeon-*.conf; do [ ! -e "$conf" ] || left=yes; done
 if [ -z "$left" ] && [ -e "$dir/config" ]; then
   kept=$(grep -vxF "Include {INCLUDE}" "$dir/config" || true)
-  echo "$kept" | awk "NF || seen {{ seen = 1; print }}" > "$dir/config"
+  printf "%s\n" "$kept" | awk "NF || seen {{ seen = 1; print }}" > "$dir/config"
 fi
 "#
         ));
@@ -509,6 +515,8 @@ echo private > "$2"; echo "ssh-ed25519 AAAAnew" > "$2.pub"
             .args(["-c", &script])
             .env("HOME", home)
             .env("PATH", path)
+            // `echo` interprets backslashes, as it does in dash and on some systems.
+            .env("BASHOPTS", "xpg_echo")
             .stdin(std::fs::File::open(stdin).unwrap())
             .output()
             .unwrap();
@@ -628,7 +636,9 @@ echo private > "$2"; echo "ssh-ed25519 AAAAnew" > "$2.pub"
         let home = laptop();
         let home = home.path();
         let dir = home.join(".ssh");
-        std::fs::write(dir.join("config"), "Host other\n  User x\n").unwrap();
+        // `\t` and `\c` mean something to some versions of `echo`.
+        let before = "Host other\n  ProxyCommand C:\\tools\\connect.exe %h\n  User x\n";
+        std::fs::write(dir.join("config"), before).unwrap();
         assert!(run(home, &script(42001)).0);
         let undo = undo_script("work", true, None).unwrap();
         for _ in 0..2 {
@@ -645,7 +655,7 @@ echo private > "$2"; echo "ssh-ed25519 AAAAnew" > "$2.pub"
             .collect();
         assert_eq!(names, ["config"]);
         let config = std::fs::read_to_string(dir.join("config")).unwrap();
-        assert_eq!(config, "Host other\n  User x\n");
+        assert_eq!(config, before);
     }
 
     #[test]
@@ -710,11 +720,16 @@ echo private > "$2"; echo "ssh-ed25519 AAAAnew" > "$2.pub"
         // Another computer of the same name must not take over.
         let known = dir.join(named("dungeon-work.known_hosts"));
         std::fs::write(&known, "x ssh-ed25519 AAAAother\n").unwrap();
-        let conf = "Host x\n  ProxyJump me@192.0.2.7\n".to_string();
+        let conf = "# Through me@192.0.2.7\\c\n".to_string();
         std::fs::write(dir.join(named("dungeon-work.conf")), &conf).unwrap();
         let _ = std::fs::remove_file(home.join("received"));
         let (ok, text) = run(home, &script(42002));
-        assert!(!ok && text.contains("through me@192.0.2.7"), "{text}");
+        assert!(
+            !ok && text.contains("through me@192.0.2.7\\c. If"),
+            "{text}"
+        );
+        let end = named("/.ssh/dungeon-work.conf\n");
+        assert!(text.ends_with(&end), "cut short: {text}");
         assert_eq!(read(&named("dungeon-work.conf")), conf);
         assert!(!home.join("received").exists(), "nothing was authorized");
     }

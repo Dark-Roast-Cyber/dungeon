@@ -110,9 +110,9 @@ pub(super) fn auth_choice(env: &Env, harness: Harness, flag: Option<Auth>) -> Re
         eprintln!("  {} Sign in", number("1"));
     }
     let skip = if codex { "3" } else { "2" };
+    eprintln!("  {} Skip and keep any existing login\n", number(skip));
     ui::say(&format!(
-        "  {} Skip and keep any existing login\n\nSign in later: {}",
-        number(skip),
+        "Sign in later: {}",
         hint(&env.name, &format!("login {}", harness.command()))
     ));
     let choices = if codex {
