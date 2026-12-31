@@ -334,7 +334,7 @@ pub(super) enum Cmd {
     },
     /// Check for common problems; changes nothing
     Doctor,
-    /// Open a shell in the dungeon
+    /// Open a shell in the dungeon, in this folder if it is shared
     Shell,
     /// Run a command in the dungeon
     #[command(
