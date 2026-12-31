@@ -391,13 +391,13 @@ fn answer(prompt: &str) -> Result<String> {
 /// Compare actual bytes and executable bits, including same-size edits and files
 /// removed on the host.
 fn matches_snapshot(source: &Path, selection: &Selection, snapshot: &Path) -> Result<bool> {
-    if !snapshot.is_dir() {
-        return Ok(false);
+    for entry in &selection.entries {
+        match fs::symlink_metadata(snapshot.join(entry)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            found => found?,
+        };
     }
-    // An entry that is missing from the snapshot is an error here.
-    let Ok(saved) = select(snapshot, &selection.entries) else {
-        return Ok(false);
-    };
+    let saved = select(snapshot, &selection.entries)?;
     if saved.entries != selection.entries || saved.files != selection.files {
         return Ok(false);
     }
@@ -467,7 +467,8 @@ pub(crate) fn refresh(env: &mut Env) -> Result<bool> {
         }
         return Ok(false);
     }
-    if has(env, &source, &selection)? {
+    // A copy that cannot be read is offered again.
+    if has(env, &source, &selection).unwrap_or(false) {
         return Ok(false);
     }
     let changed = publish(
@@ -547,7 +548,7 @@ pub(crate) fn import(
     let opencode = !installs || !running || Guest::new(env).has_opencode()?;
     let unchanged = env.config.opencode_import == selection.entries
         && (selection.entries.is_empty()
-            || matches_snapshot(&source, &selection, &snapshot_dir(env))?);
+            || matches_snapshot(&source, &selection, &snapshot_dir(env)).unwrap_or(false));
     let empty = selection.entries.is_empty();
     let files = selection
         .files
@@ -585,11 +586,13 @@ pub(crate) fn import(
     }
     if copied {
         // Following a copy that lacks some of the default entries would ask for them at
-        // once. A copy that is not followed stays so: that may have been the user's choice.
+        // once, and default entries that cannot be read cannot be followed. A copy that is
+        // not followed stays so: that may have been the user's choice.
         let config = selection.entries.iter().any(|e| config_file(e));
         let follow = env.config.config_mode() != ConfigMode::Copy
             && !config
-            && followed(env, &source, &selection.entries)?.entries == selection.entries;
+            && followed(env, &source, &selection.entries)
+                .is_ok_and(|all| all.entries == selection.entries);
         env.config.opencode_config = Some(if follow {
             ConfigMode::Follow
         } else {
@@ -803,13 +806,14 @@ fn store(env: &mut Env, source: &Path, selection: Selection) -> Result<()> {
     env.config.opencode_import = selection.entries;
     env.save_locked(&lock)?;
     let target = snapshot_dir(env);
-    let old = parent.join(".previous");
-    let _ = fs::remove_dir_all(&old);
+    // Deleted at the end if possible. One that cannot be is not in the way of the next.
+    let old = tempfile::Builder::new()
+        .prefix(".previous-")
+        .tempdir_in(&parent)?;
     if target.exists() {
-        fs::rename(&target, &old)?;
+        fs::rename(&target, old.path())?;
     }
     fs::rename(staging.keep(), &target)?;
-    let _ = fs::remove_dir_all(&old);
     ui::ok(if env.config.opencode_import.is_empty() {
         "Removed the copy of your OpenCode settings."
     } else {
@@ -952,6 +956,11 @@ mod tests {
         fs::write(&file, "y").unwrap();
         assert!(!matches());
         fs::remove_file(file).unwrap();
+        assert!(!matches());
+        copy(src.path(), &current(), out.path()).unwrap();
+        fs::remove_file(out.path().join("agents/nested/x.md")).unwrap();
+        assert!(matches());
+        fs::remove_dir_all(out.path().join("agents")).unwrap();
         assert!(!matches());
     }
 

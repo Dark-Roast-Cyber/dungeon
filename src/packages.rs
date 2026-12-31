@@ -28,6 +28,9 @@ impl Package {
 
 #[derive(Debug, Default)]
 pub(crate) struct Packages {
+    /// Every package in the lists, and whether it is switched on after the last entry.
+    pub(crate) named: Vec<(Package, bool)>,
+    /// Those switched on.
     pub(crate) wanted: Vec<Package>,
     /// Those of them the dungeon has already, by name.
     pub(crate) present: Vec<String>,
@@ -62,24 +65,29 @@ impl Packages {
             let text = specifier(entry);
             if let Some(id) = entry.as_str().and_then(|text| text.strip_prefix('-')) {
                 if is_selector(id) {
-                    self.wanted.retain(|package| !selects(id, package.name()));
+                    self.switch(id, false);
                     self.off.retain(|off| off != id);
                     self.off.push(id.into());
                 } else {
                     self.off.push(format!("entry {} in {file}", index + 1));
                 }
             } else if text == "*" || text.ends_with(".*") || text.starts_with("opencode.") {
-                // Switches on plugins that OpenCode has already; there is nothing to install.
+                // Switches on plugins named before it or built in: nothing more to install.
+                self.switch(text, true);
+                self.off.retain(|off| !selects(text, off));
             } else if is_package(text) {
                 self.off.retain(|off| off != split(text).0);
                 let options = !entry["options"].is_null();
                 let name = split(text).0;
-                match self.wanted.iter_mut().find(|p| p.name() == name) {
-                    Some(known) => known.options |= options,
-                    None => self.wanted.push(Package {
-                        spec: text.into(),
-                        options,
-                    }),
+                match self.named.iter_mut().find(|(p, _)| p.name() == name) {
+                    Some((known, on)) => {
+                        known.options |= options;
+                        *on = true;
+                    }
+                    None => {
+                        let spec = text.into();
+                        self.named.push((Package { spec, options }, true));
+                    }
                 }
             } else if ["/", "./", "../", "~/"].iter().any(|p| text.starts_with(p))
                 && !text.contains("//")
@@ -96,6 +104,16 @@ impl Packages {
                 };
                 self.left_out
                     .push(format!("entry {} in {file} ({kind})", index + 1));
+            }
+        }
+        let on = self.named.iter().filter(|(_, on)| *on);
+        self.wanted = on.map(|(package, _)| package.clone()).collect();
+    }
+
+    fn switch(&mut self, selector: &str, to: bool) {
+        for (package, on) in &mut self.named {
+            if selects(selector, package.name()) {
+                *on = to;
             }
         }
     }
@@ -190,7 +208,7 @@ fn specifier(entry: &Value) -> &str {
     text.unwrap_or("").trim()
 }
 
-/// Whether switching off `selector` covers the plugin `id`, as OpenCode compares them.
+/// Whether `selector` covers the plugin `id`, as OpenCode compares them.
 fn selects(selector: &str, id: &str) -> bool {
     match selector.strip_suffix('*') {
         Some(prefix) => id.starts_with(prefix),
@@ -200,10 +218,7 @@ fn selects(selector: &str, id: &str) -> bool {
 
 /// `*`, `PREFIX.*` or an ID in the characters of a package name, so it can be shown.
 fn is_selector(text: &str) -> bool {
-    match text.strip_suffix(".*") {
-        Some(prefix) => is_package(prefix) && split(prefix).1.is_none(),
-        None => text == "*" || (is_package(text) && split(text).1.is_none()),
-    }
+    text == "*" || (text.len() <= 256 && is_name(text.strip_suffix(".*").unwrap_or(text)))
 }
 
 /// A package specifier as (name, version). A scope starts with `@` too.
@@ -214,24 +229,29 @@ fn split(spec: &str) -> (&str, Option<&str>) {
     }
 }
 
+fn word(text: &str, more: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || more.contains(c))
+}
+
+/// `NAME` or `@SCOPE/NAME` in the characters that npm allows.
+fn is_name(text: &str) -> bool {
+    let part = |text: &str| word(text, "._-") && !text.contains(|c: char| c.is_ascii_uppercase());
+    match text.strip_prefix('@') {
+        Some(scoped) => scoped
+            .split_once('/')
+            .is_some_and(|(scope, name)| part(scope) && part(name)),
+        None => part(text),
+    }
+}
+
 /// Whether this is a name on the npm registry with at most a version or tag. npm
 /// also takes paths, addresses and aliases, which these characters cannot form, and
 /// archive files, which it recognises by how they end.
 fn is_package(spec: &str) -> bool {
-    let word = |text: &str, more: &str| {
-        text.starts_with(|c: char| c.is_ascii_alphanumeric())
-            && text
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || more.contains(c))
-    };
     let (name, version) = split(spec);
-    let part = |text: &str| word(text, "._-") && !text.contains(|c: char| c.is_ascii_uppercase());
-    let named = match name.strip_prefix('@') {
-        Some(scoped) => scoped
-            .split_once('/')
-            .is_some_and(|(scope, name)| part(scope) && part(name)),
-        None => part(name),
-    };
     let archive = |text: &str| {
         let text = text.to_ascii_lowercase();
         [".tgz", ".tar", ".tar.gz"]
@@ -247,7 +267,7 @@ fn is_package(spec: &str) -> bool {
                 None => word(version, "._-"),
             }
     });
-    named && !archive(name) && versioned && spec.len() <= 256
+    is_name(name) && !archive(name) && versioned && spec.len() <= 256
 }
 
 /// JSON with comments and trailing commas, as plain JSON. `None` if a comment does
@@ -427,6 +447,9 @@ mod tests {
             (r#"["a","-*","b"]"#, &["b"], &["*"]),
             (r#"["acme.x","acme","-acme.*"]"#, &["acme"], &["acme.*"]),
             (r#"["@s/a","-@s/a","-other"]"#, &[], &["@s/a", "other"]),
+            // A name that npm would take for an archive can still be a plugin's ID.
+            (r#"["acme.tar.plugin","-acme.tar.*"]"#, &[], &["acme.tar.*"]),
+            (r#"["a","-*","-b","*"]"#, &["a"], &[]),
             // Names for plugins that OpenCode has, not for packages.
             (
                 r#"["*","-opencode.provider.*","opencode.provider.openai"]"#,
@@ -444,6 +467,10 @@ mod tests {
         found.read("opencode.jsonc", r#"{"plugins":["-a","b"]}"#);
         assert_eq!(specs(&found), ["b"]);
         assert_eq!(found.off, ["a"]);
+        let mut found = read(r#"{"plugins":["acme.x@1","b","-acme.*","-b"]}"#);
+        found.read("opencode.jsonc", r#"{"plugins":["acme.*"]}"#);
+        assert_eq!(specs(&found), ["acme.x@1"]);
+        assert_eq!(found.off, ["b"]);
         // Only a string can switch off, and what cannot be shown is not.
         let found = read(r#"{"plugins":["a",{"package":"-a"},"-SECRET"]}"#);
         assert_eq!(specs(&found), ["a"]);

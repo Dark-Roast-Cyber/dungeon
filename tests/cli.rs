@@ -1544,6 +1544,23 @@ fn a_copy_that_is_not_followed_stays_so_until_asked() {
 }
 
 #[test]
+fn an_import_does_not_need_settings_that_were_not_chosen() {
+    let f = Fixture::new();
+    f.init();
+    let source = f.home.join(".config/opencode");
+    for dir in ["plugins", "agents"] {
+        fs::create_dir_all(source.join(dir)).unwrap();
+    }
+    fs::write(source.join("plugins/local.js"), "synthetic").unwrap();
+    fs::set_permissions(source.join("agents"), fs::Permissions::from_mode(0o000)).unwrap();
+    f.ok(&["import", "opencode", "plugins", "--yes"]);
+    fs::set_permissions(source.join("agents"), fs::Permissions::from_mode(0o700)).unwrap();
+    let cfg = config(&f.env_dir());
+    assert_eq!(cfg["opencode_import"], serde_json::json!(["plugins"]));
+    assert_eq!(cfg["opencode_config"], "copy");
+}
+
+#[test]
 fn plugins_switched_off_here_are_not_installed_and_their_files_are_named() {
     let (f, source) = following_plugins();
     f.take_calls();
@@ -1602,6 +1619,18 @@ fn status_says_when_the_copy_of_the_settings_is_out_of_date() {
     assert!(!shown());
     fs::set_permissions(source.join("plugins"), fs::Permissions::from_mode(0o700)).unwrap();
     f.answer(OPEN, "y\n");
+    assert!(!shown());
+
+    // Nor when the copy cannot be read. Opening offers a new one, and importing makes one.
+    let copy = f.env_dir().join("import/opencode/plugins");
+    let lock = || fs::set_permissions(&copy, fs::Permissions::from_mode(0o000)).unwrap();
+    lock();
+    assert!(!shown());
+    assert!(f.answer(OPEN, "y\n").contains(COPY));
+    assert!(copy.join("local.js").exists());
+    lock();
+    f.ok(&["import", "opencode", "--add", "plugins", "--yes"]);
+    assert!(copy.join("local.js").exists());
     assert!(!shown());
 
     // Not without a copy, and not when the settings themselves are shared.
