@@ -87,6 +87,7 @@ impl Fixture {
         let out = self.run(INSTALLER, None);
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && said.contains(reason), "{out:?}");
+        assert!(!said.contains('\x1b'), "not a terminal: {said}");
         assert_eq!(fs::read_to_string(self.installed()).unwrap(), "earlier");
         self.is_clean();
     }
@@ -108,6 +109,7 @@ fn it_installs_the_newest_release_and_upgrades_in_one_step() {
     assert!(said.contains("Installed dungeon 9.9.9"), "{said}");
     assert!(said.contains("is not on your PATH"), "{said}");
     assert!(said.contains("After that, run `dungeon`"), "{said}");
+    assert!(!said.contains('\x1b'), "not a terminal: {said}");
 
     f.release("9.9.8", "echo dungeon 9.9.8");
     let out = f.run(INSTALLER, Some("v9.9.8"));

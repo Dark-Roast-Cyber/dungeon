@@ -4,8 +4,19 @@
 # DUNGEON_VERSION=0.4.2 picks a release. It writes only ~/.local/bin/dungeon.
 set -eu
 
+# paint FD STYLE TEXT, in color when FD is a terminal. The same styles as src/ui.rs in Dungeon.
+paint() {
+    if [ -t "$1" ] && [ -z "${NO_COLOR+set}" ] && [ "${TERM:-}" != dumb ]; then
+        printf '\033[%sm%s\033[0m' "$2" "$3"
+    else
+        printf '%s' "$3"
+    fi
+}
+warn() { paint 1 33 'warning:'; }
+command_line() { printf '  '; paint 1 36 "$1"; printf '\n'; }
+
 fail() {
-    printf 'dungeon install: %s\n' "$*" >&2
+    { paint 2 '1;31' 'dungeon install:'; printf ' %s\n' "$*"; } >&2
     exit 1
 }
 
@@ -55,7 +66,8 @@ main() {
     trap 'rm -rf "$tmp"' EXIT
     trap 'exit 1' HUP INT PIPE TERM
     archive=dungeon-$version-linux-x64.tar.gz
-    printf 'Downloading Dungeon %s\n' "$version"
+    paint 1 2 "Downloading Dungeon $version ..."
+    printf '\n'
     for file in "$archive" SHA256SUMS; do
         fetch -o "$tmp/$file" "$docs/releases/download/v$version/$file" || fail "could not download $file"
     done
@@ -68,7 +80,8 @@ main() {
     "$tmp/dungeon" --version >/dev/null 2>&1 ||
         fail "Dungeon $version does not run on this system. Build it from source: $docs#install"
     mv -f "$tmp/dungeon" "$bin/dungeon"
-    printf 'Installed %s in %s\n' "$("$bin/dungeon" --version)" "$bin/dungeon"
+    paint 1 32 '[ok]'
+    printf ' Installed %s in %s\n' "$("$bin/dungeon" --version)" "$bin/dungeon"
 
     next=Next:
     need=$(missing)
@@ -78,24 +91,42 @@ main() {
         elif command -v dnf >/dev/null; then
             how="sudo dnf install$need"
         else
-            how="your system's package manager, for:$need"
+            how=
         fi
-        printf '\nDungeon also needs this. Install it with %s\n' "$how"
+        printf '\n'
+        warn
+        if [ -n "$how" ]; then
+            printf ' Dungeon needs more programs. Install them with:\n'
+            command_line "$how"
+        else
+            printf " Dungeon needs more programs. Install them with your system's package manager:\n "
+            printf '%s\n' "$need"
+        fi
         next='After that,'
     fi
     case ":$PATH:" in
         *":$bin:"*) ;;
         *)
-            printf '\n%s is not on your PATH. Add this line to your shell settings, such as ~/.profile:\n  export PATH="$HOME/.local/bin:$PATH"\n' "$bin"
+            printf '\n'
+            warn
+            printf ' %s is not on your PATH.\n' "$bin"
+            printf '         Add this line to your shell settings, such as ~/.profile:\n'
+            command_line 'export PATH="$HOME/.local/bin:$PATH"'
             next='After that,'
             ;;
     esac
     found=$(command -v dungeon) || found=
     case "$found" in
         '' | "$bin/dungeon") ;;
-        *) printf '\nNote: `dungeon` still starts %s, which comes first on your PATH.\n' "$found" ;;
+        *)
+            printf '\n'
+            warn
+            printf ' `dungeon` still starts %s, which comes first on your PATH.\n' "$found"
+            ;;
     esac
-    printf '\n%s run `dungeon` in a project folder.\n' "$next"
+    printf '\n%s run ' "$next"
+    paint 1 36 '`dungeon`'
+    printf ' in a project folder.\n'
 }
 
 # Last, so that a download that was cut off does nothing.
