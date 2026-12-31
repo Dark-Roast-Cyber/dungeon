@@ -45,6 +45,8 @@ mod import;
 #[cfg(unix)]
 mod network;
 #[cfg(unix)]
+mod packages;
+#[cfg(unix)]
 mod paths;
 #[cfg(unix)]
 mod remote;

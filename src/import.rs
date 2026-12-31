@@ -2,8 +2,11 @@
 //! into a private host snapshot after review and mounted read-only in the guest.
 //! Credentials, native databases and session state are never selected; guest
 //! login and preferences stay guest-owned. Nothing is written back to the host.
+//! Plugins that are npm packages are reviewed with it; see `packages`.
 
-use crate::env::Env;
+use crate::engine::{Guest, State};
+use crate::env::{ConfigMode, Env};
+use crate::packages::{self, Package, Packages};
 use crate::paths::{config_home, private_dir};
 use crate::{Error, Result, ui};
 use std::fs;
@@ -16,11 +19,13 @@ const DIRS: &[&str] = &[
     "tools", "theme", "themes",
 ];
 /// Files that may embed provider keys are only copied when named explicitly.
-const EXPLICIT_ONLY: &[&str] = &["opencode.json", "opencode.jsonc"];
+const EXPLICIT_ONLY: &[&str] = packages::CONFIGS;
 const EXTENSIONS: &[&str] = &["plugin", "plugins", "tool", "tools"];
 /// Source files checked for host-only imports.
 const CODE: &[&str] = &["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"];
-const OMITTED: &str = "Skipped OpenCode directories:";
+/// The entry that also brings the plugins that are npm packages.
+const PLUGINS: &str = "plugins";
+const OMITTED: &str = "Skipped OpenCode plugins and tools:";
 const MAX_FILE: u64 = 4 << 20;
 const MAX_TOTAL: u64 = 32 << 20;
 const MAX_FILES: usize = 4096;
@@ -104,6 +109,8 @@ fn tooling_dir(rel: &Path) -> bool {
 #[derive(Default, Debug)]
 pub(crate) struct Selection {
     omitted_extensions: Vec<String>,
+    /// How many plugins from npm a default selection leaves out.
+    omitted_packages: usize,
     pub(crate) entries: Vec<String>,
     pub(crate) files: Vec<(PathBuf, u64)>,
     pub(crate) skipped: Vec<String>,
@@ -114,11 +121,22 @@ pub(crate) struct Selection {
 
 impl Selection {
     fn warn_extensions(&self, env: &Env) {
-        ui::omitted(
-            OMITTED,
-            &self.omitted_extensions,
-            &opt_in(env, &self.omitted_extensions),
-        );
+        let (names, guidance) = self.omitted(env);
+        ui::omitted(OMITTED, &names, &guidance);
+    }
+
+    /// What a default selection leaves out, and how to include it.
+    fn omitted(&self, env: &Env) -> (Vec<String>, String) {
+        let mut entries = self.omitted_extensions.clone();
+        let mut shown = entries.clone();
+        if self.omitted_packages > 0 {
+            shown.push(ui::count(self.omitted_packages, "npm package"));
+            if !entries.iter().any(|e| e == PLUGINS) {
+                entries.push(PLUGINS.into());
+            }
+        }
+        let guidance = opt_in(env, &entries);
+        (shown, guidance)
     }
 
     /// Leave out each plugin or tool that imports a file under the host home that
@@ -373,7 +391,10 @@ fn matches_snapshot(source: &Path, selection: &Selection, snapshot: &Path) -> Re
     if !snapshot.is_dir() {
         return Ok(false);
     }
-    let saved = select(snapshot, &[])?;
+    // An entry that is missing from the snapshot is an error here.
+    let Ok(saved) = select(snapshot, &selection.entries) else {
+        return Ok(false);
+    };
     if saved.entries != selection.entries || saved.files != selection.files {
         return Ok(false);
     }
@@ -437,30 +458,171 @@ pub(crate) fn refresh(env: &mut Env) -> Result<bool> {
     Ok(changed)
 }
 
-/// Review, approve, publish and save a new snapshot. Takes effect on recreation.
-pub(crate) fn import(env: &mut Env, requested: &[String], yes: bool, add: bool) -> Result<()> {
+/// What the user agreed to in `import`.
+pub(crate) struct Imported {
+    /// There is a new snapshot, which takes effect on recreation.
+    pub(crate) copied: bool,
+    /// Still to be installed.
+    pub(crate) packages: Vec<Package>,
+}
+
+/// Review and approve settings and plugins from npm together, then publish and
+/// save the snapshot. The caller installs the plugins.
+pub(crate) fn import(
+    env: &mut Env,
+    requested: &[String],
+    yes: bool,
+    add: bool,
+) -> Result<Imported> {
+    let source = importable(env)?;
+    let mut entries = if add {
+        merged(&source, &env.config.opencode_import, requested)?
+    } else {
+        requested.to_vec()
+    };
+    let default = entries.is_empty();
+    let running = Guest::new(env).state()?.0 == State::Running;
+    let mut packages = Packages::default();
+    if default || entries.iter().any(|e| e == PLUGINS) {
+        packages = host_packages(&source, &entries);
+        // A list in imported settings goes away with them.
+        if running && !env.config.opencode_import.iter().any(|e| config_file(e)) {
+            skip_present(&Guest::new(env), &mut packages);
+        }
+        let listed = entries.iter().any(|e| config_file(e));
+        if listed {
+            ui::note("OpenCode in the dungeon reads the plugin list in the settings you copy.");
+        }
+        if (listed || !packages.is_empty()) && fs::symlink_metadata(source.join(PLUGINS)).is_err() {
+            entries.retain(|e| e != PLUGINS);
+        }
+    }
+    let mut selection = if default || !entries.is_empty() {
+        select(&source, &entries)?
+    } else {
+        Selection::default()
+    };
+    if default {
+        selection.omitted_packages = std::mem::take(&mut packages).wanted.len();
+    }
+    selection.leave_out_broken(&source, env)?;
+
+    let installs = !packages.wanted.is_empty();
+    let unchanged = env.config.opencode_import == selection.entries
+        && (selection.entries.is_empty()
+            || matches_snapshot(&source, &selection, &snapshot_dir(env))?);
+    let empty = selection.entries.is_empty();
+    let copied = if installs {
+        !unchanged
+    } else {
+        packages.present.is_empty() || !(unchanged || empty)
+    };
+    if copied && empty && !installs {
+        // Says why before the error below.
+        packages.review(false);
+    }
+    if copied && !(installs && empty) {
+        review_copy(env, &source, &selection, replaces(env))?;
+    } else if copied {
+        ui::note("This removes the copy of your OpenCode settings that the dungeon has now.");
+    }
+    packages.review(!running);
+    if !copied && !installs {
+        ui::ok("The dungeon already has these plugins.");
+        return Ok(Imported {
+            copied,
+            packages: vec![],
+        });
+    }
+    let question = match (copied, installs) {
+        (true, true) => "Type y to copy these settings and install the plugins: ",
+        (true, false) => COPY_QUESTION,
+        (false, _) => "Type y to install these plugins: ",
+    };
+    if !yes && !confirm(question)? {
+        return Err(Error::new("cancelled; nothing changed"));
+    }
+    if copied {
+        env.config.opencode_config = Some(ConfigMode::Copy);
+        store(env, &source, selection)?;
+    }
+    Ok(Imported {
+        copied,
+        packages: packages.wanted,
+    })
+}
+
+/// Review the snapshot's entries again when an agent is opened, or the default ones
+/// without a snapshot. Plugins from npm are left to `import`.
+pub(crate) fn renew(env: &mut Env) -> Result<()> {
+    let source = importable(env)?;
+    let mut selection = select(&source, &env.config.opencode_import)?;
+    selection.leave_out_broken(&source, env)?;
+    let replaces = replaces(env);
+    if !publish(env, &source, selection, false, replaces)? {
+        return Err(Error::new("cancelled; nothing changed"));
+    }
+    Ok(())
+}
+
+fn importable(env: &Env) -> Result<PathBuf> {
     if shared(env) {
         return Err(Error::new(
             "there is nothing to import: this dungeon shares ~/.config/opencode, so it already uses your settings",
         ));
     }
-    let source = source_dir()?;
-    let requested = if add {
-        merged(&source, &env.config.opencode_import, requested)?
-    } else {
-        requested.to_vec()
-    };
-    let mut selection = select(&source, &requested)?;
-    selection.leave_out_broken(&source, env)?;
-    let replaces = if env.config.opencode_import.is_empty() {
+    source_dir()
+}
+
+fn replaces(env: &Env) -> &'static str {
+    if env.config.opencode_import.is_empty() {
         "The dungeon gets its own copy. Agents cannot change your settings."
     } else {
         "This replaces the copy the dungeon has now. Agents cannot change your settings."
-    };
-    if !publish(env, &source, selection, yes, replaces)? {
-        return Err(Error::new("cancelled; nothing changed"));
     }
-    Ok(())
+}
+
+fn config_file(entry: &str) -> bool {
+    packages::CONFIGS.contains(&entry)
+}
+
+/// The packages in the host's configuration files, except those among `entries`:
+/// the guest gets the list in these with the file.
+fn host_packages(source: &Path, entries: &[String]) -> Packages {
+    let mut found = Packages::default();
+    for file in packages::CONFIGS {
+        if entries.iter().any(|e| e == file) || fs::symlink_metadata(source.join(file)).is_err() {
+            continue;
+        }
+        match read_no_follow(source, Path::new(file)) {
+            Ok(text) => found.read(file, &String::from_utf8_lossy(&text)),
+            Err(_) => found
+                .left_out
+                .push(format!("plugins in {file} (a link, or not readable)")),
+        }
+    }
+    // OpenCode adds to whichever file there is, and cannot change a read-only one.
+    if entries.iter().any(|e| config_file(e)) {
+        for package in std::mem::take(&mut found.wanted) {
+            found.left_out.push(format!(
+                "{} (the settings you copy are read-only, so it cannot be added to them)",
+                package.name()
+            ));
+        }
+    }
+    found
+}
+
+/// Set aside the packages that the running guest has already.
+pub(crate) fn skip_present(guest: &Guest<'_>, packages: &mut Packages) {
+    if packages.wanted.is_empty() {
+        return;
+    }
+    for file in packages::CONFIGS {
+        if let Some(text) = guest.opencode_config(file) {
+            packages.skip_present(&text);
+        }
+    }
 }
 
 /// `--add`: the current snapshot's entries that still exist on the host (the
@@ -502,6 +664,17 @@ fn publish(
     yes: bool,
     approval: &str,
 ) -> Result<bool> {
+    review_copy(env, source, &selection, approval)?;
+    if !yes && !confirm(COPY_QUESTION)? {
+        return Ok(false);
+    }
+    store(env, source, selection)?;
+    Ok(true)
+}
+
+const COPY_QUESTION: &str = "Type y to copy these settings: ";
+
+fn review_copy(env: &Env, source: &Path, selection: &Selection, approval: &str) -> Result<()> {
     if selection.entries.is_empty() {
         selection.warn_extensions(env);
         return Err(Error::new(
@@ -536,6 +709,7 @@ fn publish(
         ));
     }
     let warnings: Vec<&str> = warnings.iter().map(String::as_str).collect();
+    let (omitted, guidance) = selection.omitted(env);
     ui::review(&ui::Review {
         title: "Copy your OpenCode settings into the dungeon",
         source,
@@ -544,20 +718,17 @@ fn publish(
         files: &selection.files,
         skipped: &selection.skipped,
         listed: EXTENSIONS,
-        omitted: (
-            OMITTED,
-            &selection.omitted_extensions,
-            &opt_in(env, &selection.omitted_extensions),
-        ),
+        omitted: (OMITTED, &omitted, &guidance),
         notes: &[
             approval,
             "Logins are not copied. Sign in separately in the dungeon.",
         ],
         warnings: &warnings,
     });
-    if !yes && !confirm("Type y to copy these settings: ")? {
-        return Ok(false);
-    }
+    Ok(())
+}
+
+fn store(env: &mut Env, source: &Path, selection: Selection) -> Result<()> {
     let parent = env.dir.join("import");
     private_dir(&parent)?;
     let staging = tempfile::Builder::new()
@@ -577,8 +748,12 @@ fn publish(
     }
     fs::rename(staging.keep(), &target)?;
     let _ = fs::remove_dir_all(&old);
-    ui::ok("Copied your OpenCode settings.");
-    Ok(true)
+    ui::ok(if env.config.opencode_import.is_empty() {
+        "Removed the copy of your OpenCode settings."
+    } else {
+        "Copied your OpenCode settings."
+    });
+    Ok(())
 }
 
 pub(crate) fn remove(env: &mut Env) -> Result<()> {

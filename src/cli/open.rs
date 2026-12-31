@@ -635,8 +635,7 @@ pub(super) fn apply_config(
                     "reviewing your OpenCode settings needs a terminal; --yes only covers sharing the folder",
                 ));
             }
-            let entries = env.config.opencode_import.clone();
-            import::import(env, &entries, false, false)?;
+            import::renew(env)?;
             if config == Some(ConfigArg::Renew) {
                 // Renewing from `none` keeps the approved snapshot instead of removing it next launch.
                 env.config.opencode_config = Some(match previous {

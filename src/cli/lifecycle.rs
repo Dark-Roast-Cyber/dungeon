@@ -1,6 +1,7 @@
 //! Install, reload, update and destroy, with approval before work stops.
 
 use super::*;
+use crate::packages::{Package, Packages};
 
 /// Print the harness names that are not installed in the guest.
 pub(super) const MISSING: &str =
@@ -528,6 +529,63 @@ pub(super) fn install(guest: &Guest<'_>, harnesses: &[Harness]) -> Result<i32> {
         },
     )?;
     Ok(crate::engine::exit_code(status))
+}
+
+/// Install approved OpenCode plugins from npm. Like signing in, this starts the
+/// guest and installs OpenCode if needed. One failure does not stop the others.
+pub(super) fn install_packages(env: &mut Env, wanted: Vec<Package>) -> Result<i32> {
+    if wanted.is_empty() {
+        return Ok(0);
+    }
+    let again = hint(&env.name, "import opencode --add plugins");
+    if env.network.is_closed() {
+        return Err(Error::new(format!(
+            "the plugins are not installed: they come from the internet, which this dungeon cannot reach. Allow it with {}, then run {again}",
+            hint(&env.name, "network --internet on")
+        )));
+    }
+    let guest = Guest::new(env);
+    if guest.state()?.0 != State::Running {
+        guest.up().map_err(|e| {
+            Error::new(format!(
+                "the plugins are not installed yet: {e}. Then run {again}"
+            ))
+        })?;
+    }
+    ensure_installed(&guest, &[Harness::Opencode])?;
+    let mut packages = Packages {
+        wanted,
+        ..Packages::default()
+    };
+    import::skip_present(&guest, &mut packages);
+    for name in &packages.present {
+        ui::ok(&format!("The dungeon already has {name}."));
+    }
+    let mut code = 0;
+    for Package { spec, .. } in &packages.wanted {
+        let argv = ["opencode", "plugin", "add", spec].map(String::from);
+        let status = ui::run(
+            &mut guest.exec_command(&argv, guest_home())?,
+            ui::Task {
+                running: &format!("Installing {spec}"),
+                done: &format!("Installed {spec}"),
+                failed: &format!("Could not install {spec}"),
+                output: "Install output:",
+                build_steps: false,
+            },
+        )?;
+        if !status.success() {
+            code = 1;
+            ui::say(&format!(
+                "Try again: {}",
+                hint(&env.name, &format!("exec -- opencode plugin add {spec}"))
+            ));
+        }
+    }
+    if env.config.select(&[Harness::Opencode]) {
+        env.save()?;
+    }
+    Ok(code)
 }
 
 pub(super) fn destroy(guest: &Guest<'_>, yes: bool) -> Result<i32> {

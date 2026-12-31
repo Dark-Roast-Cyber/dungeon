@@ -1089,6 +1089,13 @@ impl<'a> Guest<'a> {
         Ok(command)
     }
 
+    /// One of OpenCode's configuration files in the running guest, which can write it.
+    pub(crate) fn opencode_config(&self, file: &str) -> Option<String> {
+        let path = format!("{}/{file}", crate::import::guest_dir());
+        let read = self.script(r#"exec cat -- "$1""#, &[&path], None, 30);
+        read.ok().filter(|(s, _)| s.success()).map(|(_, text)| text)
+    }
+
     /// Have Git in the safe copy at `dir` not report `files` as deleted.
     pub(crate) fn copy_ignore(&self, dir: &str, files: &[&str]) -> Result<bool> {
         let list = files.join("\0") + "\0";

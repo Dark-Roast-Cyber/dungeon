@@ -15,6 +15,7 @@ Every file starts with a comment that says what it owns. Start here:
 | Which folders may be shared, homes and paths in the container | `src/paths.rs` |
 | Your settings file, `config.toml`, and the limits in it | `src/settings.rs`; the file new users get: `src/config.toml` |
 | What Dungeon records about a dungeon | `src/env.rs` |
+| Copying OpenCode settings into a dungeon | `src/import.rs`; plugins that are npm packages: `src/packages.rs` |
 | Container arguments, building the image, running things in it | `src/engine.rs` and `image/` |
 | Start at boot | `src/boot.rs` |
 | What a dungeon can reach on the network | the rules: `src/network.rs`; applying them: `src/engine.rs` |

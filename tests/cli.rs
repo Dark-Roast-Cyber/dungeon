@@ -1327,6 +1327,156 @@ fn host_extensions_are_skipped_with_guidance_unless_explicitly_named() {
     assert!(!snapshot.join("plugins/broken.js").exists());
 }
 
+/// The specifiers given to `opencode plugin add`, from the engine's calls.
+fn added_plugins(f: &Fixture) -> Vec<String> {
+    let calls = f.take_calls();
+    let add = |line: &str| Some(line.split_once(" opencode plugin add ")?.1.to_string());
+    calls.lines().filter_map(add).collect()
+}
+
+#[test]
+fn plugins_from_npm_are_installed_in_the_dungeon_after_the_review() {
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["up"]);
+    let source = f.home.join(".config/opencode");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        source.join("opencode.json"),
+        r#"{"provider": {"x": {"apiKey": "SECRET"}}, "plugins": [
+            "@scope/quota@latest", "/home/me/dev/plugin",
+            "git+https://me:SECRET@example.invalid/x.git", "--global; touch x"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        source.join("opencode.jsonc"),
+        r#"{ // comment
+            "plugins": [{"package": "other", "options": {"key": "SECRET"}},], }"#,
+    )
+    .unwrap();
+
+    // The default says that there are more. Without a yes nothing is installed.
+    let hint = f.err(&["import", "opencode", "--yes"]);
+    assert!(hint.contains("plugins and tools: 2 npm packages"), "{hint}");
+    assert!(hint.contains("`dungeon import opencode --add plugins`"));
+    f.err(&["import", "opencode", "--add", "plugins"]);
+    assert_eq!(added_plugins(&f), [""; 0]);
+
+    // There is no plugins/ directory and nothing to copy, so nothing restarts.
+    let before = config(&f.env_dir());
+    let out = f.ok(&["import", "opencode", "--add", "plugins", "--yes"]);
+    for text in [
+        "  @scope/quota@latest\n",
+        "  other  without its options, which can hold keys\n",
+        "  /home/me/dev/plugin (a folder or file on this computer)\n",
+        "  entry 3 in opencode.json (a Git or web address)\n",
+        "  entry 4 in opencode.json (not an npm package name)\n",
+        "[ok] Installed other",
+    ] {
+        assert!(out.contains(text), "{text}: {out}");
+    }
+    assert!(!out.contains("SECRET") && !out.contains("reload") && !out.contains("starts the"));
+    assert_eq!(added_plugins(&f), ["@scope/quota@latest", "other"]);
+    let after = config(&f.env_dir());
+    assert_eq!(after["opencode_import"], before["opencode_import"]);
+    assert_eq!(after["opencode_config"], before["opencode_config"]);
+    assert!(!after.to_string().contains("quota"));
+
+    // One that fails is named with the way to retry; the others are installed.
+    fs::write(f.fake.join("no-such-package"), "@scope/quota@latest\n").unwrap();
+    let out = f.run(&["import", "opencode", "plugins", "--yes"]);
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains("Could not install @scope/quota@latest")
+            && text.contains("`dungeon exec -- opencode plugin add @scope/quota@latest`"),
+        "{text}"
+    );
+    assert_eq!(added_plugins(&f), ["@scope/quota@latest", "other"]);
+
+    // Those in the dungeon stay as they are, also in another version.
+    fs::write(
+        f.fake.join("guest-opencode.json"),
+        r#"{"plugins":["@scope/quota@1.0.0"]}"#,
+    )
+    .unwrap();
+    let out = f.ok(&["import", "opencode", "plugins", "--yes"]);
+    assert!(out.contains("Already in the dungeon:\n  @scope/quota\n"));
+    assert_eq!(added_plugins(&f), ["other"]);
+    let removed = f.ok(&["import", "opencode", "--remove"]);
+    assert!(removed.contains("stay in the dungeon"), "{removed}");
+
+    // With nothing to install, it still says what was left out.
+    fs::remove_file(source.join("opencode.jsonc")).unwrap();
+    fs::write(source.join("opencode.json"), r#"{"plugins":["./mine"]}"#).unwrap();
+    let out = f.err(&["import", "opencode", "--add", "plugins", "--yes"]);
+    assert!(
+        out.contains("./mine (a folder") && out.contains("nothing to import"),
+        "{out}"
+    );
+}
+
+#[test]
+fn plugins_from_npm_come_with_copied_settings_and_need_a_running_dungeon() {
+    let f = Fixture::new();
+    f.init();
+    let source = f.home.join(".config/opencode");
+    fs::create_dir_all(source.join("plugins")).unwrap();
+    fs::write(source.join("AGENTS.md"), "synthetic").unwrap();
+    fs::write(source.join("plugins/local.js"), "synthetic").unwrap();
+    fs::write(source.join("opencode.json"), r#"{"plugins":["quota"]}"#).unwrap();
+    let add = ["import", "opencode", "--add", "plugins", "--yes"];
+
+    // Not started yet: the review says that this starts it.
+    let out = f.ok(&add);
+    assert!(out.contains("This starts the dungeon"), "{out}");
+    assert_eq!(added_plugins(&f), ["quota"]);
+    assert_eq!(
+        config(&f.env_dir())["opencode_import"],
+        serde_json::json!(["AGENTS.md", "plugins"])
+    );
+    // Nothing else changed, so the settings are not copied again.
+    let out = f.ok(&add);
+    assert!(
+        !out.contains("AGENTS.md") && !out.contains("reload"),
+        "{out}"
+    );
+    assert_eq!(added_plugins(&f), ["quota"]);
+
+    // Naming only plugins the dungeon has keeps the settings it has, too.
+    fs::rename(source.join("plugins"), source.join("moved")).unwrap();
+    let own = f.fake.join("guest-opencode.json");
+    fs::write(&own, r#"{"plugins":["quota"]}"#).unwrap();
+    let out = f.ok(&["import", "opencode", "plugins", "--yes"]);
+    assert!(out.contains("already has these plugins"), "{out}");
+    assert!(f.env_dir().join("import/opencode/AGENTS.md").exists());
+    fs::rename(source.join("moved"), source.join("plugins")).unwrap();
+    fs::remove_file(own).unwrap();
+    assert_eq!(added_plugins(&f), [""; 0]);
+
+    // Stopped with nothing waiting: it starts.
+    f.ok(&["down"]);
+    f.ok(&add);
+    assert_eq!(added_plugins(&f), ["quota"]);
+
+    // Stopped with changes waiting: applying them takes a reload.
+    f.ok(&["down"]);
+    fs::create_dir_all(source.join("agents")).unwrap();
+    fs::write(source.join("agents/a.md"), "synthetic").unwrap();
+    let out = f.err(&["import", "opencode", "agents", "plugins", "--yes"]);
+    assert!(
+        out.contains("not installed yet") && out.contains("`dungeon reload`"),
+        "{out}"
+    );
+    assert_eq!(added_plugins(&f), [""; 0]);
+
+    // A copied opencode.json brings its list along, read-only.
+    f.ok(&["reload"]);
+    let out = f.ok(&["import", "opencode", "--add", "opencode.json", "--yes"]);
+    assert!(out.contains("reads the plugin list"), "{out}");
+    assert_eq!(added_plugins(&f), [""; 0]);
+}
+
 #[test]
 fn opencode_import_is_a_reviewed_read_only_snapshot_without_credentials() {
     let f = Fixture::new();

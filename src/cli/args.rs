@@ -287,7 +287,7 @@ pub(super) enum Cmd {
         arg_required_else_help = true,
         after_help = "Examples:\n\
                       \x20 dungeon import opencode                  the usual settings\n\
-                      \x20 dungeon import opencode --add plugins    also your plugins\n\
+                      \x20 dungeon import opencode --add plugins    also your plugins, with those from npm\n\
                       \x20 dungeon share ~/.config/opencode         share them live instead"
     )]
     Import {

@@ -23,6 +23,8 @@ developer / desktop apps / VS Code
 - `ssh`: client key, host-key pinning, private `ssh_config`, `ssh` invocation,
   validation of additional public keys and their `ssh-copy-id` install.
 - `import`: reviewed OpenCode static-config snapshot.
+- `packages`: which npm packages the `plugins` list of an OpenCode configuration names. `cli/lifecycle`
+  installs the approved ones with the guest's own `opencode plugin add`; nothing is recorded.
 - `update`: rebuild the source-installed CLI using its installer receipt.
 - `copy`: safe-mode project copy (`--safe`), its hash baseline, refresh and reviewed write-back, all walked without following symlinks.
 - `ui`: stderr rendering only: headings, progress for long commands, the import review.

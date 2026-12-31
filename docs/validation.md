@@ -35,6 +35,7 @@ does not apply.
 | `config.toml`: limits for every dungeon and one of them, after a `reload` or from `config edit` | 2026-12-29 | No | No |
 | Sharing `~/.config/opencode` live | 2026-12-22 | No | 2026-12-27, read-only |
 | `import opencode`, with a broken plugin | 2026-12-27 | No | No |
+| `import opencode --add plugins` with npm plugins, running and stopped, one failing; OpenCode 2.7.0 uses them without a restart | 2026-12-31 | No | No |
 | An agent writes, runs and tests code | 2026-12-27, OpenCode | No | 2026-12-23, a shell command only |
 | Sign-in: cancelled, for each agent | 2026-12-27 | No | No |
 | Sign-in: completed | Claude Code, 2026-12-28; not yet checked after a `reload` | No | No |
