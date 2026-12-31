@@ -1,4 +1,5 @@
-//! Drawing. Colors are the terminal's own palette and never the only signal.
+//! Drawing. Colors are the terminal's own palette and never the only signal. No yellow:
+//! it fades on white.
 //! Ratatui drops control characters from text, so names cannot move the cursor.
 
 use crate::app::App;
@@ -56,7 +57,7 @@ fn rows(app: &App) -> Vec<Line<'static>> {
             return Line::from(vec![
                 Span::raw(format!("{:width$}  ", dungeon.name)),
                 state.to_string().fg(color),
-                waiting.yellow(),
+                waiting.bold(),
             ]);
         };
         let path = app.tilde(&folder.path);
@@ -86,7 +87,7 @@ fn details(app: &App) -> (String, Vec<Line<'static>>) {
         let text = "Agents and shells in it end. Logins, sessions and files are kept.";
         // From the command: a refresh may have moved the selection.
         let title = format!("Stop dungeon {}?", action.args[1]);
-        return (title, vec![text.yellow().into()]);
+        return (title, vec![text.into()]);
     }
     let selected = app.selected().map(|(dungeon, _)| dungeon);
     if let Some(error) = &app.error {
@@ -111,7 +112,7 @@ fn details(app: &App) -> (String, Vec<Line<'static>>) {
         lines.extend(error.lines().map(|line| line.to_string().red().into()));
     }
     if dungeon.restart_needed == Some(true) {
-        lines.push("Some changes are waiting for a restart.".yellow().into());
+        lines.push("Some changes are waiting for a restart.".bold().into());
     }
     if dungeon.state.is_some() {
         lines.push(match dungeon.agents.as_slice() {

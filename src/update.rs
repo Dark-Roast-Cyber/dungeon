@@ -14,10 +14,10 @@ pub(crate) fn run() -> Result<i32> {
             "invalid Dungeon source checkout; reinstall from source",
         ));
     }
-    eprintln!(
+    crate::ui::say(&format!(
         "Rebuilding Dungeon from {} (current checkout).",
         root.display()
-    );
+    ));
     let status = Command::new("sh")
         .current_dir(root)
         .args(["./scripts/install-local.sh", "--replace", "--bin-dir"])

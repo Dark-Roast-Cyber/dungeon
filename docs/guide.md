@@ -168,8 +168,8 @@ dungeon -d work connect remote   # print one line to paste on another computer
 dungeon -d work connect local    # print a block to paste on this computer
 ```
 
-The pasted command sets up SSH, tests it and lists how to open each agent in
-this dungeon. `dungeon` offers it once when you first open a dungeon.
+The pasted command sets up SSH, tests it and shows the SSH name and folder to copy, with
+how to open each agent in this dungeon. `dungeon` offers it once when you first open a dungeon.
 
 | App | How to connect | Needs in the dungeon |
 | --- | --- | --- |

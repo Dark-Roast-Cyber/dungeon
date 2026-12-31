@@ -21,7 +21,7 @@ Every file starts with a comment that says what it owns. Start here:
 | SSH keys and names | `src/ssh.rs` |
 | Connecting a computer | the script: `src/remote.rs`; setting up desktop apps there: `src/apps.sh`, `src/claude.pl`; what its key may do here: `src/access.rs` |
 | Anything about Windows | `src/windows/`, starting with the overview in `mod.rs` |
-| How output looks | `src/ui.rs`; wording rules are in `CONTRIBUTING.md` |
+| How output looks | `src/ui.rs`, and `src/style.sh` for the scripts `connect` prints; the rules for looks and wording are in `CONTRIBUTING.md` |
 | What was tried on real systems | `docs/validation.md`; update the row you retest |
 | Command tests with a fake engine | `tests/cli.rs`, `tests/windows.rs`, fixture in `tests/support/` |
 

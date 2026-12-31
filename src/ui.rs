@@ -11,10 +11,16 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const ACCENT: &str = "\x1b[1;36m";
+// Readable on light and dark backgrounds: bold cyan or yellow turns bright and fades on
+// white, and Windows PowerShell's old window has magenta as its background. The scripts
+// for other computers have the same styles in style.sh and scripts/install.sh.
+/// Headings and questions.
+const BOLD: &str = "\x1b[1m";
+/// What to type or copy.
+const ACCENT: &str = "\x1b[36m";
 const DIM: &str = "\x1b[2m";
 const GREEN: &str = "\x1b[32m";
-const YELLOW: &str = "\x1b[1;33m";
+const YELLOW: &str = "\x1b[33m";
 const RED: &str = "\x1b[1;31m";
 const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const BANNER: &str = "  _   _   _   _   _
@@ -33,13 +39,20 @@ pub(crate) fn verbose() -> bool {
     VERBOSE.load(Ordering::Relaxed)
 }
 
+fn wanted() -> bool {
+    std::env::var_os("NO_COLOR").is_none()
+        && std::env::var_os("TERM").is_none_or(|term| term != "dumb")
+}
+
 fn styled() -> bool {
     static STYLED: OnceLock<bool> = OnceLock::new();
-    *STYLED.get_or_init(|| {
-        std::io::stderr().is_terminal()
-            && std::env::var_os("NO_COLOR").is_none()
-            && std::env::var_os("TERM").is_none_or(|term| term != "dumb")
-    })
+    *STYLED.get_or_init(|| std::io::stderr().is_terminal() && wanted())
+}
+
+/// The same for standard output.
+pub(crate) fn styled_out() -> bool {
+    static STYLED: OnceLock<bool> = OnceLock::new();
+    *STYLED.get_or_init(|| std::io::stdout().is_terminal() && wanted())
 }
 
 fn paint(style: &str, text: impl Display) -> String {
@@ -48,6 +61,35 @@ fn paint(style: &str, text: impl Display) -> String {
     } else {
         text.to_string()
     }
+}
+
+/// `text` without control characters, and each command in backticks painted by `paint`.
+/// Every message goes through this, so `text` must not be painted before.
+fn commands(text: &str, paint: impl Fn(&str, String) -> String) -> String {
+    let text = clean_text(text);
+    let parts: Vec<&str> = text.split('`').collect();
+    if parts.len().is_multiple_of(2) {
+        return text;
+    }
+    let painted = parts.iter().enumerate().map(|(i, part)| match i % 2 {
+        0 => part.to_string(),
+        _ => paint(ACCENT, format!("`{part}`")),
+    });
+    painted.collect()
+}
+
+fn marked(text: &str) -> String {
+    commands(text, paint)
+}
+
+/// A plain line, with the commands in it accented.
+pub(crate) fn say(text: &str) {
+    eprintln!("{}", marked(text));
+}
+
+/// `say` for standard output.
+pub(crate) fn say_out(text: &str) {
+    println!("{}", commands(text, paint_out));
 }
 
 fn glyph(fancy: &'static str, plain: &'static str) -> &'static str {
@@ -66,7 +108,7 @@ pub(crate) fn banner() {
 
 pub(crate) fn section(title: &str) {
     eprintln!();
-    eprintln!("{} {}", paint(DIM, glyph("──", "--")), paint(ACCENT, title));
+    eprintln!("{} {}", paint(DIM, glyph("──", "--")), paint(BOLD, title));
 }
 
 pub(crate) fn kv(key: &str, value: impl Display) {
@@ -80,7 +122,7 @@ pub(crate) fn count(n: impl TryInto<u64>, noun: &str) -> String {
 }
 
 pub(crate) fn note(text: &str) {
-    eprintln!("{} {text}", paint(DIM, "note:"));
+    eprintln!("{} {}", paint(DIM, "note:"), marked(text));
 }
 
 static LATER: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -103,6 +145,7 @@ pub(crate) fn flush_later() {
 /// Continuation lines align under the first line's text.
 pub(crate) fn warn(text: &str) {
     for (i, line) in text.lines().enumerate() {
+        let line = marked(line);
         if i == 0 {
             eprintln!("{} {line}", paint(YELLOW, "warning:"));
         } else {
@@ -111,12 +154,20 @@ pub(crate) fn warn(text: &str) {
     }
 }
 
+fn ok_mark() -> String {
+    paint(GREEN, glyph("✓", "[ok]"))
+}
+
+fn failed_mark() -> String {
+    paint(RED, glyph("×", "[failed]"))
+}
+
 pub(crate) fn ok(text: &str) {
-    eprintln!("{} {text}", paint(GREEN, glyph("✓", "[ok]")));
+    eprintln!("{} {}", ok_mark(), marked(text));
 }
 
 pub(crate) fn failed(text: &str) {
-    eprintln!("{} {text}", paint(RED, glyph("×", "[failed]")));
+    eprintln!("{} {}", failed_mark(), marked(text));
 }
 
 /// The top-level error line.
@@ -128,7 +179,7 @@ pub(crate) fn error(message: impl Display) {
     } else {
         ""
     };
-    eprintln!("{} {message}{end}", paint(RED, "dungeon:"));
+    eprintln!("{} {}{end}", paint(RED, "dungeon:"), marked(&message));
 }
 
 pub(crate) fn command(text: &str) -> String {
@@ -139,10 +190,43 @@ pub(crate) fn dim(text: &str) -> String {
     paint(DIM, text)
 }
 
-/// Print a prompt without a newline. The label before ` [choices]` is accented.
+/// Something to copy, alone on its line below what it is.
+pub(crate) fn value(label: &str, value: &str) {
+    eprintln!("  {}\n    {}", paint(DIM, label), paint(ACCENT, value));
+}
+
+/// Something to paste, on standard output.
+pub(crate) fn paste(text: &str) -> String {
+    paint_out(ACCENT, text.into())
+}
+
+/// A name that starts a line of standard output.
+pub(crate) fn name(text: &str) -> String {
+    paint_out(BOLD, text.into())
+}
+
+/// A dungeon's state, for standard output.
+pub(crate) fn state(text: &str) -> String {
+    if text == "running" {
+        paint_out(GREEN, text.into())
+    } else {
+        text.into()
+    }
+}
+
+/// A padded label and a fact, on standard output.
+pub(crate) fn row(label: &str, text: &str) {
+    println!(
+        "{} {}",
+        paint_out(DIM, label.into()),
+        commands(&clean(text), paint_out)
+    );
+}
+
+/// Print a prompt without a newline. The label before ` [choices]` is bold.
 pub(crate) fn prompt(text: &str) -> Result<()> {
     let label = text.find(" [").unwrap_or(text.trim_end().len());
-    eprint!("{}{}", paint(ACCENT, &text[..label]), &text[label..]);
+    eprint!("{}{}", paint(BOLD, &text[..label]), &text[label..]);
     std::io::stderr().flush()?;
     Ok(())
 }
@@ -151,10 +235,7 @@ pub(crate) fn prompt(text: &str) -> Result<()> {
 pub(crate) fn login_start(vendor: &str) {
     let rule = paint(DIM, glyph("──", "--"));
     eprintln!();
-    eprintln!(
-        "{rule} {} {rule}",
-        paint(ACCENT, format!("{vendor} sign-in"))
-    );
+    eprintln!("{rule} {} {rule}", paint(BOLD, format!("{vendor} sign-in")));
     let _ = std::io::stderr().flush();
 }
 
@@ -165,15 +246,26 @@ pub(crate) fn clean(text: &str) -> String {
         .collect()
 }
 
+/// `clean` for text that may have several lines, such as an error.
+pub(crate) fn clean_text(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .chars()
+        .map(|c| match c {
+            '\n' | '\t' => c,
+            c if c.is_control() => '?',
+            c => c,
+        })
+        .collect()
+}
+
 /// The name of a changed file above what changed in it, for standard output.
 pub(crate) fn diff_heading(what: &str, name: &str) -> String {
-    paint_out(ACCENT, format!("== {what}: {}", clean(name)))
+    paint_out(BOLD, format!("== {what}: {}", clean(name)))
 }
 
 /// A cleaned line of a file's changes, for standard output. Tabs stay.
 pub(crate) fn diff_line(line: &str) -> String {
-    let text: Vec<String> = line.split('\t').map(clean).collect();
-    let text = text.join("\t");
+    let text = clean_text(line);
     match line.as_bytes().first() {
         Some(b'+') => paint_out(GREEN, text),
         Some(b'-') => paint_out(RED, text),
@@ -183,8 +275,8 @@ pub(crate) fn diff_line(line: &str) -> String {
 }
 
 fn paint_out(style: &str, text: String) -> String {
-    if std::io::stdout().is_terminal() {
-        paint(style, text)
+    if styled_out() {
+        format!("{style}{text}\x1b[0m")
     } else {
         text
     }
@@ -238,7 +330,7 @@ pub(crate) fn review(r: &Review<'_>) {
     let total: u64 = r.files.iter().map(|(_, bytes)| bytes).sum();
     eprintln!(
         "{}  {}, {}",
-        paint(ACCENT, "Copy"),
+        paint(BOLD, "Copy"),
         count(r.files.len(), "file"),
         size(total)
     );
@@ -259,7 +351,7 @@ pub(crate) fn review(r: &Review<'_>) {
             line(*bytes, "", path);
             continue;
         }
-        let heading = paint(ACCENT, format!("{}/", clean(entry)));
+        let heading = paint(BOLD, format!("{}/", clean(entry)));
         let full = verbose() || r.listed.contains(&entry.as_str());
         let (counted, shown): (Vec<_>, Vec<_>) = files
             .iter()
@@ -317,7 +409,7 @@ pub(crate) fn omitted(label: &str, names: &[String], guidance: &str) {
     let names: Vec<String> = names.iter().map(|n| clean(n)).collect();
     eprintln!();
     eprintln!("{} {}", paint(YELLOW, label), names.join(", "));
-    eprintln!("{guidance}");
+    say(guidance);
 }
 
 /// Labels for a long, non-interactive command run by `run`.
@@ -402,19 +494,12 @@ pub(crate) fn run(command: &mut Command, task: Task<'_>) -> Result<ExitStatus> {
 }
 
 fn finish(task: &Task<'_>, status: ExitStatus, step: Option<(u32, u32)>, start: Instant) {
-    if status.success() {
-        ok(&format!(
-            "{}  {}",
-            task.done,
-            paint(DIM, detail(None, start))
-        ));
+    let (mark, text, step) = if status.success() {
+        (ok_mark(), task.done, None)
     } else {
-        failed(&format!(
-            "{}  {}",
-            task.failed,
-            paint(DIM, detail(step, start))
-        ));
-    }
+        (failed_mark(), task.failed, step)
+    };
+    eprintln!("{mark} {text}  {}", paint(DIM, detail(step, start)));
 }
 
 fn detail(step: Option<(u32, u32)>, start: Instant) -> String {
@@ -490,6 +575,17 @@ mod tests {
         assert_eq!(clean("a\x1b[2Kb\r\nwarning\t"), "a?[2Kb??warning?");
         assert_eq!(diff_line(" \ta\x1b[2Kb\r"), " \ta?[2Kb?");
         assert_eq!(clean("plain/ü.md"), "plain/ü.md");
+    }
+
+    #[test]
+    fn only_whole_commands_in_backticks_are_accented() {
+        let shown = |text| commands(text, |_, command| format!("<{command}>"));
+        assert_eq!(shown("Run `a b`, then `c`."), "Run <`a b`>, then <`c`>.");
+        assert_eq!(shown("`a`"), "<`a`>");
+        assert_eq!(shown("a ` b"), "a ` b");
+        assert_eq!(shown("plain"), "plain");
+        // Text from outside cannot bring its own styles; an error keeps its lines.
+        assert_eq!(shown("\x1b[31m `a\x1b[m`\r\n\tb\r"), "?[31m <`a?[m`>\n\tb?");
     }
 
     #[test]

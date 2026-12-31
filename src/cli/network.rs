@@ -114,6 +114,7 @@ fn show(env: &Env, settings: &Settings) -> Result<i32> {
     let own = settings.dungeon.get(&env.name).map(|own| &own.network);
     let all = &settings.network;
     let on = |on: bool| if on { "on" } else { "off" };
+    let row = |label: &str, text: &str| ui::row(&format!("{label:<14}"), text);
     // Where a value that is not simply the default comes from.
     let origin = |mine: bool, general: bool| match (mine, general) {
         (true, _) => " (this dungeon)",
@@ -142,10 +143,9 @@ fn show(env: &Env, settings: &Settings) -> Result<i32> {
         ),
     ] {
         let general = general == Some(false);
-        println!(
-            "{label:<14} {}{}",
-            on(value),
-            origin(mine.is_some(), general)
+        row(
+            label,
+            &format!("{}{}", on(value), origin(mine.is_some(), general)),
         );
     }
     for (label, list, mine) in [
@@ -154,7 +154,7 @@ fn show(env: &Env, settings: &Settings) -> Result<i32> {
     ] {
         for range in list {
             let mine = mine.is_some_and(|list| list.contains(range));
-            println!("{label:<14} {range}{}", origin(mine, true));
+            row(label, &format!("{range}{}", origin(mine, true)));
         }
     }
     println!("It can reach {}.", rules.describe());

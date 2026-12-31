@@ -110,8 +110,8 @@ pub(super) fn install_completion(yes: bool) -> Result<i32> {
         println!(
             "Add-Content $PROFILE \"`ndungeon completion powershell | Out-String | Invoke-Expression\""
         );
-        eprintln!(
-            "\nThen open a new terminal. If PowerShell says that running scripts is disabled, allow\nyour own with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`."
+        ui::say(
+            "\nThen open a new terminal. If PowerShell says that running scripts is disabled, allow\nyour own with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.",
         );
         return Ok(0);
     }

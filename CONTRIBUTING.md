@@ -52,6 +52,27 @@ source:
 - Before a yes, say what changes, what is kept and what stops. Say something is done only
   once it is.
 
+Each kind of line looks the same everywhere, so that people can find it without reading:
+
+| Kind | Looks like | Style |
+| --- | --- | --- |
+| Heading | `-- Title`, after an empty line | bold |
+| Progress | `Doing something ...` | dim, or a spinner |
+| Done, not done | `[ok]`, `[failed]` | green, bold red |
+| Warning, error, aside | `warning:`, `dungeon:`, `note:` | yellow, bold red, dim |
+| Question | last, says what to type: `Type y to share it:` | bold |
+| Something to copy or run | alone on its line, indented, below what it is; in a sentence, in backticks | cyan |
+
+- Color only the marker or the value, never a whole sentence, and never let color alone say
+  something. Use no white, black, magenta or bright yellow or cyan: each vanishes on some
+  background.
+- Nothing goes inside a value to copy: no line break, no "then". Say each value once.
+- No color in a pipe, with `NO_COLOR` or with `TERM=dumb`. The words stay the same.
+- The styles live in `src/ui.rs`. Two scripts run without it and follow it: `src/style.sh`, for
+  what `connect` runs on other computers, and `scripts/install.sh`. Both use only ASCII.
+- A graphical program reads `dungeon list --json` and exit codes, never these messages. It
+  uses the same kinds: a value to copy gets its own field with a copy button.
+
 ## Pull requests
 
 Keep changes independently reviewable. Include a concrete contract or failure mode
