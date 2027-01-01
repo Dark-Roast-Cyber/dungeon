@@ -184,7 +184,7 @@ pub fn field(
     label: &str,
     hint: &str,
     typed: &TextEdit,
-    access: fn(&mut App) -> &mut TextEdit,
+    access: impl Fn(&mut App) -> &mut TextEdit + 'static,
 ) -> El {
     let input = TextInput::new(typed).label(label).placeholder(hint);
     let input = input.width(None).on_edit(access).build(k);
@@ -198,13 +198,13 @@ pub fn folder_field(
     k: &Kit,
     key: &str,
     typed: &TextEdit,
-    access: fn(&mut App) -> &mut TextEdit,
+    access: impl Fn(&mut App) -> &mut TextEdit + Clone + 'static,
 ) -> El {
-    let field = field(k, key, "Folder", "~/src/app", typed, access);
+    let field = field(k, key, "Folder", "~/src/app", typed, access.clone());
     let mut line = row().w_full().gap(NEAR).center_y().child(field);
     if !app.is_remote() {
         let choose = button("Choose…", Look::Plain)
-            .on_press(move |app: &mut App, tx: &mut Tx| app.choose_folder(access, tx));
+            .on_press(move |app: &mut App, tx: &mut Tx| app.choose_folder(access.clone(), tx));
         line = line.child(choose.build(k).key(format!("{key}-choose")));
     }
     line

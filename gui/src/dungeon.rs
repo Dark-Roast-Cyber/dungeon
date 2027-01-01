@@ -14,6 +14,7 @@ pub struct Dungeon {
     pub restart_needed: Option<bool>,
     pub folders: Vec<Folder>,
     pub agents: Vec<String>,
+    pub ssh_port: Option<u16>,
     pub error: Option<String>,
 }
 

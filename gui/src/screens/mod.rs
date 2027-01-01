@@ -38,9 +38,11 @@ impl Screen {
 
     /// Read what it shows besides the list of dungeons, with `App::read`. This runs when it
     /// is opened and after each command.
-    pub fn load(self, _app: &mut App) {
+    pub fn load(self, app: &mut App) {
         match self {
-            Self::Dungeons | Self::Create | Self::Updates | Self::Settings | Self::Computers => {}
+            Self::Create => create::load(app),
+            Self::Updates => updates::load(app),
+            Self::Dungeons | Self::Settings | Self::Computers => {}
         }
     }
 
@@ -90,7 +92,28 @@ pub const SCENES: &[Scene] = &[
         dungeons::scene(app, dungeons::Scene::Failed)
     }),
     ("create", |app| on(app, Screen::Create)),
+    ("create-more", |app| create::scene(app, create::Scene::More)),
+    ("create-wrong", |app| {
+        create::scene(app, create::Scene::Wrong)
+    }),
+    ("create-question", |app| {
+        create::scene(app, create::Scene::Question)
+    }),
+    ("creating", |app| create::scene(app, create::Scene::Working)),
+    ("create-stopped", |app| {
+        create::scene(app, create::Scene::Stopped)
+    }),
+    ("created", |app| create::scene(app, create::Scene::Done)),
     ("updates", |app| on(app, Screen::Updates)),
+    ("updates-none", |app| {
+        updates::scene(app, updates::Scene::Nothing)
+    }),
+    ("updates-errors", |app| {
+        updates::scene(app, updates::Scene::Errors)
+    }),
+    ("updates-restart", |app| {
+        updates::scene(app, updates::Scene::OldApp)
+    }),
     ("settings", |app| on(app, Screen::Settings)),
     ("computers", |app| on(app, Screen::Computers)),
 ];

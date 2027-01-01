@@ -1,17 +1,18 @@
-//! Commands that change something: at most one for each dungeon at a time. This has their
-//! progress, Dungeon's questions, and how they ended.
+//! Commands that change something: at most one for each dungeon at a time, or several that
+//! run one after the other. This has their progress, Dungeon's questions, and how they ended.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
 use std::time::Instant;
 
-use rune::{El, ScrollSpec, Tx, col, row, text};
-use rune_kit::{Callout, Kit, ScrollBar, Spinner};
+use rune::{El, ScrollSpec, Tx, col, el, row, text};
+use rune_kit::{Callout, Kit, ScrollBar, Spinner, glyphs};
 
 use crate::app::App;
-use crate::cli::{End, Event, Kind, Problem, Question, Running};
+use crate::cli::{Cli, End, Event, Kind, Problem, Question, Running};
 use crate::computers::Computer;
 use crate::dungeon::Dungeon;
-use crate::look::{HAIR, INSET, NEAR};
+use crate::look::{HAIR, INSET, NEAR, TIGHT};
 use crate::ui::{self, Look};
 
 /// A job that is not about one dungeon.
@@ -33,10 +34,48 @@ pub struct Task {
     pub done: String,
 }
 
+/// Commands that belong together, each run once the one before has succeeded. The first that
+/// fails or is refused stops them, and the user can go on from there.
+pub struct Sequence {
+    /// The dungeon, or [`GENERAL`].
+    pub about: String,
+    pub steps: Vec<Step>,
+    /// "work is ready", once all are done.
+    pub done: String,
+    /// What to do then.
+    pub next: Option<Next>,
+    /// Called once all are done, if their computer is still the chosen one.
+    pub then: fn(&mut App, &str),
+}
+
+/// The fields of a [`Task`] that differ between steps.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Step {
+    pub args: Vec<String>,
+    pub asks: String,
+    pub doing: String,
+    pub done: String,
+}
+
+/// A button that opens a command in a terminal.
+pub struct Next {
+    pub about: String,
+    pub action: String,
+    pub args: Vec<String>,
+    pub folder: Option<PathBuf>,
+}
+
 pub struct Job {
-    asks: String,
-    doing: String,
+    /// The computer's, which need not be the chosen one any more.
+    cli: Cli,
+    steps: Vec<Step>,
+    /// The step at work, or the one that stopped it.
+    at: usize,
+    /// Counts commands: what one still says after it has ended is dropped.
+    turn: u32,
     done: String,
+    next: Option<Next>,
+    then: fn(&mut App, &str),
     pub state: State,
     started: Instant,
     /// Everything it printed, for "Show details".
@@ -73,7 +112,7 @@ impl Jobs {
     pub fn working(&self) -> Option<&str> {
         let mut jobs = self.0.values();
         let job = jobs.find(|job| job.state == State::Working)?;
-        Some(&job.doing)
+        Some(&job.step().doing)
     }
 
     /// Forget how jobs ended whose dungeon is gone. An error stays to be read.
@@ -103,32 +142,40 @@ pub fn is_working(app: &App, about: &str) -> bool {
 
 /// Run `task` on the chosen computer, unless that dungeon already has one at work.
 pub fn start(app: &mut App, task: Task, tx: &mut Tx) {
+    let step = Step {
+        args: task.args,
+        asks: task.asks,
+        doing: task.doing,
+        done: task.done.clone(),
+    };
+    let sequence = Sequence {
+        about: task.about,
+        steps: vec![step],
+        done: task.done,
+        next: None,
+        then: |_, _| {},
+    };
+    start_all(app, sequence, tx);
+}
+
+/// [`start`] for several commands.
+pub fn start_all(app: &mut App, sequence: Sequence, tx: &mut Tx) {
     let (Some(computer), Some(cli)) = (app.computers.chosen().cloned(), app.cli.clone()) else {
         return;
     };
-    if is_working(app, &task.about) {
+    if is_working(app, &sequence.about) || sequence.steps.is_empty() {
         return;
     }
-    let mut args = Vec::new();
-    if task.about != GENERAL {
-        args.push(format!("--dungeon={}", task.about));
-    }
-    args.extend(task.args);
-    let key = (computer, task.about);
-    let (ui, about) = (app.ui(), key.clone());
-    let running = cli.start(&args, move |event| {
-        let key = about.clone();
-        ui.send(move |app, _| receive(app, &key, event));
-    });
-    let (state, running) = match running {
-        Ok(running) => (State::Working, Some(running)),
-        Err(problem) => (State::Failed(problem), None),
-    };
+    let key = (computer, sequence.about);
     let job = Job {
-        asks: task.asks,
-        doing: task.doing,
-        done: task.done,
-        state,
+        cli,
+        steps: sequence.steps,
+        at: 0,
+        turn: 0,
+        done: sequence.done,
+        next: sequence.next,
+        then: sequence.then,
+        state: State::Working,
         started: Instant::now(),
         log: VecDeque::new(),
         recent: Vec::new(),
@@ -136,14 +183,54 @@ pub fn start(app: &mut App, task: Task, tx: &mut Tx) {
         question: None,
         refused: false,
         details: false,
-        running,
+        running: None,
     };
-    app.jobs.0.insert(key, job);
+    app.jobs.0.insert(key.clone(), job);
+    run_step(app, &key, tx);
+}
+
+/// Run the step that stopped the job about `about` again, and then the rest.
+fn try_again(app: &mut App, about: &str, tx: &mut Tx) {
+    let Some(computer) = app.computers.chosen().cloned() else {
+        return;
+    };
+    let key = (computer, about.to_owned());
+    let stopped = app.jobs.0.get_mut(&key);
+    if let Some(job) = stopped.filter(|job| job.state != State::Working) {
+        job.started = Instant::now();
+        run_step(app, &key, tx);
+    }
+}
+
+fn run_step(app: &mut App, key: &Key, tx: &mut Tx) {
+    let ui = app.ui();
+    let Some(job) = app.jobs.0.get_mut(key) else {
+        return;
+    };
+    let mut args = Vec::new();
+    if key.1 != GENERAL {
+        args.push(format!("--dungeon={}", key.1));
+    }
+    args.extend(job.step().args.iter().cloned());
+    job.turn += 1;
+    job.recent.clear();
+    job.progress.clear();
+    (job.question, job.refused) = (None, false);
+    let (turn, about) = (job.turn, key.clone());
+    let running = job.cli.start(&args, move |event| {
+        let key = about.clone();
+        ui.send(move |app, tx| receive(app, &key, turn, event, tx));
+    });
+    (job.state, job.running) = match running {
+        Ok(running) => (State::Working, Some(running)),
+        Err(problem) => (State::Failed(problem), None),
+    };
     tx.wake_at(tx.clock() + 1.0);
 }
 
-fn receive(app: &mut App, key: &Key, event: Event) {
-    let Some(job) = app.jobs.0.get_mut(key) else {
+fn receive(app: &mut App, key: &Key, turn: u32, event: Event, tx: &mut Tx) {
+    let job = app.jobs.0.get_mut(key);
+    let Some(job) = job.filter(|job| job.turn == turn) else {
         return;
     };
     match event {
@@ -151,6 +238,13 @@ fn receive(app: &mut App, key: &Key, event: Event) {
         Event::Question(question) => job.question = Some(question),
         Event::Ended(end) => {
             job.end(end);
+            let (is_done, then) = (job.state == State::Done, job.then);
+            if is_done && job.at + 1 < job.steps.len() {
+                job.at += 1;
+                run_step(app, key, tx);
+            } else if is_done && app.computers.chosen() == Some(&key.0) {
+                then(app, &key.1);
+            }
             // Also after a no: a change can be saved by then, waiting for a restart.
             app.changed();
         }
@@ -169,21 +263,40 @@ fn answer(app: &mut App, yes: bool) {
     }
 }
 
-/// "step 3/12  00:41", of an image that is being built.
-fn is_step(line: &str) -> bool {
-    let words = line.trim().strip_prefix("step ");
-    let count = words.and_then(|words| words.split_whitespace().next());
-    let parts = count.and_then(|count| count.split_once('/'));
+/// The numbers of "step 3/12  00:41", of an image that is being built.
+fn build_step(line: &str) -> Option<(&str, &str)> {
+    let count = line.trim().strip_prefix("step ")?.split_whitespace().next();
+    let (at, of) = count?.split_once('/')?;
     let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-    parts.is_some_and(|(at, of)| number(at) && number(of))
+    (number(at) && number(of)).then_some((at, of))
 }
 
 impl Job {
+    fn step(&self) -> &Step {
+        &self.steps[self.at]
+    }
+
+    /// How many steps are behind it.
+    pub fn steps_done(&self) -> usize {
+        self.at + usize::from(self.state == State::Done)
+    }
+
+    /// "Step 2 of 4: sharing ~/src/app", or only what it does if that is all.
+    fn heading(&self) -> String {
+        let doing = &self.step().doing;
+        match self.steps.len() {
+            1 => doing.clone(),
+            all => format!("Step {} of {all}: {}", self.at + 1, lower(doing)),
+        }
+    }
+
     fn line(&mut self, line: String) {
-        if !line.trim().is_empty() {
+        if let Some((at, of)) = build_step(&line) {
+            self.progress = format!("Building the system image: step {at} of {of}");
+        } else if !line.trim().is_empty() {
             self.progress = line.trim().to_owned();
         }
-        if !is_step(&line) && self.recent.len() < MAX_LINES {
+        if build_step(&line).is_none() && self.recent.len() < MAX_LINES {
             self.recent.push(line.clone());
         }
         if self.log.len() == MAX_LINES {
@@ -217,21 +330,87 @@ pub fn panel(app: &App, k: &Kit, about: &str) -> Option<El> {
             app.jobs.0.remove(&(computer, name.clone()));
         }
     };
+    let several = job.steps.len() > 1;
+    let stopped = |callout: Callout| {
+        if !several {
+            return callout;
+        }
+        let name = about.to_owned();
+        let label = match job.at {
+            0 => "Try again",
+            _ => "Try again from here",
+        };
+        let again = ui::button(label, Look::Plain);
+        let again = again.on_press(move |app: &mut App, tx: &mut Tx| try_again(app, &name, tx));
+        callout
+            .child(steps(k, job))
+            .action(again.build(k).key("job-again"))
+    };
     let ended = |callout: Callout| callout.wrap_anywhere().on_close(close).build(k);
     let panel = match &job.state {
         State::Working => working(k, job, about),
-        State::Done => ended(Callout::success().title(ui::line(&job.done))).role("status"),
+        State::Done => {
+            let mut callout = Callout::success().title(ui::line(&job.done));
+            if let Some(next) = &job.next {
+                let (args, folder) = (next.args.clone(), next.folder.clone());
+                let open = ui::button(&next.action, Look::Main);
+                let open = open.on_press(move |app: &mut App, _: &mut Tx| {
+                    app.terminal(&args, folder.as_deref());
+                });
+                let open = open.build(k).key("job-next");
+                callout = callout.description(ui::clean(&next.about)).action(open);
+            }
+            ended(callout).role("status")
+        }
         State::Refused(said) => {
             let callout = Callout::neutral().title("You said no");
-            ended(callout.description(ui::clean(said))).role("status")
+            ended(stopped(callout.description(ui::clean(said)))).role("status")
         }
         State::Failed(problem) => {
-            let title = format!("This did not work: {}", lower(&job.doing));
+            let title = format!("This did not work: {}", lower(&job.step().doing));
             let callout = Callout::danger().title(ui::line(&title)).role("alert");
-            ended(callout.description(ui::clean(&told(problem))))
+            ended(stopped(callout.description(ui::clean(&told(problem)))))
         }
     };
     Some(panel.key("job"))
+}
+
+/// What is done, what is not, and what is at work between them.
+fn steps(k: &Kit, job: &Job) -> El {
+    let rows = job.steps.iter().enumerate().map(|(at, step)| {
+        let is_here = at == job.at && job.state != State::Done;
+        let (icon, color, words, status) = if at < job.steps_done() {
+            let done = step.done.trim_end_matches('.');
+            (Some(&glyphs::CHECK), k.c.success.icon, done, "Done")
+        } else if is_here && job.state == State::Working {
+            (None, k.c.text_base, step.doing.as_str(), "Now")
+        } else if is_here && matches!(job.state, State::Failed(_)) {
+            let words = step.doing.as_str();
+            (Some(&glyphs::CLOSE), k.c.danger.icon, words, "Failed")
+        } else {
+            let words = step.doing.as_str();
+            (None, k.c.icon_faint, words, "Not done")
+        };
+        let mark = match icon {
+            Some(icon) => rune::icon(icon, 14.0).color(color),
+            None => el().size(6.0, 6.0).radius(3.0).fill(color),
+        };
+        let words = text(ui::line(words)).font(k.ty.small);
+        let words = words.color(if is_here {
+            k.c.text_base
+        } else {
+            k.c.text_muted
+        });
+        row()
+            .w_full()
+            .gap(NEAR)
+            .center_y()
+            .child(el().size(16.0, 16.0).center().child(mark).a11y_hidden())
+            .child(words.truncate().grow(1.0).min_w(0.0))
+            .child(ui::note(k, status))
+            .key(format!("step-{at}"))
+    });
+    col().w_full().gap(TIGHT).children(rows).key("job-steps")
 }
 
 fn lower(text: &str) -> String {
@@ -252,7 +431,7 @@ fn told(problem: &Problem) -> String {
 }
 
 fn working(k: &Kit, job: &Job, about: &str) -> El {
-    let doing = text(ui::line(&job.doing)).font(k.ty.ui_medium);
+    let doing = text(ui::line(&job.heading())).font(k.ty.ui_medium);
     let doing = doing.color(k.c.text_base).truncate();
     let progress = ui::note(k, ui::line(&job.progress)).truncate();
     let elapsed = ui::note(k, crate::cli::elapsed(job.started));
@@ -287,6 +466,9 @@ fn working(k: &Kit, job: &Job, about: &str) -> El {
         .border(1.0, k.c.border_weak)
         .role("status")
         .child(head);
+    if job.steps.len() > 1 {
+        panel = panel.child(steps(k, job));
+    }
     if job.details {
         let log: Vec<&str> = job.log.iter().map(String::as_str).collect();
         let log = text(log.join("\n")).font(k.ty.mono).color(k.c.text_muted);
@@ -323,7 +505,7 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
         }
     };
     let ask = ui::Ask {
-        title: &job.asks,
+        title: &job.step().asks,
         about: &about,
         action: &action,
         refuse: "Cancel",
@@ -445,11 +627,74 @@ mod tests {
         assert!(matches!(state, State::Refused(_)), "{state:?}");
     }
 
+    fn sequence(words: &[&str]) -> Sequence {
+        let step = |word: &&str| Step {
+            args: vec![(*word).into()],
+            asks: format!("Do {word}?"),
+            doing: format!("Doing {word}"),
+            done: format!("Did {word}"),
+        };
+        Sequence {
+            about: "work".into(),
+            steps: words.iter().map(step).collect(),
+            done: "All done".into(),
+            next: None,
+            then: |app, _| app.problem = Some("then".into()),
+        }
+    }
+
+    #[test]
+    fn steps_stop_at_the_first_failure_and_go_on_from_there() {
+        let broken = Fake::new().on("two", lines(&["dungeon: no space left"]), 1);
+        let mut runtime = runtime(app(broken));
+        runtime.update(|app, tx| start_all(app, sequence(&["one", "two", "three"]), tx));
+        settle(&mut runtime);
+        let shown = says(&runtime);
+        for words in [
+            "This did not work: doing two",
+            "No space left",
+            "Did one | Done",
+            "Doing two | Failed",
+            "Doing three | Not done",
+        ] {
+            assert!(shown.contains(words), "{words}: {shown}");
+        }
+        assert!(runtime.state.problem.is_none());
+        runtime.click("job-again");
+        settle(&mut runtime);
+        let fake = runtime.state.fake();
+        let count = |word: &str| fake.count(&format!("--dungeon=work {word}"));
+        assert_eq!([count("one"), count("two"), count("three")], [1, 2, 0]);
+    }
+
+    #[test]
+    fn steps_stay_on_the_computer_they_began_on() {
+        let ask = vec![Reply::Ask(Kind::Confirm, "go on"), Reply::Line("no".into())];
+        let mut runtime = runtime(app(Fake::new().on("one", ask, 0)));
+        runtime.update(|app, tx| start_all(app, sequence(&["one", "two"]), tx));
+        let Some(Cli::Fake(first)) = runtime.state.cli.clone() else {
+            panic!("a test runs a real dungeon");
+        };
+        runtime.update(|app, _| {
+            let host = crate::computers::Host::new("box").unwrap();
+            app.computers.add(host).unwrap();
+            crate::fake::show(app, Fake::new());
+        });
+        settle(&mut runtime);
+        assert!(says(&runtime).contains("On This computer"));
+        runtime.click("question-agree");
+        settle(&mut runtime);
+        assert_eq!(first.count("--dungeon=work two"), 1);
+        assert_eq!(runtime.state.fake().count("--dungeon=work two"), 0);
+        // What follows is for who looks at that computer.
+        assert!(runtime.state.problem.is_none() && runtime.state.jobs.working().is_none());
+    }
+
     #[test]
     fn build_steps_are_progress_and_not_an_explanation() {
-        assert!(is_step("step 3/12  00:41"));
+        assert_eq!(build_step("step 3/12  00:41"), Some(("3", "12")));
         for line in ["step by step", "steps 1/2", "step 1/x", ""] {
-            assert!(!is_step(line), "{line}");
+            assert!(build_step(line).is_none(), "{line}");
         }
     }
 }
