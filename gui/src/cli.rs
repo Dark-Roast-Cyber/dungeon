@@ -65,6 +65,8 @@ pub enum Problem {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Line(String),
+    /// A line of standard output: what the command was asked for, as it was printed.
+    Output(String),
     Question(Question),
     /// The last one.
     Ended(End),
@@ -75,6 +77,15 @@ pub struct End {
     pub code: Option<i32>,
     /// It ran on another computer.
     pub remote: bool,
+}
+
+/// What a command that was only read printed.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Printed {
+    /// What it was asked for.
+    pub out: String,
+    /// What it said about it.
+    pub err: String,
 }
 
 /// One question, described in Dungeon's `src/question.rs`.
@@ -189,11 +200,18 @@ impl Cli {
     /// Run a command that changes nothing and read the JSON it prints. It blocks: call it
     /// through `App::read`.
     pub fn read<T: serde::de::DeserializeOwned>(&self, args: &[&str]) -> Result<T, Problem> {
+        parse(self.print(args)?.out.as_bytes())
+    }
+
+    /// Run a command that changes nothing and take its text. It blocks: call it through
+    /// `App::print`.
+    pub fn print(&self, args: &[&str]) -> Result<Printed, Problem> {
         #[cfg(any(test, feature = "tooling"))]
         if let Self::Fake(fake) = self {
-            return fake.read(args).and_then(|text| parse(text.as_bytes()));
+            let (out, err) = (fake.read(args)?, String::new());
+            return Ok(Printed { out, err });
         }
-        parse(&self.output(args)?)
+        self.output(args)
     }
 
     /// Start a command that changes something. `report` is called from other threads.
@@ -203,7 +221,9 @@ impl Cli {
         report: impl Fn(Event) + Clone + Send + 'static,
     ) -> Result<Running, Problem> {
         // Dungeon's questions are for the user, and no screen may answer them in advance.
-        if args.iter().any(|arg| arg == "--yes" || arg == "-y") {
+        // After `--` they are names: a safe copy can be called -y.
+        let mut options = args.iter().take_while(|arg| *arg != "--");
+        if options.any(|arg| arg == "--yes" || arg == "-y") {
             return Err(Problem::Said("This app never agrees for you.".into()));
         }
         #[cfg(any(test, feature = "tooling"))]
@@ -274,7 +294,7 @@ impl Cli {
         }
     }
 
-    fn output(&self, args: &[&str]) -> Result<Vec<u8>, Problem> {
+    fn output(&self, args: &[&str]) -> Result<Printed, Problem> {
         let mut child = spawn(self.command(args).stdin(Stdio::null()))?;
         let stdout = all(child.stdout.take());
         let stderr = all(child.stderr.take());
@@ -284,13 +304,15 @@ impl Cli {
             return Err(Problem::Said("Dungeon did not answer in time.".into()));
         };
         let status = child.wait().map_err(|e| Problem::Said(e.to_string()))?;
-        if status.success() {
-            return Ok(text);
-        }
         let stderr = stderr.recv_timeout(LAST_LINES).unwrap_or_default();
+        let stderr = String::from_utf8_lossy(&stderr).into_owned();
+        if status.success() {
+            let (out, err) = (String::from_utf8_lossy(&text).into_owned(), stderr);
+            return Ok(Printed { out, err });
+        }
         let (code, remote) = (status.code(), self.is_remote());
         let end = End { code, remote };
-        Err(end.problem(&String::from_utf8_lossy(&stderr)))
+        Err(end.problem(&stderr))
     }
 }
 
@@ -375,7 +397,7 @@ fn supervise(
     code
 }
 
-/// Report each line of `pipe`. Only with a `token` can one be a question.
+/// Report each line of `pipe`. Only standard error has a `token`, and can ask.
 fn lines(
     pipe: Option<impl Read + Send + 'static>,
     token: Option<String>,
@@ -393,10 +415,12 @@ fn lines(
                 let question: Question = serde_json::from_slice(&line).ok()?;
                 (question.ask == token).then_some(question)
             });
-            report(question.map_or_else(
-                || Event::Line(String::from_utf8_lossy(&line).trim_end().to_owned()),
-                Event::Question,
-            ));
+            let text = String::from_utf8_lossy(&line);
+            report(match (question, &token) {
+                (Some(question), _) => Event::Question(question),
+                (None, Some(_)) => Event::Line(text.trim_end().to_owned()),
+                (None, None) => Event::Output(text.trim_end_matches(['\r', '\n']).to_owned()),
+            });
         }
     })
 }
@@ -553,7 +577,14 @@ mod tests {
         fn start(cli: &Cli, args: &[&str]) -> (Running, Receiver<Event>) {
             let (sender, events) = mpsc::channel();
             let args: Vec<String> = args.iter().map(ToString::to_string).collect();
-            let report = move |event| drop(sender.send(event));
+            // Which pipe a line came from matters to one test only.
+            let report = move |event| {
+                let event = match event {
+                    Event::Output(text) => Event::Line(text),
+                    other => other,
+                };
+                drop(sender.send(event));
+            };
             (cli.start(&args, report).unwrap(), events)
         }
 
@@ -628,6 +659,28 @@ mod tests {
             );
             let (_running, events) = start(&cli, &[]);
             assert!(matches!(next(&events), Event::Line(_)));
+        }
+
+        #[test]
+        fn what_was_asked_for_is_kept_apart_and_as_it_was_printed() {
+            let body = r#"echo 'Paste this:' >&2; printf "sh -c '\n  a \n'\n""#;
+            for (_folder, cli) in [here(body), other(body)] {
+                let (sender, events) = mpsc::channel();
+                let report = move |event| drop(sender.send(event));
+                let _running = cli.start(&[], report).unwrap();
+                let mut output = Vec::new();
+                loop {
+                    match next(&events) {
+                        Event::Output(line) => output.push(line),
+                        Event::Ended(_) => break,
+                        other => assert_eq!(other, line("Paste this:")),
+                    }
+                }
+                assert_eq!(output, ["sh -c '", "  a ", "'"]);
+                let printed = cli.print(&[]).unwrap();
+                assert_eq!(printed.out, "sh -c '\n  a \n'\n");
+                assert_eq!(printed.err, "Paste this:\n");
+            }
         }
 
         #[test]

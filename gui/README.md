@@ -32,6 +32,8 @@ The scenes are in `src/screens/mod.rs`. Without `--scene` it shows your real dun
 
 ## Add a screen
 
+`src/screens/dungeons/` shows how a large screen is split.
+
 1. Make `src/screens/NAME.rs` with `TITLE`, `view(app, k)`, a `State` if it has any, and its tests.
 2. Add it to `Screen` and its matches in `src/screens/mod.rs`, with a scene for each state worth seeing.
 3. Put its `State` in `App`, and a link in `sidebar`, both in `src/app.rs`.
@@ -43,6 +45,8 @@ Then, in the screen:
 - To change something, call `job::start(app, Task { .. }, tx)` and put `job::panel(app, k, about)` in
   the view. Dungeon's questions, progress and errors then work by themselves. Never answer for the
   user: `--yes` is refused.
+- To read text, such as a diff, call `app.print(..)` in the same way.
+- If what the command prints matters too, call `job::start_then(app, task, Then { .. }, tx)`.
 - To show another screen, call `app.open(Screen::Name)`.
 - To open a terminal, call `app.terminal(&args, folder)`.
 - Clean text from Dungeon with `ui::line` or `ui::clean` before you show it.

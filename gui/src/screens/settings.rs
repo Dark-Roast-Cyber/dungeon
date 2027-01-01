@@ -8,6 +8,11 @@ use crate::ui;
 
 pub const TITLE: &str = "Settings";
 
+/// Show the settings of the dungeon `name`. Not made yet: it shows the screen.
+pub fn open_for(app: &mut App, _name: &str) {
+    app.open(crate::screens::Screen::Settings);
+}
+
 pub fn view(_: &App, k: &Kit) -> El {
     let command = ui::copyable(k, "settings-command", "the command", "dungeon config edit");
     let how = ui::note(k, "For now, change them in one file in a terminal:");

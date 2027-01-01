@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{Color, El, ScrollSpec, Span, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, Callout, CopyButton, Dialog, Kit, ScrollBar, Spinner, Switch, TextInput,
 };
@@ -69,24 +69,31 @@ pub fn page(k: &Kit, key: &str, parts: impl IntoIterator<Item = El>) -> El {
 
 /// Rows in one rounded card, below a title unless that is empty.
 pub fn section(k: &Kit, title: &str, rows: impl IntoIterator<Item = El>) -> El {
-    let mut card = col()
-        .w_full()
+    let card = self::rows(k, rows)
         .radius(k.radius.lg)
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_weak);
-    for (at, row) in rows.into_iter().enumerate() {
-        if at > 0 {
-            let line = el().w_full().h(1.0).fill(k.c.border_weak).a11y_hidden();
-            card = card.child(line.key(format!("line-{at}")));
-        }
-        card = card.child(row.key(format!("row-{at}")));
-    }
     let mut section = col().w_full().gap(NEAR);
     if !title.is_empty() {
         let title = text(title.to_owned()).role("heading").font(k.ty.ui_medium);
         section = section.child(title.color(k.c.text_base));
     }
     section.child(card)
+}
+
+/// Rows with a line between them, for a card.
+pub fn rows(k: &Kit, rows: impl IntoIterator<Item = El>) -> El {
+    let mut all = col().w_full();
+    for (at, row) in rows.into_iter().enumerate() {
+        if at > 0 {
+            let line = el().w_full().h(1.0).fill(k.c.border_weak).a11y_hidden();
+            all = all.child(line.key(format!("line-{at}")));
+        }
+        // A row with a key of its own is a new one when another was there.
+        let row = col().w_full().child(row);
+        all = all.child(row.key(format!("row-{at}")));
+    }
+    all
 }
 
 /// A row of a [`section`]: what it is, a line about it, and a control or `el()`.
@@ -115,6 +122,12 @@ pub fn prose(k: &Kit, words: impl Into<String>) -> El {
         .color(k.c.text_muted)
         .wrap()
         .w_full()
+}
+
+/// A row of a [`section`] with parts below each other.
+pub fn block(parts: impl IntoIterator<Item = El>) -> El {
+    let block = col().w_full().px(INSET).py(INSET).gap(NEAR);
+    block.children(parts)
 }
 
 /// Smaller words about what is above or beside them.
@@ -228,6 +241,84 @@ pub fn copyable(k: &Kit, key: &str, what: &str, value: &str) -> El {
         .border(1.0, k.c.border_weak)
         .child(shown.grow(1.0).min_w(0.0).wrap_anywhere().selectable(true))
         .child(copy.build(k).key(key.to_owned()))
+}
+
+/// A command or a whole script to paste into a terminal, exactly as Dungeon printed it. One
+/// that hides something is not shown: what is pasted must be what was seen.
+pub fn paste(k: &Kit, key: &str, what: &str, value: &str) -> El {
+    let value = value.trim_end();
+    let hides = |c: char| misleads(c) || (c.is_control() && !matches!(c, '\n' | '\t'));
+    if value.chars().any(hides) {
+        let about = "It has hidden characters, so it is not shown here. Do not paste it.";
+        return banner(k, "Dungeon printed something unusual", about, []);
+    }
+    let copy = CopyButton::new(value)
+        .label(format!("Copy {what}"))
+        .help(format!("Copy {what}"));
+    let shown = text(value.to_owned()).font(k.ty.mono).color(k.c.text_base);
+    let mut shown = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .child(shown.wrap_anywhere().selectable(true).w_full());
+    if value.lines().count() > 6 {
+        shown = col()
+            .key(format!("{key}-text"))
+            .grow(1.0)
+            .min_w(0.0)
+            .h(k.text_size(120.0))
+            .scroll(ScrollSpec::default())
+            .child(shown.grow(0.0))
+            .scroll_bar(k);
+    }
+    row()
+        .w_full()
+        .gap(NEAR)
+        .pl(INSET)
+        .pr(TIGHT)
+        .py(TIGHT)
+        .radius(k.radius.md)
+        .fill(k.c.bg_deep)
+        .border(1.0, k.c.border_weak)
+        .child(shown.py(TIGHT))
+        .child(copy.build(k).key(key.to_owned()))
+}
+
+/// Longest text that [`output`] shows, in lines.
+const MAX_OUTPUT: usize = 2000;
+
+/// What a command printed, in a box that scrolls. `colors` has one for lines that stand out.
+pub fn output(k: &Kit, key: &str, value: &str, color: impl Fn(&str) -> Option<Color>) -> El {
+    let value = clean(value.trim_end());
+    let mut shown = String::new();
+    let mut spans = Vec::new();
+    let mut lines = value.lines();
+    for line in lines.by_ref().take(MAX_OUTPUT) {
+        let start = shown.len();
+        shown.extend(line.chars().take(MAX_LINE));
+        if let Some(color) = color(line) {
+            spans.push(Span::new(start, shown.len()).color(color));
+        }
+        shown.push('\n');
+    }
+    let more = lines.count();
+    if more > 0 {
+        shown.push_str(&format!("… and {more} more lines"));
+    }
+    let size = shown.lines().count() as f32 * k.ty.mono.size * 1.6 + 2.0 * NEAR;
+    let words = text(shown.trim_end().to_owned())
+        .spans(spans)
+        .font(k.ty.mono)
+        .color(k.c.text_muted);
+    col()
+        .key(key.to_owned())
+        .w_full()
+        .h(size.clamp(k.text_size(48.0), 320.0))
+        .radius(k.radius.md)
+        .fill(k.c.bg_deep)
+        .border(1.0, k.c.border_weak)
+        .scroll(ScrollSpec::default())
+        .child(words.wrap_anywhere().selectable(true).px(INSET).py(NEAR))
+        .scroll_bar(k)
 }
 
 /// Something went wrong: what, why and what to do about it.

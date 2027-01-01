@@ -22,10 +22,60 @@ pub const LIST: &str = r#"[
     "ssh_port":null,"error":"config.json cannot be read: EOF while parsing\u001b[2J"}
 ]"#;
 
+/// `status --json` of "work", a running dungeon with changes that wait.
+pub const STATUS: &str = r#"{"format":1,"name":"work","engine":"podman","state":"running","error":null,
+  "image":{"name":"localhost/dungeon-guest:0.4.4-u1000-g1000-29038a2e","custom":false,"present":true},
+  "restart":{"needed":true,"changes":["The safe copy trial is added","~/src/docs becomes read-only (was read/write)"],
+    "exact":true},
+  "folders":[
+    {"path":"/home/me/src/app","local_path":"/home/me/src/app","name":"app","mode":"live",
+      "inside":"/home/me/src/app","exists":true,"settings_folder":false,"pending":null},
+    {"path":"/home/me/src/app","local_path":"/home/me/src/app","name":"trial","mode":"copy",
+      "inside":"/workspace/trial","exists":true,"settings_folder":false,"pending":3},
+    {"path":"/home/me/src/docs","local_path":"/home/me/src/docs","name":"docs","mode":"readonly",
+      "inside":"/home/me/src/docs","exists":true,"settings_folder":false,"pending":null}],
+  "network":{"localhost":true,"local_network":true,"internet":true,"allow":[],"block":[],
+    "in_effect":true},
+  "limits":{"git_guard":false,"no_nested_containers":false,"pids_limit":null,"nesting_blocked":null},
+  "agents":[
+    {"agent":"opencode","name":"OpenCode","selected":true,"installed":true,"version":"2.7.0",
+      "signed_in":null},
+    {"agent":"claude","name":"Claude Code","selected":true,"installed":true,"version":"2.1.358",
+      "signed_in":false},
+    {"agent":"codex","name":"Codex","selected":false,"installed":false,"version":null,
+      "signed_in":null}],
+  "running":["claude (running 01:02)"],
+  "opencode":{"mode":"follow","imported":["AGENTS.md","agents"],"shared":false,"outdated":false},
+  "ssh":{"name":"dungeon-work.desk","port":42022,"user":"dungeon",
+    "key_file":"/home/me/.config/dungeon/envs/work/id_ed25519","host_key":"SHA256:synthetic",
+    "extra_keys":0,"reachable":true},
+  "problems":[]}"#;
+
+/// The same of "scratch", which is stopped.
+pub const STATUS_STOPPED: &str = r#"{"format":1,"name":"scratch","engine":"docker","state":"stopped",
+  "error":null,"image":{"name":"localhost/dungeon-guest:0.4.4","custom":false,"present":true},
+  "restart":{"needed":false,"changes":[],"exact":true},"folders":[],
+  "network":{"localhost":false,"local_network":false,"internet":true,"allow":["192.168.1.50"],
+    "block":[],"in_effect":null},
+  "limits":{"git_guard":true,"no_nested_containers":true,"pids_limit":512,"nesting_blocked":null},
+  "agents":[
+    {"agent":"opencode","name":"OpenCode","selected":false,"installed":null,"version":null,
+      "signed_in":null},
+    {"agent":"claude","name":"Claude Code","selected":false,"installed":null,"version":null,
+      "signed_in":null},
+    {"agent":"codex","name":"Codex","selected":true,"installed":null,"version":null,
+      "signed_in":null}],
+  "running":[],"opencode":{"mode":"none","imported":[],"shared":false,"outdated":false},
+  "ssh":{"name":"dungeon-scratch.desk","port":42023,"user":"dungeon","key_file":null,
+    "host_key":null,"extra_keys":1,"reachable":null},
+  "problems":[]}"#;
+
 /// What a pretended command does next.
 #[derive(Clone)]
 pub enum Reply {
     Line(String),
+    /// On standard output.
+    Output(String),
     /// Ask, with what agreeing does. A no skips to the last line and fails.
     Ask(Kind, &'static str),
     /// Stay at work.
@@ -37,7 +87,7 @@ type Script = (&'static str, Vec<Reply>, i32);
 pub struct Fake {
     list: Mutex<Result<String, Problem>>,
     scripts: Vec<Script>,
-    answers: Vec<(&'static str, String)>,
+    answers: Vec<(&'static str, Result<String, Problem>)>,
     ran: Mutex<Vec<String>>,
 }
 
@@ -46,7 +96,10 @@ impl Fake {
         Self {
             list: Mutex::new(Ok(LIST.into())),
             scripts: Vec::new(),
-            answers: Vec::new(),
+            answers: vec![
+                ("--dungeon=work status --json", Ok(STATUS.into())),
+                ("--dungeon=scratch status --json", Ok(STATUS_STOPPED.into())),
+            ],
             ran: Mutex::default(),
         }
     }
@@ -58,10 +111,16 @@ impl Fake {
         self
     }
 
-    /// A read whose arguments contain `words`, such as "status --json", answers `json`.
-    #[allow(dead_code, reason = "for screens that read more than the list")]
+    /// A read whose arguments contain `words`, such as "status --json", answers `json`,
+    /// or text if it is `App::print` that reads.
     pub fn answers(mut self, words: &'static str, json: &str) -> Self {
-        self.answers.push((words, json.into()));
+        self.answers.push((words, Ok(json.into())));
+        self
+    }
+
+    /// Such a read fails.
+    pub fn fails(mut self, words: &'static str, problem: Problem) -> Self {
+        self.answers.push((words, Err(problem)));
         self
     }
 
@@ -82,11 +141,12 @@ impl Fake {
             let list = self.list.lock().unwrap_or_else(PoisonError::into_inner);
             return list.clone();
         }
-        let mut answers = self.answers.iter();
+        // The last one counts.
+        let mut answers = self.answers.iter().rev();
         let found = answers.find(|(words, _)| args.contains(words));
         found
-            .map(|(_, json)| json.clone())
-            .ok_or_else(|| Problem::Said(format!("The fake has no answer to {args}")))
+            .map(|(_, answer)| answer.clone())
+            .unwrap_or_else(|| Err(Problem::Said(format!("The fake has no answer to {args}"))))
     }
 
     pub fn start(&self, args: &[String], report: impl Fn(Event) + 'static) -> Running {
@@ -108,6 +168,7 @@ impl Fake {
             while let Some(reply) = left.pop_front() {
                 match reply {
                     Reply::Line(line) => report(Event::Line(line)),
+                    Reply::Output(line) => report(Event::Output(line)),
                     Reply::Ask(kind, action) => {
                         return report(Event::Question(Question::fake(kind, action)));
                     }

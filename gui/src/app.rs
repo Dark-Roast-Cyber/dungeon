@@ -11,7 +11,7 @@ use rune::{AppSpec, Chrome, CloseResponse, Cx, El, QuitResponse, TextEdit, Tx, W
 use rune_kit::shell::{PaneState, Sidebar, SidebarRow, SplitView, Toolbar};
 use rune_kit::{Kit, Select, SelectOption, SelectState, glyphs};
 
-use crate::cli::{Cli, Problem};
+use crate::cli::{Cli, Printed, Problem};
 use crate::computers::{Computer, Computers, Host};
 use crate::dungeon::Dungeon;
 use crate::job::{self, Jobs};
@@ -72,6 +72,8 @@ pub struct App {
     ui: Ui,
     received: Receiver<Apply>,
     reading: bool,
+    /// A terminal was opened since the window had the focus.
+    left: bool,
     /// When to read the list again, on the window's clock.
     next_read: f64,
     /// Counts changes of the computer: an answer from the one before is dropped.
@@ -105,6 +107,7 @@ impl App {
             ui: Ui { sender, waker },
             received,
             reading: false,
+            left: false,
             next_read: 0.0,
             turn: 0,
             sidebar: PaneState::new(260.0).range(least, most),
@@ -125,6 +128,24 @@ impl App {
         args: &[&str],
         done: impl FnOnce(&mut App, Result<T, Problem>, &mut Tx) + Send + 'static,
     ) {
+        self.ask(args, Cli::read, done);
+    }
+
+    /// The same for a command that prints text.
+    pub fn print(
+        &self,
+        args: &[&str],
+        done: impl FnOnce(&mut App, Result<Printed, Problem>, &mut Tx) + Send + 'static,
+    ) {
+        self.ask(args, Cli::print, done);
+    }
+
+    fn ask<T: Send + 'static>(
+        &self,
+        args: &[&str],
+        run: fn(&Cli, &[&str]) -> Result<T, Problem>,
+        done: impl FnOnce(&mut App, Result<T, Problem>, &mut Tx) + Send + 'static,
+    ) {
         let Some(cli) = self.cli.clone() else {
             return;
         };
@@ -136,7 +157,7 @@ impl App {
         let args: Vec<String> = args.iter().map(ToString::to_string).collect();
         let work = move || {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let result = cli.read(&args);
+            let result = run(&cli, &args);
             ui.send(move |app, tx| {
                 if app.turn == turn {
                     done(app, result, tx);
@@ -155,6 +176,13 @@ impl App {
     pub fn open(&mut self, screen: Screen) {
         self.screen = screen;
         screen.load(self);
+    }
+
+    /// The window has the focus again. What was done in a terminal meanwhile is not reported.
+    pub fn came_back(&mut self) {
+        if std::mem::take(&mut self.left) {
+            self.changed();
+        }
     }
 
     /// A command has ended: everything may have changed.
@@ -255,6 +283,7 @@ impl App {
     }
 
     fn launch(&mut self, launch: Launch) {
+        self.left = true;
         // Made-up dungeons never open a terminal.
         #[cfg(any(test, feature = "tooling"))]
         if matches!(self.cli, Some(Cli::Fake(_))) {
@@ -284,6 +313,9 @@ impl App {
                     self.jobs.listed(computer, &list);
                 }
                 (self.list, self.ready, self.unreadable) = (list, true, None);
+                if self.screen == Screen::Dungeons {
+                    dungeons::list_read(self);
+                }
             }
             Err(problem) => {
                 // Logins that fail again and again can lock the user out there.
@@ -437,7 +469,12 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         .flat_main(true)
         .reduced_motion(cx.is_reduced_motion())
         .build(k);
-    rune_kit::root(shell, layer)
+    let root = rune_kit::root(shell, layer);
+    root.on_window_focus(|app: &mut App, focused, _: &mut Tx| {
+        if focused {
+            app.came_back();
+        }
+    })
 }
 
 fn spec() -> AppSpec<App> {

@@ -8,7 +8,7 @@ use rune::{El, ScrollSpec, Tx, col, row, text};
 use rune_kit::{Callout, Kit, ScrollBar, Spinner};
 
 use crate::app::App;
-use crate::cli::{End, Event, Kind, Problem, Question, Running};
+use crate::cli::{End, Event, Kind, Printed, Problem, Question, Running};
 use crate::computers::Computer;
 use crate::dungeon::Dungeon;
 use crate::look::{HAIR, INSET, NEAR};
@@ -20,6 +20,7 @@ pub const GENERAL: &str = "";
 const MAX_LINES: usize = 1000;
 
 /// A command to run, and how to call it.
+#[derive(Clone)]
 pub struct Task {
     /// The dungeon, or [`GENERAL`].
     pub about: String,
@@ -31,6 +32,15 @@ pub struct Task {
     pub doing: String,
     /// "Restarted work."
     pub done: String,
+}
+
+/// What else to do once a task is done.
+#[derive(Clone, Copy, Default)]
+pub struct Then {
+    /// Show what Dungeon said since its last question: it has more to tell than `done`.
+    pub tells: bool,
+    /// Gets what it printed, unless the user has chosen another computer.
+    pub run: Option<fn(&mut App, &str, Printed)>,
 }
 
 pub struct Job {
@@ -48,6 +58,9 @@ pub struct Job {
     refused: bool,
     details: bool,
     running: Option<Running>,
+    then: Then,
+    /// Everything it printed, by where, for `then.run`.
+    printed: Printed,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -101,8 +114,20 @@ pub fn is_working(app: &App, about: &str) -> bool {
     of(app, about).is_some_and(|job| job.state == State::Working)
 }
 
+/// Forget how the job about `about` ended.
+pub fn close(app: &mut App, about: &str) {
+    if let Some(computer) = app.computers.chosen().cloned() {
+        app.jobs.0.remove(&(computer, about.to_owned()));
+    }
+}
+
 /// Run `task` on the chosen computer, unless that dungeon already has one at work.
 pub fn start(app: &mut App, task: Task, tx: &mut Tx) {
+    start_then(app, task, Then::default(), tx);
+}
+
+/// [`start`], for a task whose answer matters too.
+pub fn start_then(app: &mut App, task: Task, then: Then, tx: &mut Tx) {
     let (Some(computer), Some(cli)) = (app.computers.chosen().cloned(), app.cli.clone()) else {
         return;
     };
@@ -137,6 +162,8 @@ pub fn start(app: &mut App, task: Task, tx: &mut Tx) {
         refused: false,
         details: false,
         running,
+        then,
+        printed: Printed::default(),
     };
     app.jobs.0.insert(key, job);
     tx.wake_at(tx.clock() + 1.0);
@@ -147,12 +174,32 @@ fn receive(app: &mut App, key: &Key, event: Event) {
         return;
     };
     match event {
-        Event::Line(line) => job.line(ui::clean(&line)),
+        Event::Line(line) => {
+            if job.then.run.is_some() {
+                job.printed.err.push_str(&line);
+                job.printed.err.push('\n');
+            }
+            job.line(ui::clean(&line));
+        }
+        Event::Output(line) => {
+            if job.then.run.is_some() {
+                job.printed.out.push_str(&line);
+                job.printed.out.push('\n');
+            }
+            job.line(ui::clean(&line));
+        }
         Event::Question(question) => job.question = Some(question),
         Event::Ended(end) => {
             job.end(end);
+            let printed = std::mem::take(&mut job.printed);
+            let run = job.then.run.filter(|_| job.state == State::Done);
             // Also after a no: a change can be saved by then, waiting for a restart.
             app.changed();
+            if let Some(run) = run
+                && app.computers.chosen() == Some(&key.0)
+            {
+                run(app, &key.1, printed);
+            }
         }
     }
 }
@@ -179,6 +226,11 @@ fn is_step(line: &str) -> bool {
 }
 
 impl Job {
+    /// It failed after it had done what was agreed to: `apply` with files that it leaves alone.
+    fn did_something(&self) -> bool {
+        self.recent.iter().any(|line| line.starts_with("[ok] "))
+    }
+
     fn line(&mut self, line: String) {
         if !line.trim().is_empty() {
             self.progress = line.trim().to_owned();
@@ -212,18 +264,26 @@ impl Job {
 pub fn panel(app: &App, k: &Kit, about: &str) -> Option<El> {
     let job = of(app, about)?;
     let name = about.to_owned();
-    let close = move |app: &mut App| {
-        if let Some(computer) = app.computers.chosen().cloned() {
-            app.jobs.0.remove(&(computer, name.clone()));
-        }
-    };
+    let close = move |app: &mut App| close(app, &name);
     let ended = |callout: Callout| callout.wrap_anywhere().on_close(close).build(k);
     let panel = match &job.state {
         State::Working => working(k, job, about),
-        State::Done => ended(Callout::success().title(ui::line(&job.done))).role("status"),
+        State::Done => {
+            let mut callout = Callout::success().title(ui::line(&job.done));
+            if job.then.tells {
+                callout = callout.description(job.recent.join("\n").trim());
+            }
+            ended(callout).role("status")
+        }
         State::Refused(said) => {
             let callout = Callout::neutral().title("You said no");
             ended(callout.description(ui::clean(said))).role("status")
+        }
+        State::Failed(Problem::Said(_)) if job.did_something() => {
+            let title = format!("This worked only in part: {}", lower(&job.doing));
+            let log: Vec<&str> = job.log.iter().map(String::as_str).collect();
+            let callout = Callout::warning().title(ui::line(&title)).role("alert");
+            ended(callout.description(log.join("\n").trim()))
         }
         State::Failed(problem) => {
             let title = format!("This did not work: {}", lower(&job.doing));
@@ -418,7 +478,7 @@ mod tests {
         let ran: Vec<&str> = ran.iter().map(String::as_str).collect();
         let changes: Vec<&str> = ran
             .into_iter()
-            .filter(|args| !args.starts_with("list"))
+            .filter(|args| !args.ends_with("--json"))
             .collect();
         let wanted = [
             "--dungeon=work reload",
@@ -443,6 +503,24 @@ mod tests {
         settle(&mut second);
         let state = &of(&second.state, "work").unwrap().state;
         assert!(matches!(state, State::Refused(_)), "{state:?}");
+    }
+
+    #[test]
+    fn a_failure_after_something_was_done_is_told_as_such() {
+        let mut script = lines(&["C\tnotes.md\t(changed in both)"]);
+        script.push(Reply::Ask(Kind::Confirm, "apply 1 change"));
+        script.extend(lines(&["[ok] Done: 1 file written."]));
+        let mut runtime = runtime(app(Fake::new().on("reload", script, 1)));
+        runtime.update(|app, tx| start(app, task("work"), tx));
+        settle(&mut runtime);
+        runtime.click("question-agree");
+        settle(&mut runtime);
+        let shown = says(&runtime);
+        assert!(shown.contains("This worked only in part"), "{shown}");
+        assert!(
+            shown.contains("notes.md") && shown.contains("Done: 1 file"),
+            "{shown}"
+        );
     }
 
     #[test]

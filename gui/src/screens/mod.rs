@@ -38,16 +38,17 @@ impl Screen {
 
     /// Read what it shows besides the list of dungeons, with `App::read`. This runs when it
     /// is opened and after each command.
-    pub fn load(self, _app: &mut App) {
+    pub fn load(self, app: &mut App) {
         match self {
-            Self::Dungeons | Self::Create | Self::Updates | Self::Settings | Self::Computers => {}
+            Self::Dungeons => dungeons::load(app),
+            Self::Create | Self::Updates | Self::Settings | Self::Computers => {}
         }
     }
 
     /// Dialogs and menus go on `layer`.
-    pub fn view(self, app: &App, k: &Kit, _layer: &mut Vec<El>) -> El {
+    pub fn view(self, app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         match self {
-            Self::Dungeons => dungeons::view(app, k),
+            Self::Dungeons => dungeons::view(app, k, layer),
             Self::Create => create::view(app, k),
             Self::Updates => updates::view(app, k),
             Self::Settings => settings::view(app, k),
@@ -88,6 +89,36 @@ pub const SCENES: &[Scene] = &[
     }),
     ("failed", |app| {
         dungeons::scene(app, dungeons::Scene::Failed)
+    }),
+    ("older-dungeon", |app| {
+        dungeons::scene(app, dungeons::Scene::Older)
+    }),
+    ("dungeon-menu", |app| {
+        dungeons::scene(app, dungeons::Scene::Menu)
+    }),
+    ("dungeon-share", |app| {
+        dungeons::scene(app, dungeons::Scene::Share)
+    }),
+    ("dungeon-changes", |app| {
+        dungeons::scene(app, dungeons::Scene::Changes)
+    }),
+    ("dungeon-agents", |app| {
+        dungeons::scene(app, dungeons::Scene::Agents)
+    }),
+    ("dungeon-connect", |app| {
+        dungeons::scene(app, dungeons::Scene::Connect)
+    }),
+    ("dungeon-connect-remote", |app| {
+        dungeons::scene(app, dungeons::Scene::ConnectRemote)
+    }),
+    ("dungeon-details", |app| {
+        dungeons::scene(app, dungeons::Scene::Details)
+    }),
+    ("dungeon-stopped", |app| {
+        dungeons::scene(app, dungeons::Scene::Stopped)
+    }),
+    ("dungeon-wrong", |app| {
+        dungeons::scene(app, dungeons::Scene::Wrong)
     }),
     ("create", |app| on(app, Screen::Create)),
     ("updates", |app| on(app, Screen::Updates)),
