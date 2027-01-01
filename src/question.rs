@@ -1,31 +1,45 @@
 //! Questions for another program, such as the desktop app, instead of a terminal.
 //!
-//! With the hidden `--ask-json`, a question is one line on standard error: the byte 0x1E,
-//! then `{"ask":"confirm"|"loss","prompt":"Type y to share it: ","action":"share it"}`.
-//! What Dungeon printed before it says what the question is about. The answer is one line
-//! on standard input: `yes`, or anything else to refuse. So does closing it.
+//! With the hidden `--ask TOKEN`, a question is one line on standard error:
+//!
+//! `{"ask":"TOKEN","id":1,"kind":"confirm","action":"share it","prompt":"Type y to share it: "}`
+//!
+//! What Dungeon printed before it says what the question is about. `kind` is `loss` when
+//! work stops or something is deleted. The answer is one line on standard input: the id and
+//! `yes`. Anything else refuses, and so does closing it.
+//!
+//! The token is new for each command, so that output of an agent's installer, which Dungeon
+//! may repeat, cannot pass for a question. The id keeps `yes |` from agreeing to anything.
 //! The same questions are asked as on a terminal; this answers none of them.
 
 use crate::Result;
-use std::io::Write;
 #[cfg(unix)]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// For `dungeon.exe`, which asks before it has parsed anything.
 #[cfg(any(windows, test))]
-pub(crate) const FLAG: &str = "--ask-json";
+pub(crate) const FLAG: &str = "--ask";
 
 #[cfg(unix)]
-static ON: AtomicBool = AtomicBool::new(false);
+static TOKEN: OnceLock<String> = OnceLock::new();
 
 #[cfg(unix)]
-pub(crate) fn init(on: bool) {
-    ON.store(on, Ordering::Relaxed);
+pub(crate) fn init(token: Option<String>) -> Result<()> {
+    if let Some(token) = token {
+        if token.len() < 16 || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err(crate::Error::new(
+                "--ask needs at least 16 random letters and digits",
+            ));
+        }
+        let _ = TOKEN.set(token);
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
-pub(crate) fn on() -> bool {
-    ON.load(Ordering::Relaxed)
+pub(crate) fn token() -> Option<&'static str> {
+    TOKEN.get().map(String::as_str)
 }
 
 /// Whether someone can answer `confirm` and `confirm_loss`. Other questions, such as
@@ -33,25 +47,38 @@ pub(crate) fn on() -> bool {
 #[cfg(unix)]
 pub(crate) fn possible() -> bool {
     use std::io::IsTerminal;
-    on() || std::io::stdin().is_terminal()
+    token().is_some() || std::io::stdin().is_terminal()
 }
 
-/// Ask the program that started this one. `loss`: work stops or something is deleted.
-pub(crate) fn ask(loss: bool, prompt: &str) -> Result<bool> {
+/// Keep a program that Dungeon starts from reading an answer meant for Dungeon.
+#[cfg(unix)]
+pub(crate) fn keep_answers(command: &mut std::process::Command) -> &mut std::process::Command {
+    if token().is_some() {
+        command.stdin(std::process::Stdio::null());
+    }
+    command
+}
+
+pub(crate) fn ask(token: &str, loss: bool, prompt: &str) -> Result<bool> {
+    use std::io::Write;
+    static ASKED: AtomicU32 = AtomicU32::new(0);
+    let id = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
     let mut line = serde_json::to_vec(&serde_json::json!({
-        "ask": if loss { "loss" } else { "confirm" },
-        "prompt": prompt,
+        "ask": token,
+        "id": id,
+        "kind": if loss { "loss" } else { "confirm" },
         "action": action(prompt),
+        "prompt": prompt,
     }))?;
-    line.insert(0, 0x1e);
     line.push(b'\n');
-    // In one piece, and no error if nobody reads it: then nobody answers either.
-    let mut out = std::io::stderr().lock();
-    let _ = out.write_all(&line).and_then(|()| out.flush());
-    drop(out);
+    {
+        // In one piece. If nobody reads it, nobody answers either.
+        let mut out = std::io::stderr().lock();
+        let _ = out.write_all(&line).and_then(|()| out.flush());
+    }
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer)?;
-    Ok(answer.trim() == "yes")
+    Ok(answer.trim() == format!("{id} yes"))
 }
 
 /// What agreeing does, for a button: `Type y to share it: ` is `share it`.

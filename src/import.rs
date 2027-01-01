@@ -360,8 +360,8 @@ fn read_with_mode(root: &Path, rel: &Path) -> Result<(Vec<u8>, bool)> {
 
 /// Ask before going on. `y` or `yes` agrees; anything else does not.
 pub(crate) fn confirm(prompt: &str) -> Result<bool> {
-    if question::on() {
-        return question::ask(false, prompt);
+    if let Some(token) = question::token() {
+        return question::ask(token, false, prompt);
     }
     let answer = answer(prompt)?;
     Ok(["y", "yes"].contains(&answer.as_str()))
@@ -369,8 +369,8 @@ pub(crate) fn confirm(prompt: &str) -> Result<bool> {
 
 /// Ask before work is stopped or something is deleted, which takes the whole word.
 pub(crate) fn confirm_loss(prompt: &str) -> Result<bool> {
-    if question::on() {
-        return question::ask(true, prompt);
+    if let Some(token) = question::token() {
+        return question::ask(token, true, prompt);
     }
     loop {
         match answer(prompt)?.as_str() {

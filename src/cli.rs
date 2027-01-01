@@ -50,7 +50,7 @@ pub(crate) fn run() -> Result<i32> {
         return completion(shell);
     }
     ui::init(cli.verbose);
-    question::init(cli.ask_json);
+    question::init(cli.ask)?;
     if let Some(Cmd::Config {
         change: Some(ConfigCmd::Edit),
     }) = &cli.command
@@ -64,6 +64,9 @@ pub(crate) fn run() -> Result<i32> {
     let _ = IMPLICIT.set(implicit);
     crate::env::validate_name(&name)?;
     let Some(command) = cli.command else {
+        if question::token().is_some() {
+            return Err(Error::new("opening an agent needs a terminal"));
+        }
         return open(
             &name,
             cli.harness,
@@ -509,6 +512,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
                 .arg("--remote")
                 .arg(format!("ssh-remote+{}", ssh::name(env)))
                 .arg(path.unwrap_or(cwd))
+                .stdin(std::process::Stdio::null())
                 .status()?;
             ui::say(&setup);
             Ok(crate::engine::exit_code(status))

@@ -240,7 +240,8 @@ digest label and require an explicit `reload`, `share` or `unshare`. `dungeon` c
 after describing what changed and receiving a typed answer or `--yes`. The description always
 names the folders agents can edit, and the SSH port when it changes, and shows any other changed
 container option as it is; `--verbose` shows the raw create arguments. If work is running in the guest, stopping it always needs the
-whole word `yes`, typed on a terminal. So does deleting a dungeon or a safe copy, unless `--yes`
+whole word `yes`, typed on a terminal, or its own button in the optional desktop app, where the
+default is to cancel. So does deleting a dungeon or a safe copy, unless `--yes`
 is given. For everything else `y` is enough. The list of running work comes from guest processes and
 OpenCode's own API, so a guest can misreport it. Dungeon records those arguments in the private environment
 directory at creation. For a container created before that record existed

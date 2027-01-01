@@ -143,6 +143,8 @@ pub fn ssh_name(name: &str) -> String {
     }
 }
 
+pub const ASK_TOKEN: &str = "synthetic0123456789";
+
 pub struct Fixture {
     _root: tempfile::TempDir,
     pub root: PathBuf,
@@ -258,7 +260,7 @@ impl Fixture {
     pub fn ask_json(&self, args: &[&str], answers: &str) -> (bool, String) {
         use std::io::Write;
         let mut child = self
-            .command(&[&["--ask-json"], args].concat(), "work/app", &[])
+            .command(&[&["--ask", ASK_TOKEN], args].concat(), "work/app", &[])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())

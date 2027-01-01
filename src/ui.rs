@@ -430,7 +430,7 @@ pub(crate) fn run(command: &mut Command, task: Task<'_>) -> Result<ExitStatus> {
         eprintln!("{} ...", task.running);
     }
     if verbose() {
-        let status = command.status()?;
+        let status = crate::question::keep_answers(command).status()?;
         finish(&task, status, None, start);
         return Ok(status);
     }
@@ -450,7 +450,11 @@ pub(crate) fn run(command: &mut Command, task: Task<'_>) -> Result<ExitStatus> {
             reader.read_to_end(&mut pending)?;
             if let Some(end) = pending.iter().rposition(|b| *b == b'\n') {
                 for line in String::from_utf8_lossy(&pending[..end]).lines() {
-                    step = build_step(line).or(step);
+                    let next = build_step(line).or(step);
+                    if next != step && crate::question::token().is_some() {
+                        eprintln!("{}", detail(next, start));
+                    }
+                    step = next;
                 }
                 pending.drain(..=end);
             }

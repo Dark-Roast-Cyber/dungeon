@@ -57,7 +57,10 @@ pub(crate) fn missing(engine: Engine) -> Option<Vec<String>> {
 
 pub(crate) fn enable(steps: &[String]) -> Result<()> {
     for step in steps {
-        if !Command::new("sh").args(["-c", step]).status()?.success() {
+        if !crate::question::keep_answers(Command::new("sh").args(["-c", step]))
+            .status()?
+            .success()
+        {
             return Err(Error::new(format!("this failed: {step}")));
         }
     }

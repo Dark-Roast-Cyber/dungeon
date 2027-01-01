@@ -359,11 +359,9 @@ impl<'a> Guest<'a> {
             // Inherited stdio: the engine draws its own pull progress and may
             // need the terminal to resolve a short image name.
             ui::section("Image pull");
-            let status = self
-                .engine
-                .command()
-                .args(["pull", &self.image()?])
-                .status()?;
+            let mut pull = self.engine.command();
+            pull.args(["pull", &self.image()?]);
+            let status = crate::question::keep_answers(&mut pull).status()?;
             return if status.success() {
                 Ok(())
             } else {

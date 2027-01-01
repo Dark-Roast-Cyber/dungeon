@@ -242,6 +242,9 @@ impl Front {
             let status = self
                 .wsl(&["--install", "--distribution", SYSTEM, "--name", DISTRO])
                 .args(["--no-launch", "--version", "2"])
+                // Answers are for Dungeon, and its output is for whoever started it.
+                .stdin(Stdio::null())
+                .stdout(std::io::stderr())
                 .status()?;
             if !status.success() {
                 return Err(Error::new(
@@ -259,6 +262,7 @@ impl Front {
         self.install(&program, &wanted)?;
         // Its settings, such as systemd, apply from the next start.
         self.wsl(&["--terminate", DISTRO])
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .status()?;
         eprintln!("[ok] Dungeon is set up.");
@@ -310,8 +314,8 @@ impl Front {
             return Ok(());
         }
         const QUESTION: &str = "Type y to set it up: ";
-        if own().any(|arg| arg == question::FLAG) {
-            return match question::ask(false, QUESTION)? {
+        if let Some(token) = own().skip_while(|arg| *arg != question::FLAG).nth(1) {
+            return match question::ask(token, false, QUESTION)? {
                 true => Ok(()),
                 false => Err(Error::new("cancelled; nothing changed")),
             };

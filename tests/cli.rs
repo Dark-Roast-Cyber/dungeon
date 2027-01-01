@@ -3507,21 +3507,21 @@ fn another_program_gets_the_same_questions_and_only_yes_agrees() {
     f.ok(&["init", "--project", &f.work("app")]);
     let question = |text: &str| -> Vec<serde_json::Value> {
         text.lines()
-            .filter_map(|line| line.strip_prefix('\u{1e}'))
-            .map(|line| serde_json::from_str(line).unwrap())
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .filter(|asked: &serde_json::Value| asked["ask"] == support::ASK_TOKEN)
             .collect()
     };
-    for refusal in ["", "\n", "y\n", "no\n"] {
+    for refusal in ["", "\n", "1 y\n", "yes\nyes\n", "2 yes\n"] {
         let (ok, text) = f.ask_json(&["share", &lib], refusal);
         assert!(!ok, "{refusal:?}: {text}");
         let asked = question(&text);
         assert_eq!(asked.len(), 1, "{text}");
-        assert_eq!(asked[0]["ask"], "confirm");
+        assert_eq!(asked[0]["kind"], "confirm");
         assert_eq!(asked[0]["action"], "share it");
         assert!(text.contains("Agents edit your real files there"), "{text}");
     }
     assert!(!f.ok(&["list"]).contains("work/lib"));
-    let (ok, text) = f.ask_json(&["share", &lib], "yes\n");
+    let (ok, text) = f.ask_json(&["share", &lib], "1 yes\n");
     assert!(ok && f.ok(&["list"]).contains("work/lib"), "{text}");
 
     // `--yes` leaves the question about running work, as on a terminal.
@@ -3529,11 +3529,13 @@ fn another_program_gets_the_same_questions_and_only_yes_agrees() {
     fs::write(f.fake.join("sessions"), "143 0 pts/0 01:02 claude\n").unwrap();
     let (ok, text) = f.ask_json(&["reload", "--yes"], "\n");
     assert!(!ok && text.contains("cancelled"), "{text}");
-    assert_eq!(question(&text)[0]["ask"], "loss");
-    let (ok, text) = f.ask_json(&["reload", "--yes"], "yes\n");
+    assert_eq!(question(&text)[0]["kind"], "loss");
+    let (ok, text) = f.ask_json(&["reload", "--yes"], "1 yes\n");
     assert!(ok, "{text}");
 
-    let (ok, text) = f.ask_json(&["destroy"], "y\n");
-    assert!(!ok && question(&text)[0]["ask"] == "loss", "{text}");
-    assert!(f.ask_json(&["destroy"], "yes\n").0);
+    let (ok, text) = f.ask_json(&["destroy"], "1 y\n");
+    assert!(!ok && question(&text)[0]["kind"] == "loss", "{text}");
+    assert!(f.ask_json(&["destroy"], "1 yes\n").0);
+    let out = f.run(&["--ask", support::ASK_TOKEN]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("needs a terminal"));
 }
