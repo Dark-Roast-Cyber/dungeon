@@ -11,11 +11,11 @@ dungeon share ~/notes   # Share another folder with it
 dungeon -d work         # Use a separate home, login, and SSH key
 ```
 
-**[Linux preview](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.2)** · [Security boundary](SECURITY.md) · [Documentation](docs/README.md) · [Agent Archaeology](https://agentarchaeology.ai/)
+**[Linux preview](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.3)** · [Security boundary](SECURITY.md) · [Documentation](docs/README.md) · [Agent Archaeology](https://agentarchaeology.ai/)
 
 ## Install
 
-Dungeon 0.4.2 is a [Linux engineering preview](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.2)
+Dungeon 0.4.3 is a [Linux engineering preview](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.3)
 (a GitHub prerelease). Dungeons need a Linux host with:
 
 - your normal, non-root user;
@@ -37,7 +37,7 @@ To read the script first, or to pick a version:
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scripts/install.sh
 less install.sh
-DUNGEON_VERSION=0.4.2 sh install.sh
+DUNGEON_VERSION=0.4.3 sh install.sh
 ```
 
 **Windows 11** support is new; see [Windows](docs/guide.md#windows). **macOS** is
