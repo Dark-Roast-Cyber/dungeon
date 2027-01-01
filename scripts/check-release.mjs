@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 // Build-time distribution metadata only; this is not part of the Dungeon runtime.
 try {
@@ -13,6 +13,17 @@ try {
   const locked = readFileSync("Cargo.lock", "utf8")
     .match(/^\[\[package\]\]\nname = "agent-dungeon"\nversion = "([^"]+)"/m)?.[1];
   if (locked !== version) throw new Error(`Cargo.lock: ${locked} != ${version}`);
+
+  // The desktop app is released with the CLI and installed as a matching pair.
+  if (existsSync("gui/Cargo.toml")) {
+    for (const [file, pattern] of [
+      ["gui/Cargo.toml", /^version = "([^"]+)"/m],
+      ["gui/Cargo.lock", /^\[\[package\]\]\nname = "dungeon-gui"\nversion = "([^"]+)"/m],
+    ]) {
+      const found = readFileSync(file, "utf8").match(pattern)?.[1];
+      if (found !== version) throw new Error(`${file}: ${found} != ${version}`);
+    }
+  }
 
   const launcher = JSON.parse(readFileSync("npm/launcher/package.json", "utf8"));
   if (launcher.version !== version) {

@@ -218,7 +218,7 @@ pub(super) enum Cmd {
                       \x20 dungeon update                  everything: agents, image, restart\n\
                       \x20 dungeon update agent            only the agents, without a restart\n\
                       \x20 dungeon update agent codex      add or update one agent\n\
-                      \x20 dungeon update self             Dungeon itself, if built from source\n\
+                      \x20 dungeon update self             Dungeon itself, and its desktop app\n\
                       \x20 dungeon update --check          only look for new versions, of everything"
     )]
     Update {
@@ -558,7 +558,7 @@ pub(super) enum UpdateCmd {
     },
     /// Rebuild only the system image and restart
     System,
-    /// Rebuild the Dungeon CLI from the checkout it was installed from
+    /// Update Dungeon itself, and its desktop app if you have it
     #[command(name = "self")]
     Cli,
 }

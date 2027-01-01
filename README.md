@@ -29,8 +29,18 @@ curl -fsSL https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scrip
 ```
 
 This installs the newest release as `~/.local/bin/dungeon`, without `sudo`, after checking it
-against the release's checksums. It tells you if Podman or SSH is missing. Run the same line again
-to upgrade.
+against the release's checksums. It tells you if Podman or SSH is missing. To upgrade, run
+`dungeon update self` or the same line again.
+
+**Optional desktop app:** to also get a window for your dungeons, in your application menu:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scripts/install.sh | sh -s -- --gui
+```
+
+`dungeon` never needs the app. Later upgrades keep both at the same version, and `--remove-gui` in
+place of `--gui` removes only the app. For Windows and macOS it is a separate file in the release.
+See [the desktop app](docs/distribution.md#desktop-app).
 
 To read the script first, or to pick a version:
 
@@ -49,10 +59,10 @@ from a Mac to a dungeon on another computer works.
 ```sh
 git clone https://github.com/Dark-Roast-Cyber/dungeon.git
 cd dungeon
-./scripts/install-local.sh
+./scripts/install-local.sh          # add --gui for the desktop app
 ```
 
-Update a source install with `dungeon update self`. Either way, make sure `~/.local/bin` is on your
+`dungeon update self` rebuilds from that checkout. Either way, make sure `~/.local/bin` is on your
 `PATH`, for example `export PATH="$HOME/.local/bin:$PATH"`.
 
 This preview replaces OpenShell. It doesn’t migrate old configurations or
@@ -147,7 +157,7 @@ shows whether this is on.
 | Update the agents and the system | `dungeon update` |
 | See what can be updated | `dungeon update --check` |
 | Update only the agents | `dungeon update agent` |
-| Rebuild the CLI from your local checkout | `dungeon update self` |
+| Update Dungeon itself | `dungeon update self` |
 
 Use `-d work` to target a named dungeon, for example `dungeon -d work status`.
 Run `dungeon help --all` for the full command list.

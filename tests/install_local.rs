@@ -41,8 +41,10 @@ impl Fixture {
  printf '%s\n' "$*" >> "$HOME/cargo-calls"
  test ! -e "$HOME/fail-build" || exit 17
  mkdir -p target/release
-printf '#!/bin/sh\nprintf "dungeon 0.0.2\\n"\n' > target/release/dungeon
-chmod 755 target/release/dungeon
+ name=dungeon
+ case "$PWD" in */gui) name=dungeon-gui; test ! -e "$HOME/fail-gui" || exit 17 ;; esac
+ printf '#!/bin/sh\nprintf "%s 0.0.2\\n"\n%s\n' "$name" "$(cat "$HOME/extra" 2>/dev/null)" > "target/release/$name"
+ chmod 755 "target/release/$name"
 "#,
         );
         Self {
@@ -160,4 +162,57 @@ fn replacement_and_symlink_targets_require_operator_action() {
     std::os::unix::fs::symlink(&sentinel, &target).unwrap();
     assert!(!f.run(&["--bin-dir", bin_arg, "--replace"]).status.success());
     assert_eq!(fs::read(&sentinel).unwrap(), b"unchanged");
+}
+
+#[test]
+fn the_app_is_built_when_asked_for_and_from_then_on() {
+    let f = Fixture::new();
+    let out = f.run(&["--gui"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("has no desktop app"));
+    assert!(!f.home.join("cargo-calls").exists());
+
+    let assets = f.checkout.join("gui/assets");
+    fs::create_dir_all(&assets).unwrap();
+    fs::write(f.checkout.join("gui/Cargo.toml"), "").unwrap();
+    fs::write(assets.join("icon.svg"), "<svg/>").unwrap();
+    let entry = "io.darkroastcyber.dungeon.desktop";
+    fs::write(assets.join(entry), "[Desktop Entry]\nExec=dungeon-gui\n").unwrap();
+    let app = f.home.join(".local/bin/dungeon-gui");
+    assert!(f.run(&[]).status.success());
+    assert!(!app.exists());
+
+    let out = f.run(&["--gui"]);
+    assert!(out.status.success(), "{out:?}");
+    let menu = f.home.join(".local/share/applications").join(entry);
+    let text = format!("[Desktop Entry]\nExec=\"{}\"\n", app.display());
+    assert_eq!(fs::read_to_string(menu).unwrap(), text);
+
+    // Both are replaced, or neither.
+    fs::write(f.home.join("extra"), "# newer").unwrap();
+    let newer = |name: &str| {
+        let installed = fs::read_to_string(app.with_file_name(name)).unwrap();
+        installed.contains("# newer")
+    };
+    let out = f.run(&[]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--replace"));
+    fs::write(f.home.join("fail-gui"), "").unwrap();
+    assert!(!f.run(&["--replace"]).status.success());
+    assert!(!newer("dungeon") && !newer("dungeon-gui"));
+    fs::remove_file(f.home.join("fail-gui")).unwrap();
+    let out = f.run(&["--replace"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(newer("dungeon") && newer("dungeon-gui"));
+    for file in fs::read_dir(f.home.join(".local/bin")).unwrap() {
+        let name = file.unwrap().file_name().into_string().unwrap();
+        assert!(!name.starts_with('.'), "{name} was left behind");
+    }
+
+    // One from a release stays until `--gui` says otherwise.
+    fs::write(app.with_extension("install"), "release\n").unwrap();
+    fs::write(&app, "from a release").unwrap();
+    let out = f.run(&["--replace"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("from a release"));
+    assert_eq!(fs::read_to_string(&app).unwrap(), "from a release");
+    assert!(f.run(&["--gui", "--replace"]).status.success());
+    assert!(newer("dungeon-gui"));
 }
