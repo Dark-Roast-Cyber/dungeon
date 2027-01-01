@@ -37,7 +37,7 @@ type Script = (&'static str, Vec<Reply>, i32);
 pub struct Fake {
     list: Mutex<Result<String, Problem>>,
     scripts: Vec<Script>,
-    answers: Vec<(&'static str, String)>,
+    answers: Mutex<Vec<(&'static str, Result<String, Problem>)>>,
     ran: Mutex<Vec<String>>,
 }
 
@@ -46,7 +46,7 @@ impl Fake {
         Self {
             list: Mutex::new(Ok(LIST.into())),
             scripts: Vec::new(),
-            answers: Vec::new(),
+            answers: Mutex::default(),
             ran: Mutex::default(),
         }
     }
@@ -59,10 +59,26 @@ impl Fake {
     }
 
     /// A read whose arguments contain `words`, such as "status --json", answers `json`.
-    #[allow(dead_code, reason = "for screens that read more than the list")]
-    pub fn answers(mut self, words: &'static str, json: &str) -> Self {
-        self.answers.push((words, json.into()));
+    pub fn answers(self, words: &'static str, json: &str) -> Self {
+        self.set_answer(words, json);
         self
+    }
+
+    /// A read whose arguments contain `words` fails.
+    pub fn refuses(self, words: &'static str, problem: Problem) -> Self {
+        self.set(words, Err(problem));
+        self
+    }
+
+    /// The same from now on.
+    pub fn set_answer(&self, words: &'static str, json: &str) {
+        self.set(words, Ok(json.into()));
+    }
+
+    fn set(&self, words: &'static str, answer: Result<String, Problem>) {
+        let mut answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        answers.retain(|(other, _)| *other != words);
+        answers.push((words, answer));
     }
 
     /// What `list --json` says from now on.
@@ -82,11 +98,12 @@ impl Fake {
             let list = self.list.lock().unwrap_or_else(PoisonError::into_inner);
             return list.clone();
         }
-        let mut answers = self.answers.iter();
-        let found = answers.find(|(words, _)| args.contains(words));
-        found
-            .map(|(_, json)| json.clone())
-            .ok_or_else(|| Problem::Said(format!("The fake has no answer to {args}")))
+        let answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = answers.iter().find(|(words, _)| args.contains(words));
+        found.map_or_else(
+            || Err(Problem::Said(format!("The fake has no answer to {args}"))),
+            |(_, answer)| answer.clone(),
+        )
     }
 
     pub fn start(&self, args: &[String], report: impl Fn(Event) + 'static) -> Running {

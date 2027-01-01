@@ -90,7 +90,7 @@ fn start(app: &mut App, name: &str, tx: &mut Tx) {
     );
 }
 
-fn restart(app: &mut App, name: &str, tx: &mut Tx) {
+pub fn restart(app: &mut App, name: &str, tx: &mut Tx) {
     let verb = ["Restart", "Restarting", "Restarted"];
     job::start(app, task(name, &["reload"], verb), tx);
 }

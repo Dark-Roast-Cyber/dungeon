@@ -16,7 +16,7 @@ use crate::computers::{Computer, Computers, Host};
 use crate::dungeon::Dungeon;
 use crate::job::{self, Jobs};
 use crate::look::{self, INSET, NEAR, SIDEBAR_ROW};
-use crate::screens::{Screen, computers, create, dungeons};
+use crate::screens::{Screen, computers, create, dungeons, settings};
 use crate::terminal::Launch;
 use crate::ui::{self, Confirm};
 
@@ -68,6 +68,7 @@ pub struct App {
     pub dungeons: dungeons::State,
     pub create: create::State,
     pub adding: computers::State,
+    pub settings: settings::State,
 
     ui: Ui,
     received: Receiver<Apply>,
@@ -102,6 +103,7 @@ impl App {
             dungeons: dungeons::State::default(),
             create: create::State::default(),
             adding: computers::State::default(),
+            settings: settings::State::default(),
             ui: Ui { sender, waker },
             received,
             reading: false,
@@ -173,10 +175,10 @@ impl App {
         self.computers.look_again();
         #[cfg(any(test, feature = "tooling"))]
         if matches!(self.cli, Some(Cli::Fake(_))) {
-            return self.refresh();
+            return self.changed();
         }
         self.cli = self.computers.cli();
-        self.refresh();
+        self.changed();
     }
 
     /// Show the dungeons of the computer that is chosen now.
@@ -192,6 +194,7 @@ impl App {
         (self.list, self.ready, self.unreadable) = (Vec::new(), false, None);
         self.dungeons = dungeons::State::default();
         self.create = create::State::default();
+        self.settings.computer_changed();
         self.reading = false;
         self.refresh();
         self.open(Screen::Dungeons);
@@ -263,6 +266,14 @@ impl App {
         self.problem = crate::terminal::open(&launch).err();
     }
 
+    /// Take in what the made-up `dungeon` has answered so far, without a frame.
+    #[cfg(feature = "tooling")]
+    pub fn catch_up(&mut self) {
+        while let Ok(apply) = self.received.try_recv() {
+            apply(self, &mut Tx::default());
+        }
+    }
+
     #[cfg(test)]
     pub fn fake(&self) -> &crate::fake::Fake {
         match &self.cli {
@@ -292,6 +303,10 @@ impl App {
                 }
                 self.unreadable = Some(problem);
             }
+        }
+        // They can change in an editor or another window too.
+        if self.screen == Screen::Settings {
+            settings::load(self);
         }
     }
 }
@@ -326,7 +341,7 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
 
 /// Closing the window while a command works would break it off half-way.
 fn may_close(app: &mut App) -> bool {
-    let Some(doing) = app.jobs.working() else {
+    let Some(doing) = app.jobs.working().or(app.settings.working()) else {
         return true;
     };
     app.confirm = Some(Confirm {
@@ -338,6 +353,7 @@ fn may_close(app: &mut App) -> bool {
         refuse: "Keep open",
         run: Rc::new(|app, tx| {
             app.jobs = Jobs::default();
+            app.settings = settings::State::default();
             tx.quit();
         }),
     });
@@ -525,10 +541,15 @@ pub mod testing {
 
     /// Drawn once the list has been read.
     pub fn runtime(app: App) -> Runtime<App> {
+        tall(app, 1000.0)
+    }
+
+    /// [`runtime`] for a long page: a click needs its target in sight.
+    pub fn tall(app: App, height: f32) -> Runtime<App> {
         let env = Env::new(true, 1.0);
         let mut runtime = spec()
             .with_state(app)
-            .headless_runtime((1000.0, 1000.0), env);
+            .headless_runtime((1000.0, height), env);
         settle(&mut runtime);
         runtime
     }

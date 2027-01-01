@@ -3,9 +3,10 @@
 
 use std::rc::Rc;
 
-use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{El, ScrollSpec, Span, TextEdit, Tx, col, el, rich, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Callout, CopyButton, Dialog, Kit, ScrollBar, Spinner, Switch, TextInput,
+    Button, ButtonVariant, Callout, ControlSize, CopyButton, Dialog, Kit, ScrollBar, Spinner,
+    Switch, TextInput,
 };
 
 use crate::app::App;
@@ -45,8 +46,12 @@ pub fn misleads(c: char) -> bool {
         | 0xFFF0..=0xFFFB | 0xE0000..=0xE0FFF)
 }
 
-/// With a capital first letter.
+/// With a capital first letter, unless it starts with the name of a setting.
 pub fn sentence(text: &str) -> String {
+    let first = text.split_whitespace().next();
+    if first.is_some_and(|word| word.contains('_')) {
+        return text.into();
+    }
     let mut letters = text.chars();
     let first = letters.next().into_iter().flat_map(char::to_uppercase);
     first.chain(letters).collect()
@@ -119,11 +124,28 @@ pub fn prose(k: &Kit, words: impl Into<String>) -> El {
 
 /// Smaller words about what is above or beside them.
 pub fn note(k: &Kit, words: impl Into<String>) -> El {
-    let font = rune::TextStyle {
+    let words = text(words.into()).font(note_font(k));
+    words.color(k.c.text_faint).wrap()
+}
+
+fn note_font(k: &Kit) -> rune::TextStyle {
+    rune::TextStyle {
         line_height: k.ty.small.size * 1.4,
         ..k.ty.small
-    };
-    text(words.into()).font(font).color(k.c.text_faint).wrap()
+    }
+}
+
+/// A [`note`] with `code` in backticks, as Dungeon's explanations have it.
+pub fn words(k: &Kit, words: &str) -> El {
+    let (mut shown, mut code) = (String::new(), Vec::new());
+    for (at, part) in words.split('`').enumerate() {
+        let start = shown.len();
+        shown.push_str(part);
+        if at % 2 == 1 {
+            code.push(Span::new(start, shown.len()).mono().color(k.c.text_muted));
+        }
+    }
+    rich(shown, code).font(note_font(k)).color(k.c.text_faint)
 }
 
 /// A page with nothing to show: what this is, and what to do.
@@ -170,11 +192,25 @@ pub fn button(label: impl Into<String>, look: Look) -> Button {
     })
 }
 
-/// A switch for an [`item`], whose label it repeats for screen readers.
-#[allow(dead_code, reason = "for the settings screen")]
-pub fn toggle(k: &Kit, key: &str, label: &str, on: bool, flip: impl Fn(&mut App) + 'static) -> El {
+/// A quiet [`button`] for what few people need.
+pub fn quiet(k: &Kit, label: &str, off: bool, press: impl Fn(&mut App, &mut Tx) + 'static) -> El {
+    let button = Button::new(label).variant(ButtonVariant::GhostMuted);
+    let button = button.control_size(ControlSize::Small).disabled(off);
+    // Its box shows only under the pointer: line its words up with what is above.
+    button.on_press(press).build(k).mr(-NEAR)
+}
+
+/// A switch for an [`item`], whose label it repeats for screen readers. `off`: not usable now.
+pub fn toggle(
+    k: &Kit,
+    key: &str,
+    label: &str,
+    on: bool,
+    off: bool,
+    flip: impl Fn(&mut App) + 'static,
+) -> El {
     let switch = Switch::new(on).key(key).label(label).hide_label();
-    switch.on_toggle(flip).build(k)
+    switch.disabled(off).on_toggle(flip).build(k)
 }
 
 /// A field that grows: put it in a `row().w(look::FIELD)`. `label` is for screen readers.
@@ -337,5 +373,6 @@ mod tests {
         assert_eq!(line("naïve 日本語 مرحبا"), "naïve 日本語 مرحبا");
         assert_eq!(line(&"x".repeat(1000)).chars().count(), MAX_LINE + 1);
         assert_eq!(sentence("élan"), "Élan");
+        assert_eq!(sentence("pids_limit is 1"), "pids_limit is 1");
     }
 }

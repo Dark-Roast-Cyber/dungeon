@@ -240,7 +240,8 @@ fn lower(text: &str) -> String {
     first.chain(letters).collect()
 }
 
-fn told(problem: &Problem) -> String {
+/// Why a command failed, for the user.
+pub fn told(problem: &Problem) -> String {
     match problem {
         Problem::Said(text) => text.clone(),
         Problem::NoConnection(text) => format!(
