@@ -3,7 +3,8 @@
 
 [package]
 name = "dungeon-gui"
-version = "0.1.0"
+# The same as Dungeon's: they are released together.
+version = "0.4.4"
 edition = "2024"
 license = "Apache-2.0"
 description = "Optional desktop app that runs the dungeon command"
@@ -57,6 +58,9 @@ tempfile = "3.27.0"
 # Tests drive the app without a window.
 rune = { git = "https://github.com/anomalyco/rune", rev = "39ea7cfc33d755bbb93afb1bf2f3effddc081d7d", default-features = false, features = ["devtools"] }
 tempfile = "3.27.0"
+
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }
 
 [profile.dev]
 debug = 1

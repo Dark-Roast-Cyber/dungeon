@@ -1,0 +1,60 @@
+# Dungeon's desktop app
+
+An optional app that shows your dungeons and runs `dungeon` for you, on this computer or over SSH
+on another one. It has no engine, SSH or settings logic of its own. It is a separate crate with its
+own lockfile, and no part of the command-line program.
+
+## Build and test
+
+Rust 1.99.1 comes with `rust-toolchain.toml`. The first build takes several minutes.
+
+```sh
+cd gui
+cargo run
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo deny check
+```
+
+Tests use made-up dungeons (`src/fake.rs`), and shell scripts in place of `dungeon` and `ssh`. They
+never run the real ones. `cargo run` does.
+
+## Take a picture of a screen
+
+`--features tooling` adds scenes with made-up dungeons, drawn without a window:
+
+```sh
+cargo run --features tooling -- --scene dungeons --theme dark --settle --snap dungeons.png
+```
+
+The scenes are in `src/screens/mod.rs`. Without `--scene` it shows your real dungeons.
+
+## Add a screen
+
+1. Make `src/screens/NAME.rs` with `TITLE`, `view(app, k)`, a `State` if it has any, and its tests.
+2. Add it to `Screen` and its matches in `src/screens/mod.rs`, with a scene for each state worth seeing.
+3. Put its `State` in `App`, and a link in `sidebar`, both in `src/app.rs`.
+
+Then, in the screen:
+
+- To read JSON, call `app.read(&["status", "--json"], |app, result, tx| ...)` from a `load` function
+  that `Screen::load` calls. It runs when the screen is opened and after every command.
+- To change something, call `job::start(app, Task { .. }, tx)` and put `job::panel(app, k, about)` in
+  the view. Dungeon's questions, progress and errors then work by themselves. Never answer for the
+  user: `--yes` is refused.
+- To show another screen, call `app.open(Screen::Name)`.
+- To open a terminal, call `app.terminal(&args, folder)`.
+- Clean text from Dungeon with `ui::line` or `ui::clean` before you show it.
+- Do not ask which computer it is, except with `app.is_remote()` for what only works here, such as
+  the system's folder dialog. `ui::folder_field` already does.
+
+## What to know about Rune
+
+- Text stays on one line until `.wrap()`, and items do not shrink: give what may be long
+  `.min_w(0.0)` and `.truncate()`.
+- `.grow(1.0)` also sets the starting size to 0. To fix a width, put the element in a `row().w(..)`.
+- A scrolling area needs a parent with a height, and `.min_h(0.0)`. `ui::page` has both.
+- Give elements that come and go a `.key(..)`. Tests click by key, so keys must be unique.
+- A field's text has the label, not the box around it.
+- `poll` runs before each frame. Work from other threads arrives there through `App::ui().send`.

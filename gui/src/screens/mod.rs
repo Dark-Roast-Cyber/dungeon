@@ -36,6 +36,14 @@ impl Screen {
         }
     }
 
+    /// Read what it shows besides the list of dungeons, with `App::read`. This runs when it
+    /// is opened and after each command.
+    pub fn load(self, _app: &mut App) {
+        match self {
+            Self::Dungeons | Self::Create | Self::Updates | Self::Settings | Self::Computers => {}
+        }
+    }
+
     /// Dialogs and menus go on `layer`.
     pub fn view(self, app: &App, k: &Kit, _layer: &mut Vec<El>) -> El {
         match self {
@@ -90,5 +98,5 @@ pub const SCENES: &[Scene] = &[
 #[cfg(feature = "tooling")]
 fn on(app: &mut App, screen: Screen) {
     fake::show(app, Fake::new());
-    app.screen = screen;
+    app.open(screen);
 }

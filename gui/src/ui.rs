@@ -76,9 +76,10 @@ pub fn section(k: &Kit, title: &str, rows: impl IntoIterator<Item = El>) -> El {
         .border(1.0, k.c.border_weak);
     for (at, row) in rows.into_iter().enumerate() {
         if at > 0 {
-            card = card.child(el().w_full().h(1.0).fill(k.c.border_weak).a11y_hidden());
+            let line = el().w_full().h(1.0).fill(k.c.border_weak).a11y_hidden();
+            card = card.child(line.key(format!("line-{at}")));
         }
-        card = card.child(row);
+        card = card.child(row.key(format!("row-{at}")));
     }
     let mut section = col().w_full().gap(NEAR);
     if !title.is_empty() {
@@ -118,10 +119,11 @@ pub fn prose(k: &Kit, words: impl Into<String>) -> El {
 
 /// Smaller words about what is above or beside them.
 pub fn note(k: &Kit, words: impl Into<String>) -> El {
-    text(words.into())
-        .font(k.ty.small)
-        .color(k.c.text_faint)
-        .wrap()
+    let font = rune::TextStyle {
+        line_height: k.ty.small.size * 1.4,
+        ..k.ty.small
+    };
+    text(words.into()).font(font).color(k.c.text_faint).wrap()
 }
 
 /// A page with nothing to show: what this is, and what to do.
@@ -175,7 +177,7 @@ pub fn toggle(k: &Kit, key: &str, label: &str, on: bool, flip: impl Fn(&mut App)
     switch.on_toggle(flip).build(k)
 }
 
-/// A field that fills its row. `label` is for screen readers.
+/// A field that grows: put it in a `row().w(look::FIELD)`. `label` is for screen readers.
 pub fn field(
     k: &Kit,
     key: &str,
@@ -312,7 +314,8 @@ impl Ask<'_> {
             .child(agree.key("question-agree"));
         Dialog::alert("question", line(self.title))
             .open(true)
-            .width(480.0)
+            // Dungeon breaks its lines for a terminal of 80 columns.
+            .width(580.0)
             .fit()
             .body_padded(true)
             .body_scrollable(true)

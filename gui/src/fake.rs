@@ -37,6 +37,7 @@ type Script = (&'static str, Vec<Reply>, i32);
 pub struct Fake {
     list: Mutex<Result<String, Problem>>,
     scripts: Vec<Script>,
+    answers: Vec<(&'static str, String)>,
     ran: Mutex<Vec<String>>,
 }
 
@@ -45,6 +46,7 @@ impl Fake {
         Self {
             list: Mutex::new(Ok(LIST.into())),
             scripts: Vec::new(),
+            answers: Vec::new(),
             ran: Mutex::default(),
         }
     }
@@ -53,6 +55,13 @@ impl Fake {
     /// succeed at once.
     pub fn on(mut self, word: &'static str, replies: Vec<Reply>, code: i32) -> Self {
         self.scripts.push((word, replies, code));
+        self
+    }
+
+    /// A read whose arguments contain `words`, such as "status --json", answers `json`.
+    #[allow(dead_code, reason = "for screens that read more than the list")]
+    pub fn answers(mut self, words: &'static str, json: &str) -> Self {
+        self.answers.push((words, json.into()));
         self
     }
 
@@ -68,14 +77,16 @@ impl Fake {
 
     pub fn read(&self, args: &[&str]) -> Result<String, Problem> {
         self.note(args.join(" "));
-        match args {
-            ["list", "--json"] => self
-                .list
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
-            _ => Err(Problem::Said(format!("The fake cannot read {args:?}"))),
+        let args = args.join(" ");
+        if args == "list --json" {
+            let list = self.list.lock().unwrap_or_else(PoisonError::into_inner);
+            return list.clone();
         }
+        let mut answers = self.answers.iter();
+        let found = answers.find(|(words, _)| args.contains(words));
+        found
+            .map(|(_, json)| json.clone())
+            .ok_or_else(|| Problem::Said(format!("The fake has no answer to {args}")))
     }
 
     pub fn start(&self, args: &[String], report: impl Fn(Event) + 'static) -> Running {

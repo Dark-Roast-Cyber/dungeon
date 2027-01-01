@@ -5,6 +5,7 @@ use rune::{El, TextEdit, Tx, row};
 use rune_kit::Kit;
 
 use crate::app::App;
+use crate::look::FIELD;
 use crate::ui::{self, Look};
 
 pub const TITLE: &str = "New dungeon";
@@ -56,13 +57,13 @@ pub fn view(app: &App, k: &Kit) -> El {
                     k,
                     "Name",
                     "What you want to call it.",
-                    name.w(300.0).grow(0.0),
+                    row().w(FIELD).child(name),
                 ),
                 ui::item(
                     k,
                     "First folder",
                     "Agents will edit your real files in it.",
-                    folder.w(300.0),
+                    folder.w(FIELD),
                 ),
             ],
         ),

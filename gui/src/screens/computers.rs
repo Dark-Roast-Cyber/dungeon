@@ -38,7 +38,10 @@ pub fn view(app: &App, k: &Kit) -> El {
         |app| &mut app.adding.name,
     );
     let go = ui::button("Add", Look::Main).on_press(add).build(k);
-    let field = row().w(320.0).gap(crate::look::NEAR).center_y();
+    let field = row()
+        .w(crate::look::FIELD)
+        .gap(crate::look::NEAR)
+        .center_y();
     let field = field.child(name).child(go.key("computer-add"));
     let about = "As you would type it after ssh, or a name from your SSH settings.";
     let mut parts = vec![
@@ -76,7 +79,7 @@ fn remove(app: &mut App, host: &Host) {
     if app.computers.chosen() != was.as_ref() {
         let screen = app.screen;
         app.computer_changed();
-        app.screen = screen;
+        app.open(screen);
     }
 }
 
@@ -147,7 +150,7 @@ pub fn welcome(app: &App, k: &Kit) -> El {
     let other = |look| {
         let add = ui::button("Add another computer", look);
         let add = add.on_press(|app: &mut App, _: &mut Tx| {
-            app.screen = super::Screen::Computers;
+            app.open(super::Screen::Computers);
         });
         add.build(k).key("add-computer")
     };
@@ -234,7 +237,7 @@ mod tests {
             runtime.update(|app, _| {
                 app.computers.add(Host::new("me@box").unwrap()).unwrap();
                 app.fake().set_list(Err(problem.clone()));
-                app.try_again();
+                app.computer_changed();
             });
             settle(&mut runtime);
             let shown = says(&runtime);

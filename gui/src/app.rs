@@ -122,7 +122,7 @@ impl App {
     /// the user has chosen another computer is dropped.
     pub fn read<T: serde::de::DeserializeOwned + Send + 'static>(
         &self,
-        args: &'static [&'static str],
+        args: &[&str],
         done: impl FnOnce(&mut App, Result<T, Problem>, &mut Tx) + Send + 'static,
     ) {
         let Some(cli) = self.cli.clone() else {
@@ -133,8 +133,10 @@ impl App {
         let at_once = matches!(cli, Cli::Fake(_));
         #[cfg(not(any(test, feature = "tooling")))]
         let at_once = false;
+        let args: Vec<String> = args.iter().map(ToString::to_string).collect();
         let work = move || {
-            let result = cli.read(args);
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let result = cli.read(&args);
             ui.send(move |app, tx| {
                 if app.turn == turn {
                     done(app, result, tx);
@@ -149,7 +151,19 @@ impl App {
         }
     }
 
-    /// Read the list as soon as possible. Jobs do this when they end.
+    /// Show `screen`, and let it read what it needs.
+    pub fn open(&mut self, screen: Screen) {
+        self.screen = screen;
+        screen.load(self);
+    }
+
+    /// A command has ended: everything may have changed.
+    pub fn changed(&mut self) {
+        self.refresh();
+        self.screen.load(self);
+    }
+
+    /// Read the list as soon as possible.
     pub fn refresh(&mut self) {
         self.next_read = 0.0;
     }
@@ -178,9 +192,9 @@ impl App {
         (self.list, self.ready, self.unreadable) = (Vec::new(), false, None);
         self.dungeons = dungeons::State::default();
         self.create = create::State::default();
-        self.screen = Screen::Dungeons;
         self.reading = false;
         self.refresh();
+        self.open(Screen::Dungeons);
     }
 
     pub fn is_remote(&self) -> bool {
@@ -336,7 +350,7 @@ fn sidebar(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             .icon(icon)
             .height(k.text_size(SIDEBAR_ROW))
             .selected(app.screen == screen)
-            .on_select(move |app: &mut App, _: &mut Tx| app.screen = screen);
+            .on_select(move |app: &mut App, _: &mut Tx| app.open(screen));
         let key = format!("screen-{screen:?}").to_lowercase();
         k.focus_ring(row.build(k), 2.0, -2.0).key(key)
     };
@@ -380,7 +394,7 @@ fn switcher(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .open_state(&app.switcher, |app: &mut App| &mut app.switcher)
         .on_choose(move |app: &mut App, chosen, _: &mut Tx| {
             if chosen == ADD {
-                app.screen = Screen::Computers;
+                app.open(Screen::Computers);
             } else if let Some(computer) = all.iter().find(|computer| id(computer) == chosen) {
                 app.problem = app.computers.choose(computer.clone()).err();
                 app.computer_changed();
@@ -440,6 +454,9 @@ fn spec() -> AppSpec<App> {
 }
 
 pub fn run() {
+    // A Mac takes it from the app's bundle. Without an icon the app still works.
+    #[cfg(not(target_os = "macos"))]
+    let _ = rune::set_app_icon(include_bytes!("../assets/icon-256.png").as_slice());
     let init = || {
         let can_run = !cfg!(target_os = "macos");
         App::new(Computers::new(
@@ -517,7 +534,7 @@ pub mod testing {
     }
 
     pub fn show(runtime: &mut Runtime<App>, screen: Screen) {
-        runtime.update(|app, _| app.screen = screen);
+        runtime.update(|app, _| app.open(screen));
         settle(runtime);
     }
 
@@ -619,13 +636,26 @@ mod tests {
             Screen::Computers,
         ] {
             show(&mut runtime, screen);
-            for element in runtime.elements() {
-                let name = element.accessible_name.or(element.label).or(element.text);
+            let elements = runtime.elements();
+            let name = |element: &rune::ElementInfo| {
+                let names = [&element.accessible_name, &element.label, &element.text];
+                names
+                    .into_iter()
+                    .flatten()
+                    .find(|name| !name.is_empty())
+                    .cloned()
+            };
+            for element in &elements {
                 let control = ["button", "textbox", "combobox", "switch", "radio"];
                 if control.contains(&element.role) {
-                    let named = name.as_ref().is_some_and(|name| !name.is_empty());
-                    assert!(named, "{screen:?}: {}", element.path);
+                    // The box around a field's text is a "textbox" too; the text has the name.
+                    let mut inside = elements
+                        .iter()
+                        .filter(|e| e.path.starts_with(&element.path));
+                    let named = inside.any(|element| name(element).is_some());
+                    assert!(named, "{screen:?}: {} {}", element.role, element.path);
                 }
+                let name = name(element);
                 let name = name.unwrap_or_default();
                 let bad = |c: char| ui::misleads(c) || (c.is_control() && c != '\n');
                 assert!(!name.contains(bad), "{screen:?}: {name:?}");

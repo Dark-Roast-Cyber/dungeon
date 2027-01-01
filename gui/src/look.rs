@@ -20,6 +20,8 @@ pub const EDGE: f32 = 24.0;
 
 /// The widest a page gets, for reading.
 pub const READABLE: f32 = 720.0;
+/// A field in a row, with its button.
+pub const FIELD: f32 = 320.0;
 /// The lowest row of a card, before text scaling.
 pub const ROW: f32 = 56.0;
 pub const SIDEBAR_ROW: f32 = 32.0;

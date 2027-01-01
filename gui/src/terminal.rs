@@ -2,8 +2,12 @@
 //! they are arguments of a fixed script, or quoted where there has to be a script.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+#[cfg(all(unix, any(test, not(target_os = "macos"))))]
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+#[cfg(unix)]
+use std::process::Stdio;
 
 /// What to run in a new terminal window. `Cli::in_terminal` makes one for `dungeon`.
 #[derive(Debug, Clone, PartialEq)]
@@ -23,10 +27,10 @@ pub fn open(launch: &Launch) -> Result<(), String> {
 }
 
 /// Start it without waiting, apart from this app: closing the app leaves it open.
+#[cfg(unix)]
 fn start(command: &mut Command) -> std::io::Result<()> {
     command.stdin(Stdio::null());
     command.stdout(Stdio::null()).stderr(Stdio::null());
-    #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
     let mut child = command.spawn()?;
     std::thread::spawn(move || child.wait());
@@ -35,7 +39,7 @@ fn start(command: &mut Command) -> std::io::Result<()> {
 
 /// Terminals, best first, with what comes before the command. All take the command as
 /// separate arguments.
-#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+#[cfg(all(unix, any(test, not(target_os = "macos"))))]
 const TERMINALS: [(&str, &[&str]); 14] = [
     ("xdg-terminal-exec", &[]),
     ("ptyxis", &["--new-window", "--"]),
@@ -55,7 +59,7 @@ const TERMINALS: [(&str, &[&str]); 14] = [
 
 /// The folder is `$1` and the command the rest. A terminal that is already open would
 /// ignore the folder of a process that asks it for a window. An error stays readable.
-#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+#[cfg(all(unix, any(test, not(target_os = "macos"))))]
 const SCRIPT: &str = r#"cd -- "$1" && shift && "$@" || {
 printf '\nPress Enter to close this window.'; read -r _; }"#;
 
@@ -80,14 +84,14 @@ fn linux(launch: &Launch) -> Result<(), String> {
 }
 
 /// The system's own choice, then `$TERMINAL`, then the others.
-#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+#[cfg(all(unix, any(test, not(target_os = "macos"))))]
 fn candidates(chosen: Option<&Path>) -> impl Iterator<Item = &Path> {
     let mut known = TERMINALS.iter().map(|(name, _)| Path::new(*name));
     let chosen = chosen.filter(|name| !name.as_os_str().is_empty());
     known.next().into_iter().chain(chosen).chain(known)
 }
 
-#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+#[cfg(all(unix, any(test, not(target_os = "macos"))))]
 fn linux_command(terminal: &Path, launch: &Launch) -> Command {
     let name = terminal.file_name().unwrap_or_default();
     let known = TERMINALS.iter().find(|(known, _)| *known == name);

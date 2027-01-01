@@ -31,5 +31,12 @@ mod terminal;
 mod ui;
 
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--version")
+    {
+        println!("dungeon-gui {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     app::run();
 }

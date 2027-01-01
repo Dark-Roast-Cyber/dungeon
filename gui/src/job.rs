@@ -152,7 +152,7 @@ fn receive(app: &mut App, key: &Key, event: Event) {
         Event::Ended(end) => {
             job.end(end);
             // Also after a no: a change can be saved by then, waiting for a restart.
-            app.refresh();
+            app.changed();
         }
     }
 }

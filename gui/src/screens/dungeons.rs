@@ -58,8 +58,8 @@ pub fn sidebar(app: &App, k: &Kit) -> Vec<El> {
             .height(k.text_size(SIDEBAR_ROW))
             .selected(chosen)
             .on_select(move |app: &mut App, _: &mut Tx| {
-                app.screen = Screen::Dungeons;
                 app.dungeons.selected = Some(name.clone());
+                app.open(Screen::Dungeons);
             });
         if job::is_working(app, &dungeon.name) {
             row = row.status(RowStatus::Busy);
@@ -162,7 +162,7 @@ pub fn view(app: &App, k: &Kit) -> El {
     }
     if app.list.is_empty() {
         let create = ui::button("Create your first dungeon", Look::Main);
-        let create = create.on_press(|app: &mut App, _: &mut Tx| app.screen = Screen::Create);
+        let create = create.on_press(|app: &mut App, _: &mut Tx| app.open(Screen::Create));
         return ui::empty(
             k,
             "No dungeons yet",
