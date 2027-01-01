@@ -91,10 +91,16 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # macOS is experimental: a release goes out without its files if GitHub has no Mac free or
-  # they do not build. "Create checksums" requires the others.
+  app:
+    needs: quality
+    uses: ./.github/workflows/gui.yml
+    with:
+      release: true
+
+  # macOS is experimental and the desktop app is optional: a release goes out without their files
+  # if GitHub has no machine free or they do not build. "Create checksums" requires the others.
   publish:
-    needs: [quality, build]
+    needs: [quality, build, app]
     if: ${{ !cancelled() && needs.quality.result == 'success' }}
     runs-on: ubuntu-26.04
     permissions:
@@ -137,6 +143,12 @@ jobs:
             if [ ! -f "dungeon-$version-$target.tar.gz" ]; then
               echo "::warning::This release has no $target file"
               printf '\nThis release has no `%s` file. macOS builds are experimental.\n' "$target" >> ../release-notes.md
+            fi
+          done
+          for file in linux-x64.tar.gz win32-x64.zip darwin-arm64.zip darwin-x64.zip; do
+            if [ ! -f "dungeon-gui-$version-$file" ]; then
+              echo "::warning::This release has no desktop app for ${file%%.*}"
+              printf '\nThis release has no desktop app for `%s`. The app is optional.\n' "${file%%.*}" >> ../release-notes.md
             fi
           done
           sha256sum dungeon-* > SHA256SUMS

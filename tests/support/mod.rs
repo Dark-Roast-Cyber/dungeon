@@ -28,7 +28,8 @@ case "$1" in
       echo "STEP 3/9: RUN apt-get update"; echo "synthetic build error" >&2; exit 125; }
     touch "$s/image" ;;
   image)
-    case "$*" in *dungeon.home*) cat "$s/image-home" 2>/dev/null || echo "$HOME" ;; esac
+    case "$*" in *dungeon.home*) cat "$s/image-home" 2>/dev/null || echo "$HOME" ;;
+      *.Created*) [ ! -e "$s/image" ] || echo '"2026-12-30T15:54:45.5Z"' ;; esac
     [ "$2" = prune ] || [ -e "$s/image" ] ;;
   run) [ ! -e "$s/home-blocked" ] || { echo "$HOME/src/my app"; exit 9; } ;;
   volume)

@@ -1,0 +1,2 @@
+# Scripts run in Git Bash on Windows too, and it takes no carriage returns.
+*.sh text eol=lf

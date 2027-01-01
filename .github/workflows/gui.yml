@@ -1,0 +1,104 @@
+# The optional desktop app in gui/. release.yml calls this for the app's release files.
+name: Desktop app
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "gui/**"
+      - "scripts/package-gui.sh"
+      - "scripts/third-party.mjs"
+      - ".github/workflows/gui.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        description: Only build the files, and without a cache
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  licenses:
+    if: ${{ !inputs.release }}
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        if: hashFiles('gui/deny.toml') != ''
+        with:
+          manifest-path: gui/Cargo.toml
+
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-26.04
+            target: linux-x64
+          - os: windows-2025
+            target: win32-x64
+          - os: macos-26
+            target: darwin-arm64
+          - os: macos-26-intel
+            target: darwin-x64
+    name: app (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+        working-directory: gui
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          rust-src-dir: gui
+          components: rustfmt,clippy
+          cache: ${{ !inputs.release }}
+          cache-shared-key: gui-${{ matrix.target }}
+          cache-save-if: ${{ github.event_name != 'pull_request' }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # The app loads these when it starts.
+      - name: Install libraries
+        if: runner.os == 'Linux' && !inputs.release
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon0 libwayland-client0
+      - run: cargo fmt --check
+        if: runner.os == 'Linux' && !inputs.release
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        if: ${{ !inputs.release }}
+      - run: cargo test --locked
+        if: ${{ !inputs.release }}
+      - name: Draw the window without a display
+        if: runner.os == 'Linux' && !inputs.release
+        run: |
+          cargo run --locked --features tooling -- --snap "$RUNNER_TEMP/window.png"
+          file "$RUNNER_TEMP/window.png" | grep 'PNG image data'
+      - name: Build the release file
+        run: ../scripts/package-gui.sh ${{ matrix.target }} ../dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-gui-${{ matrix.target }}
+          path: dist/dungeon-gui-*
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux' && !inputs.release
+        with:
+          name: window
+          path: ${{ runner.temp }}/window.png
+          if-no-files-found: error
+          retention-days: 7

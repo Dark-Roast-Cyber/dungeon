@@ -173,7 +173,8 @@ pub(super) enum Cmd {
                       \x20 dungeon network --allow 192.168.1.50                   that computer as well\n\
                       \x20 dungeon network --block 203.0.113.0/24                 never these\n\
                       \x20 dungeon network --reset                                as for every dungeon\n\n\
-                      This is for one dungeon. To limit all of them, use `dungeon config edit`."
+                      This is for one dungeon. To limit all of them, use for example\n\
+                      `dungeon config set network.local_network off`."
     )]
     Network(NetworkArgs),
     /// Use this dungeon from apps and terminals on this or another computer
@@ -194,6 +195,9 @@ pub(super) enum Cmd {
         /// Only name dungeons that need a reload; used after installing
         #[arg(long, hide = true)]
         outdated: bool,
+        /// Print everything about this dungeon as JSON, for other programs
+        #[arg(long, conflicts_with_all = ["verbose", "outdated"])]
+        json: bool,
     },
     /// Restart the dungeon to apply changes. Logins, sessions and files are kept
     #[command(
@@ -214,12 +218,20 @@ pub(super) enum Cmd {
                       \x20 dungeon update                  everything: agents, image, restart\n\
                       \x20 dungeon update agent            only the agents, without a restart\n\
                       \x20 dungeon update agent codex      add or update one agent\n\
-                      \x20 dungeon update self             Dungeon itself, if built from source"
+                      \x20 dungeon update self             Dungeon itself, and its desktop app\n\
+                      \x20 dungeon update --check          only look for new versions, of everything"
     )]
     Update {
         /// Do not ask before applying changes. Stopping running work still asks
         #[arg(short = 'y', long)]
         yes: bool,
+        /// Only say which newer versions there are, for Dungeon and every dungeon. It asks
+        /// GitHub and npm, and changes nothing
+        #[arg(long, conflicts_with = "yes")]
+        check: bool,
+        /// With --check: print it as JSON, for other programs
+        #[arg(long, requires = "check")]
+        json: bool,
         #[command(subcommand)]
         target: Option<UpdateCmd>,
     },
@@ -312,13 +324,17 @@ pub(super) enum Cmd {
     /// Same as `reload --yes`
     #[command(hide = true)]
     Recreate,
-    /// Show or change your default agent, default dungeon and start at boot
+    /// Show or change your settings
     #[command(after_help = "Examples:\n\
                       \x20 dungeon config                  show your settings\n\
                       \x20 dungeon config edit             change any of them in one file\n\
+                      \x20 dungeon config set --help       change one, and what there is\n\
                       \x20 dungeon config agent claude     what `dungeon` opens\n\
                       \x20 dungeon config default work     what commands use outside shared folders")]
     Config {
+        /// Print every setting as JSON, for other programs
+        #[arg(long)]
+        json: bool,
         #[command(subcommand)]
         change: Option<ConfigCmd>,
     },
@@ -458,6 +474,39 @@ pub(super) enum ConfigCmd {
     /// Open your settings file, made with every setting explained if there is none.
     /// Without a terminal it only prints where the file is
     Edit,
+    /// Change one setting, for everything or only for one dungeon (-d) or folder
+    #[command(arg_required_else_help = true, after_help = set_help())]
+    Set {
+        /// Setting to change; they are listed below
+        #[arg(add = ArgValueCandidates::new(setting_keys))]
+        key: String,
+        /// Its new value. Switches take on or off; lists take several
+        #[arg(value_name = "VALUE", required_unless_present_any = ["add", "remove"])]
+        values: Vec<String>,
+        /// Add to a list and keep what is there
+        #[arg(long, value_name = "VALUE", num_args = 1.., conflicts_with = "values")]
+        add: Vec<String>,
+        /// Take off a list and keep the rest
+        #[arg(long, value_name = "VALUE", num_args = 1.., conflicts_with = "values")]
+        remove: Vec<String>,
+        /// Only for this folder and those in it
+        #[arg(long, value_name = "PATH", value_hint = clap::ValueHint::DirPath, value_parser = path_argument())]
+        folder: Option<PathBuf>,
+    },
+    /// Go back to the default for one setting
+    #[command(
+        arg_required_else_help = true,
+        after_help = "With -d or --folder, the dungeon or folder follows your general settings again.\n\
+                      `dungeon config set --help` lists the settings."
+    )]
+    Unset {
+        /// Setting to forget
+        #[arg(add = ArgValueCandidates::new(setting_keys))]
+        key: String,
+        /// Only what this folder has of its own
+        #[arg(long, value_name = "PATH", value_hint = clap::ValueHint::DirPath, value_parser = path_argument())]
+        folder: Option<PathBuf>,
+    },
     /// Choose the agent `dungeon` opens
     #[command(arg_required_else_help = true)]
     Agent {
@@ -509,7 +558,7 @@ pub(super) enum UpdateCmd {
     },
     /// Rebuild only the system image and restart
     System,
-    /// Rebuild the Dungeon CLI from the checkout it was installed from
+    /// Update Dungeon itself, and its desktop app if you have it
     #[command(name = "self")]
     Cli,
 }

@@ -10,10 +10,10 @@ Usage: dungeon [PATH]        open your agent, here or in PATH
   login AGENT    sign an agent in
   status         what is running, shared and signed in
   list           all your dungeons
-  config         your settings; `dungeon config edit` opens them in one file
+  config         your settings (change them: config edit, or config set)
   doctor         look for common problems; changes nothing
   reload         restart it to apply changes
-  update         update the agents and the system
+  update         update the agents and the system; --check only looks for updates
   stop           stop it; everything is kept
 
 Safe mode, on a private copy of a folder:

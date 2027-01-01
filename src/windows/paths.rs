@@ -46,6 +46,19 @@ pub(crate) fn from_linux(path: &Path) -> Option<String> {
     spell(path, &super::inside::drives()?)
 }
 
+/// A path as other programs on this computer spell it: behind `dungeon.exe` the Windows
+/// way, also for folders in WSL.
+pub(crate) fn local(path: &Path) -> String {
+    let plain = path.display().to_string();
+    if super::home().is_none() {
+        return plain;
+    }
+    from_linux(path).unwrap_or_else(|| {
+        let rest = plain.replace('/', "\\");
+        format!("\\\\wsl.localhost\\{DISTRO}{rest}")
+    })
+}
+
 fn spell(path: &Path, drives: &Path) -> Option<String> {
     let rest = path.strip_prefix(drives).ok()?.to_str()?;
     let (drive, rest) = rest.split_once('/').unwrap_or((rest, ""));

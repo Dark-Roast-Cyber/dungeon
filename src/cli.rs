@@ -2,13 +2,16 @@
 
 mod args;
 mod completion;
+mod config;
 mod connect;
+mod facts;
 mod folders;
 mod lifecycle;
 mod login;
 mod network;
 mod open;
 mod status;
+mod versions;
 
 use crate::engine::{Engine, EngineChoice, Guest, State};
 use crate::env::{Config, ConfigMode, Env, Harness, Mode, SCHEMA};
@@ -20,7 +23,9 @@ use args::*;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use clap_complete::engine::{ArgValueCandidates, CompletionCandidate};
 use completion::*;
+use config::*;
 use connect::*;
+use facts::*;
 use folders::*;
 use lifecycle::*;
 use login::*;
@@ -28,6 +33,7 @@ use network::*;
 use open::*;
 use status::*;
 use std::path::{Path, PathBuf};
+use versions::*;
 
 /// The guest user's own login shell.
 const SHELL: &str =
@@ -53,12 +59,25 @@ pub(crate) fn run() -> Result<i32> {
     question::init(cli.ask)?;
     if let Some(Cmd::Config {
         change: Some(ConfigCmd::Edit),
+        json: false,
     }) = &cli.command
     {
         return edit_settings();
     }
+    if let Some(Cmd::Config {
+        change: None,
+        json: true,
+    }) = &cli.command
+    {
+        return config_json();
+    }
     // Before anything else, so that a mistake in it stops every other command.
-    let implicit = implicit_name(&Settings::load()?, cli.path.as_deref());
+    let settings = match Settings::load() {
+        // It reports the mistake itself.
+        Err(_) if matches!(cli.command, Some(Cmd::Doctor)) => Settings::default(),
+        settings => settings?,
+    };
+    let implicit = implicit_name(&settings, cli.path.as_deref());
     let _ = NAMED.set(cli.dungeon.is_some());
     let name = cli.dungeon.unwrap_or_else(|| implicit.clone());
     let _ = IMPLICIT.set(implicit);
@@ -93,6 +112,9 @@ pub(crate) fn run() -> Result<i32> {
     }
     match command {
         Cmd::Update {
+            check: true, json, ..
+        } => check_updates(json),
+        Cmd::Update {
             target: Some(UpdateCmd::Cli),
             ..
         } => crate::update::run(),
@@ -113,8 +135,15 @@ pub(crate) fn run() -> Result<i32> {
         } => init(&name, engine, projects, image, ssh_port, limits),
         Cmd::List { json: false } => list(),
         Cmd::List { json: true } => list_json(),
-        Cmd::Config { change } => configure(change),
+        Cmd::Config { json: true, .. } => Err(Error::new(
+            "--json shows all settings; leave it out to change one",
+        )),
+        Cmd::Config { change, .. } => configure(
+            change,
+            (NAMED.get() == Some(&true)).then_some(name.as_str()),
+        ),
         Cmd::Status { outdated: true, .. } => outdated(),
+        Cmd::Status { json: true, .. } => status_json(&name),
         Cmd::Status { .. } if !exists(&name)? => {
             println!("{}: does not exist yet", ui::name(&name));
             ui::say_out(&format!("Create it with {}.", hint(&name, "")));
@@ -288,6 +317,12 @@ fn only_sharing(dir: &Path, usual: &str) -> Option<String> {
     others.next().filter(|_| others.next().is_none())
 }
 
+/// The dungeon that commands use outside shared folders.
+fn usual_name(settings: &Settings) -> String {
+    std::env::var("DUNGEON_ENV")
+        .unwrap_or_else(|_| fallback_name(settings.default_dungeon.as_deref()))
+}
+
 fn fallback_name(chosen: Option<&str>) -> String {
     if let Some(name) = chosen {
         return name.into();
@@ -406,7 +441,9 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             target: Some(UpdateCmd::Harness { harnesses }),
             ..
         } => update_harnesses(&guest, &or_all(&harnesses)),
-        Cmd::Update { target: None, yes } => {
+        Cmd::Update {
+            target: None, yes, ..
+        } => {
             let code = reload(&guest, true, true, yes)?;
             ui::note("`dungeon update self` updates Dungeon.");
             Ok(code)
@@ -549,94 +586,6 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         | Cmd::Network(_)
         | Cmd::Import { .. } => unreachable!(),
     }
-}
-
-fn configure(change: Option<ConfigCmd>) -> Result<i32> {
-    match change {
-        Some(ConfigCmd::Edit) => unreachable!("run() handles it"),
-        Some(ConfigCmd::Agent { agent }) => {
-            settings::set_agent(agent)?;
-            ui::ok(&format!("`dungeon` now opens {}.", agent.name()));
-        }
-        Some(ConfigCmd::Default { name }) => {
-            crate::env::validate_name(&name)?;
-            if !exists(&name)? {
-                return Err(Error::new(format!(
-                    "there is no dungeon {name:?}. See `dungeon list`"
-                )));
-            }
-            settings::set_default_dungeon(&name)?;
-            ui::ok(&format!(
-                "Commands now use dungeon {name:?} unless you name another with -d."
-            ));
-        }
-        Some(ConfigCmd::Boot) => return start_at_boot(),
-        None => {
-            let settings = Settings::load()?;
-            let row = |label: &str, text: &str| ui::row(&format!("{label:<8}"), text);
-            row(
-                "Agent",
-                &format!(
-                    "{} (change: `dungeon config agent NAME`)",
-                    settings.agent.map_or("not chosen yet", Harness::name)
-                ),
-            );
-            row(
-                "Dungeon",
-                &format!(
-                    "{} (change: `dungeon config default NAME`)",
-                    fallback_name(settings.default_dungeon.as_deref())
-                ),
-            );
-            row(
-                "Closing",
-                if settings.keep_running {
-                    "agents keep working when you close the terminal"
-                } else {
-                    "only OpenCode keeps working when you close the terminal"
-                },
-            );
-            // No dungeon has an empty name, so these are the general ones.
-            row(
-                "Network",
-                &format!("dungeons can reach {}", settings.network("").describe()),
-            );
-            row("Limits", &settings.limits("").describe());
-            let boot = Engine::select(EngineChoice::Auto)
-                .ok()
-                .and_then(crate::boot::missing);
-            row(
-                "Boot",
-                match boot {
-                    Some(missing) if missing.is_empty() => {
-                        "dungeons you leave running start again after a reboot"
-                    }
-                    Some(_) => {
-                        "dungeons stay stopped after a reboot (change: `dungeon config boot`)"
-                    }
-                    None => "decided by the container engine",
-                },
-            );
-            row(
-                "File",
-                &format!(
-                    "{} (change anything: `dungeon config edit`)",
-                    crate::paths::tilde(&settings::path()?)
-                ),
-            );
-            let dungeons = crate::env::list()?;
-            let differ: Vec<&str> = settings.dungeon.keys().map(String::as_str).collect();
-            if !differ.is_empty() {
-                println!("Dungeons with settings of their own: {}", differ.join(", "));
-            }
-            for name in differ.iter().filter(|n| !dungeons.iter().any(|d| d == *n)) {
-                ui::warn(&format!(
-                    "there is no dungeon {name:?} yet, so its settings do nothing. Check the name with `dungeon list`."
-                ));
-            }
-        }
-    }
-    Ok(0)
 }
 
 /// Open `config.toml` in the user's editor, then check it. This works while the

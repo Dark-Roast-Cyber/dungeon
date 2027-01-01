@@ -11,9 +11,9 @@ Every file starts with a comment that says what it owns. Start here:
 | To change | Look in |
 | --- | --- |
 | A command, option or `--help` text | `src/cli/args.rs`; the short help is `src/help.txt` |
-| What a command does | dispatch in `src/cli.rs`, then `src/cli/`: `open`, `folders` (share, safe copies), `lifecycle` (reload, update, destroy), `connect` (also `key`), `login`, `status` (also `doctor`), `completion` |
+| What a command does | dispatch in `src/cli.rs`, then `src/cli/`: `open`, `folders` (share, safe copies), `lifecycle` (reload, update, destroy), `connect` (also `key`), `login`, `config`, `status` (also `doctor`), `completion` |
 | Which folders may be shared, homes and paths in the container | `src/paths.rs` |
-| Your settings file, `config.toml`, and the limits in it | `src/settings.rs`; the file new users get: `src/config.toml` |
+| Your settings file, `config.toml`, and the limits in it | `src/settings.rs`, where `SETTINGS` lists every key for `config set` and `config --json`; the file new users get, also the help text of each key: `src/config.toml` |
 | What Dungeon records about a dungeon | `src/env.rs` |
 | Copying OpenCode settings into a dungeon | `src/import.rs`; plugins that are npm packages: `src/packages.rs` |
 | Container arguments, building the image, running things in it | `src/engine.rs` and `image/` |
@@ -21,6 +21,7 @@ Every file starts with a comment that says what it owns. Start here:
 | What a dungeon can reach on the network | the rules: `src/network.rs`; applying them: `src/engine.rs` |
 | SSH keys and names | `src/ssh.rs` |
 | Connecting a computer | the script: `src/remote.rs`; setting up desktop apps there: `src/apps.sh`, `src/claude.pl`; what its key may do here: `src/access.rs` |
+| Installing and updating Dungeon and its desktop app | `scripts/install.sh` (also run by `src/update.rs`), `scripts/install-local.sh`; release files of the app: `scripts/package-gui.sh`; its icon and menu entry: `gui/assets/` |
 | Anything about Windows | `src/windows/`, starting with the overview in `mod.rs` |
 | Questions for another program instead of a terminal | `src/question.rs` |
 | How output looks | `src/ui.rs`, and `src/style.sh` for the scripts `connect` prints; the rules for looks and wording are in `CONTRIBUTING.md` |

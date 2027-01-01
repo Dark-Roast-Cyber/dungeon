@@ -250,7 +250,8 @@ it says that the exact changes are unknown; `--verbose` then lists all new argum
 `config.toml` in `${XDG_CONFIG_HOME:-~/.config}/dungeon` holds the limits of all dungeons. An agent
 that could write it could loosen its own, so Dungeon refuses it when it is a symlink, and that
 directory cannot be shared. Unknown or invalid settings stop every command except
-`dungeon config edit`, so a misspelled limit is never silently missing. Changes reach an existing dungeon
+`dungeon config edit`, and `dungeon config --json` and `dungeon doctor`, which report them, so a
+misspelled limit is never silently missing. `dungeon config set` and `unset` only write this file. Changes reach an existing dungeon
 only through a restart that shows them. `destroy` also removes the dungeon's own limits: a
 new dungeon of that name has only the general ones.
 
@@ -445,6 +446,9 @@ The service listens on guest loopback and its password stays in the guest.
 - By default the agent can send project data or guest credentials anywhere reachable,
   including your local network and cloud metadata addresses. Open outbound access is the
   deliberate default; [network limits](#network-limits) narrow it by address, not by site or content.
+- `update --check` asks `api.github.com` for Dungeon's releases and `registry.npmjs.org` for the agents'
+  newest versions, with this computer's `curl` over HTTPS. Like any request these show your address; they
+  name no dungeon, folder or installed version. Answers that are not plain version numbers are dropped.
 - `update`, `update agent` and imported npm plugins install the latest packages from the npm registry, and
   `update` and `update system` pull the latest `debian:trixie-slim` and packages. Nothing is pinned or attested.
 - Docker rootless, Docker userns-remap, remote engines and macOS hosts are not supported. Windows support is new and was validated on one computer.

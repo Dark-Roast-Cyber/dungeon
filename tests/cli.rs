@@ -929,6 +929,7 @@ fn list_json_has_what_other_programs_need_and_says_what_it_could_not_find_out() 
     f.init();
     let mut expected = serde_json::json!([{
         "name": "default",
+        "default": true,
         "engine": "podman",
         "state": "not started yet",
         "restart_needed": false,
@@ -1991,7 +1992,7 @@ fn reload_refreshes_everything_but_yes_never_stops_running_sessions() {
     assert!(f.take_calls().contains("npm install"));
     assert!(
         f.err(&["update", "self"])
-            .contains("not installed from source here")
+            .contains("only an install in ~/.local/bin can update itself")
     );
 }
 

@@ -16,7 +16,8 @@ that binary and must not reimplement configuration, lifecycle or SSH behavior.
 - **Install script:** `scripts/install.sh` installs or upgrades the Linux archive in
   `~/.local/bin`. It checks the archive against `SHA256SUMS`, which catches a bad download but not
   a compromised release, and runs the program once before replacing the old one. It changes
-  nothing else and leaves source installs alone. Releases since 0.4.2 also carry a copy.
+  nothing else, apart from the [desktop app](#desktop-app) if you have it, and leaves source
+  installs alone. `dungeon update self` runs the copy of this script inside the program. Releases since 0.4.2 also carry a copy.
   To switch from source to releases, remove `~/.local/bin/dungeon.source` first.
 - **Where a file was built:** releases since 0.4.3 are signed by the release workflow. With the
   GitHub CLI, `gh attestation verify FILE -R Dark-Roast-Cyber/dungeon` checks that a downloaded
@@ -38,6 +39,36 @@ that binary and must not reimplement configuration, lifecycle or SSH behavior.
 The previous OpenShell-based 0.3.0 and the Python v0.0.1 release are separate
 historical releases.
 
+## Desktop app
+
+An optional window for your dungeons. It only runs `dungeon`, which never needs it. Releases since
+the app was added have these files. One that GitHub could not build is missing, and the release
+notes say so:
+
+| System | File | To install |
+| --- | --- | --- |
+| Linux x64, glibc 2.35 or newer (Ubuntu 22.04, Debian 12) | `dungeon-gui-VERSION-linux-x64.tar.gz` | the install script with `--gui` |
+| Windows x64 | `dungeon-gui-VERSION-win32-x64.zip` | unpack it next to `dungeon.exe` |
+| macOS 13 or newer, experimental | `dungeon-gui-VERSION-darwin-arm64.zip` or `-darwin-x64.zip` | move `Dungeon.app` to Applications |
+
+The Windows and macOS files have no publisher's signature, so those systems warn before the first
+start. Check where a file came from with `gh attestation verify`, as above.
+
+On Linux, `--gui` adds `~/.local/bin/dungeon-gui`, a menu entry and an icon in
+`${XDG_DATA_HOME:-~/.local/share}`, and `dungeon-gui.install`, which records where they are. From
+then on, the install script and `dungeon update self` update the app too, also while it is open;
+open it again to use the new version. If a release has no app, only `dungeon` is updated.
+`--remove-gui` removes those four files:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scripts/install.sh | sh -s -- --remove-gui
+```
+
+`scripts/install-local.sh --gui` does the same from a checkout, and later source updates rebuild
+the app. `scripts/package-gui.sh` makes the release files.
+
+On Windows and macOS, `dungeon update self` changes nothing and says what to download.
+
 ## Uninstall
 
 There is no `uninstall` command. For each dungeon:
@@ -46,7 +77,7 @@ There is no `uninstall` command. For each dungeon:
 dungeon -d NAME destroy      # container, home volume (logins, sessions), private config
 ```
 
-Then remove the binary and, for a source install, its `dungeon.source` receipt.
+Then remove the desktop app, if you have it, with `--remove-gui` as above. Remove the binary and, for a source install, its `dungeon.source` receipt.
 Optionally remove the image (`podman image rm localhost/dungeon-guest:...`) and the
 `${XDG_CONFIG_HOME:-~/.config}/dungeon` directory. Project directories are never touched.
 Old OpenShell-era guests (`openshell-*`, `dungeon-*` without a `dev.dungeon.env`
