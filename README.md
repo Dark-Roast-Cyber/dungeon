@@ -145,6 +145,7 @@ shows whether this is on.
 | Stop or resume | `dungeon stop` · `dungeon start` (also `down` · `up`) |
 | Apply changed settings | `dungeon reload` |
 | Update the agents and the system | `dungeon update` |
+| See what can be updated | `dungeon update --check` |
 | Update only the agents | `dungeon update agent` |
 | Rebuild the CLI from your local checkout | `dungeon update self` |
 

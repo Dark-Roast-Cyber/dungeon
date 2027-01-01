@@ -333,6 +333,20 @@ impl<'a> Guest<'a> {
             .success())
     }
 
+    /// When the image was built that the container labelled `spec` uses, or else the next
+    /// one will, as the engine writes it in JSON. `None` if there is no such image.
+    pub(crate) fn image_built(&self, spec: &str) -> Result<Option<String>> {
+        let image = match self.recorded_args(spec).and_then(|mut args| args.pop()) {
+            Some(image) => image,
+            None => self.image()?,
+        };
+        let format = "{{json .Created}}";
+        let (status, out) = self.run(&["image", "inspect", "--format", format, &image], 30)?;
+        let time = serde_json::from_str::<String>(out.trim()).ok();
+        let plain = |c: char| c.is_ascii_digit() || "-:.+TZ".contains(c);
+        Ok(time.filter(|time| status.success() && time.chars().all(plain)))
+    }
+
     pub(crate) fn volume_present(&self) -> Result<bool> {
         let format = format!("{{{{index .Labels \"{LABEL_ENV}\"}}}}");
         let (status, owner) = self.run(

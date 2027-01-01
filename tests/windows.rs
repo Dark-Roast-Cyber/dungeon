@@ -179,3 +179,40 @@ fn commands_to_paste_never_hold_a_folder_the_shell_would_read_differently() {
     );
     assert!(text.contains(&command), "{text}");
 }
+
+#[test]
+fn other_programs_get_the_windows_spelling_of_paths() {
+    let w = Windows::new();
+    let inside = w.linux.work("app");
+    for folder in [r"~\src\app", &inside] {
+        w.ok(
+            r"C:\",
+            &[
+                "share",
+                folder,
+                "--name",
+                if folder == inside { "linux" } else { "app" },
+                "--yes",
+            ],
+        );
+    }
+    w.ok(r"C:\", &["up"]);
+    let json = |args: &[&str]| -> serde_json::Value {
+        serde_json::from_slice(&w.run(r"C:\", args).stdout).unwrap()
+    };
+    let seen = json(&["status", "--json"]);
+    let folders = &seen["folders"];
+    assert_eq!(folders[0]["local_path"], r"C:\Users\Me\src\app");
+    let linux = format!(r"\\wsl.localhost\dungeon{}", inside.replace('/', r"\"));
+    assert_eq!(folders[1]["local_path"], linux);
+    assert_eq!(folders[1]["path"], *inside);
+    // Windows programs cannot use the key in Linux.
+    assert!(seen["ssh"]["key_file"].is_null());
+    w.ok(r"C:\", &["connect", "local"]);
+    let key = &json(&["status", "--json"])["ssh"]["key_file"];
+    assert_eq!(*key, r"C:\Users\Me\.ssh\dungeon\default");
+
+    let own = &json(&["update", "--check", "--json"])["self"];
+    assert_eq!(own["can_update"], false);
+    assert!(own["error"].as_str().unwrap().contains("curl is needed"));
+}

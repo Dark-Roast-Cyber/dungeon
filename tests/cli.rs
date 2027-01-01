@@ -929,6 +929,7 @@ fn list_json_has_what_other_programs_need_and_says_what_it_could_not_find_out() 
     f.init();
     let mut expected = serde_json::json!([{
         "name": "default",
+        "default": true,
         "engine": "podman",
         "state": "not started yet",
         "restart_needed": false,

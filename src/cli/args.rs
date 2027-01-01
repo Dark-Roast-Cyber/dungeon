@@ -194,6 +194,9 @@ pub(super) enum Cmd {
         /// Only name dungeons that need a reload; used after installing
         #[arg(long, hide = true)]
         outdated: bool,
+        /// Print everything about this dungeon as JSON, for other programs
+        #[arg(long, conflicts_with_all = ["verbose", "outdated"])]
+        json: bool,
     },
     /// Restart the dungeon to apply changes. Logins, sessions and files are kept
     #[command(
@@ -214,12 +217,20 @@ pub(super) enum Cmd {
                       \x20 dungeon update                  everything: agents, image, restart\n\
                       \x20 dungeon update agent            only the agents, without a restart\n\
                       \x20 dungeon update agent codex      add or update one agent\n\
-                      \x20 dungeon update self             Dungeon itself, if built from source"
+                      \x20 dungeon update self             Dungeon itself, if built from source\n\
+                      \x20 dungeon update --check          only look for new versions, of everything"
     )]
     Update {
         /// Do not ask before applying changes. Stopping running work still asks
         #[arg(short = 'y', long)]
         yes: bool,
+        /// Only say which newer versions there are, for Dungeon and every dungeon. It asks
+        /// GitHub and npm, and changes nothing
+        #[arg(long, conflicts_with = "yes")]
+        check: bool,
+        /// With --check: print it as JSON, for other programs
+        #[arg(long, requires = "check")]
+        json: bool,
         #[command(subcommand)]
         target: Option<UpdateCmd>,
     },

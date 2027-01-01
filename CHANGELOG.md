@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+**New**
+
+- **See what can be updated.** `dungeon update --check` shows newer versions of Dungeon and of the
+  agents in each dungeon, with the command for each. It asks GitHub and npm, and changes nothing.
+- **More for other programs.** `dungeon status --json` describes one dungeon completely,
+  `dungeon update --check --json` has the versions, and `dungeon list --json` says which dungeon is the
+  default. See [architecture](docs/architecture.md#modules).
+
+**Changed**
+
+- **A container engine that hangs costs less time.** `dungeon list` asks about all dungeons at once.
+
 ## 0.4.4
 
 Still an early preview, and still a prerelease. Linux x64 is the tested platform; Windows 11 is new,

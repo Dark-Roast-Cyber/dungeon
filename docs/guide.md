@@ -480,6 +480,17 @@ and keeps the old file as `defaults.json.old`.
 Dungeon tries Podman before Docker. To choose explicitly, run
 `dungeon -d work init --engine docker` before the first launch.
 
+## Look for updates
+
+```sh
+dungeon update --check
+```
+
+This shows which newer versions there are of Dungeon and of the agents in each dungeon, how old each
+system image is, and the command for each update. It changes nothing and starts nothing, so the
+agents of a stopped dungeon are not checked. It asks GitHub and npm for the newest versions, using
+`curl`, and sends them nothing about you or your dungeons. Dungeon never looks by itself.
+
 ## Windows
 
 Status: new, and tried on one Windows 11 computer. See

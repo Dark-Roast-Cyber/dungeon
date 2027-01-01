@@ -195,11 +195,29 @@ pub(super) fn list() -> Result<i32> {
     Ok(0)
 }
 
+/// `f` for every item at once, so that an engine that hangs is waited for only once.
+pub(super) fn each<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    std::thread::scope(|s| {
+        let started: Vec<_> = items.iter().map(|item| s.spawn(|| f(item))).collect();
+        started.into_iter().map(finished).collect()
+    })
+}
+
+pub(super) fn finished<T>(thread: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    (thread.join()).unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+/// Whether changes wait for a restart, from what `Guest::state` returned.
+pub(super) fn stale(guest: &Guest<'_>, state: &State, spec: &str) -> Result<bool> {
+    Ok(*state != State::Absent && spec != guest.spec()?)
+}
+
 /// One dungeon in `list --json`, described in docs/architecture.md. What could not
 /// be found out is null, and `error` says why.
 #[derive(Default, serde::Serialize)]
 struct Listed {
     name: String,
+    default: bool,
     engine: Option<Engine>,
     state: Option<String>,
     restart_needed: Option<bool>,
@@ -210,16 +228,16 @@ struct Listed {
 }
 
 pub(super) fn list_json() -> Result<i32> {
-    let listed: Vec<Listed> = (crate::env::list()?.into_iter())
-        .map(|name| {
-            let mut listed = Listed {
-                name,
-                ..Listed::default()
-            };
-            listed.error = listed.fill().err().map(|e| e.to_string());
-            listed
-        })
-        .collect();
+    let usual = usual_name(&Settings::load()?);
+    let listed = each(&crate::env::list()?, |name| {
+        let mut listed = Listed {
+            name: name.clone(),
+            default: *name == usual,
+            ..Listed::default()
+        };
+        listed.error = listed.fill().err().map(|e| e.to_string());
+        listed
+    });
     println!("{}", serde_json::to_string(&listed)?);
     Ok(0)
 }
@@ -234,7 +252,7 @@ impl Listed {
         let guest = Guest::new(&env);
         let (state, spec) = guest.state()?;
         self.state = Some(state.describe().into());
-        self.restart_needed = Some(state != State::Absent && spec != guest.spec()?);
+        self.restart_needed = Some(stale(&guest, &state, &spec)?);
         Ok(())
     }
 }
@@ -242,9 +260,9 @@ impl Listed {
 /// Each dungeon on one line.
 fn summaries(indent: &str, names: &[String]) {
     let width = names.iter().map(String::len).max().unwrap_or(0);
-    for name in names {
+    for (name, summary) in names.iter().zip(each(names, |name| summary(name))) {
         let shown = ui::name(&format!("{name:<width$}"));
-        println!("{indent}{shown}  {}", summary(name));
+        println!("{indent}{shown}  {summary}");
     }
 }
 
@@ -440,7 +458,7 @@ pub(super) fn outdated() -> Result<i32> {
         let stale = Env::load(&name).and_then(|env| {
             let guest = Guest::new(&env);
             let (state, spec) = guest.state()?;
-            Ok(state != State::Absent && spec != guest.spec()?)
+            stale(&guest, &state, &spec)
         });
         if stale.unwrap_or(false) {
             // Always with -d: the line may be used from another folder.

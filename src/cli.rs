@@ -3,12 +3,14 @@
 mod args;
 mod completion;
 mod connect;
+mod facts;
 mod folders;
 mod lifecycle;
 mod login;
 mod network;
 mod open;
 mod status;
+mod versions;
 
 use crate::engine::{Engine, EngineChoice, Guest, State};
 use crate::env::{Config, ConfigMode, Env, Harness, Mode, SCHEMA};
@@ -21,6 +23,7 @@ use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use clap_complete::engine::{ArgValueCandidates, CompletionCandidate};
 use completion::*;
 use connect::*;
+use facts::*;
 use folders::*;
 use lifecycle::*;
 use login::*;
@@ -28,6 +31,7 @@ use network::*;
 use open::*;
 use status::*;
 use std::path::{Path, PathBuf};
+use versions::*;
 
 /// The guest user's own login shell.
 const SHELL: &str =
@@ -93,6 +97,9 @@ pub(crate) fn run() -> Result<i32> {
     }
     match command {
         Cmd::Update {
+            check: true, json, ..
+        } => check_updates(json),
+        Cmd::Update {
             target: Some(UpdateCmd::Cli),
             ..
         } => crate::update::run(),
@@ -115,6 +122,7 @@ pub(crate) fn run() -> Result<i32> {
         Cmd::List { json: true } => list_json(),
         Cmd::Config { change } => configure(change),
         Cmd::Status { outdated: true, .. } => outdated(),
+        Cmd::Status { json: true, .. } => status_json(&name),
         Cmd::Status { .. } if !exists(&name)? => {
             println!("{}: does not exist yet", ui::name(&name));
             ui::say_out(&format!("Create it with {}.", hint(&name, "")));
@@ -288,6 +296,12 @@ fn only_sharing(dir: &Path, usual: &str) -> Option<String> {
     others.next().filter(|_| others.next().is_none())
 }
 
+/// The dungeon that commands use outside shared folders.
+fn usual_name(settings: &Settings) -> String {
+    std::env::var("DUNGEON_ENV")
+        .unwrap_or_else(|_| fallback_name(settings.default_dungeon.as_deref()))
+}
+
 fn fallback_name(chosen: Option<&str>) -> String {
     if let Some(name) = chosen {
         return name.into();
@@ -406,7 +420,9 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
             target: Some(UpdateCmd::Harness { harnesses }),
             ..
         } => update_harnesses(&guest, &or_all(&harnesses)),
-        Cmd::Update { target: None, yes } => {
+        Cmd::Update {
+            target: None, yes, ..
+        } => {
             let code = reload(&guest, true, true, yes)?;
             ui::note("`dungeon update self` updates Dungeon.");
             Ok(code)
