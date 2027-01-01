@@ -24,7 +24,7 @@ does not apply.
 | `share`, `unshare`, `reload`, also with work running | 2026-12-27 | 2026-12-27, `reload` only | 2026-12-23, `share`; 2026-12-30, `reload` with nothing running |
 | `update` | 2026-12-27 | No | No |
 | Upgrade a dungeon made with 0.4.0 or 0.4.1: files, SSH, settings kept, old image removed | 2026-12-30 | No | 2026-12-30, from a 0.4.0 build; the old image was not checked |
-| `scripts/install.sh`: installs 0.4.2 in clean Ubuntu 24.04, Debian 12, Fedora 44 and Alpine containers | 2026-12-30 | – | – |
+| `scripts/install.sh`: installs 0.4.3 in clean Ubuntu 24.04, Debian 12, Fedora 44 and Alpine containers; its signed files pass `gh attestation verify` | 2026-12-31 | – | – |
 | `stop`, then `ssh` starts it again | 2026-12-28 | No | No |
 | SSH with Dungeon's key, key rotation | 2026-12-27 | 2026-12-27 | 2026-12-23, no rotation |
 | Your own SSH key: add, use, revoke | 2026-12-27 | No | No |
