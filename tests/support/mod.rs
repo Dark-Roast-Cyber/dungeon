@@ -74,7 +74,7 @@ case "$1" in
             $((mask & 255)) $((mask >> 8 & 255)) $((mask >> 16 & 255)) $((mask >> 24))
         done ;;
       *"/.dungeon/gitconfig"*) cat > "$s/identity" ;;
-      *'cd "$1" && '*" sh /workspace/"*)
+      *'cd "$1" && '*" dungeon-script /workspace/"*)
         while [ "$1" != -c ]; do shift; done
         [ ! -e "$s/pack" ] || case "$2" in *bundle*) echo "guest noise" >&2; cat "$s/pack"; exit 0 ;; esac
         script=$2 dir="$HOME/.config/dungeon/envs/default/copies/${4##*/}"; shift 4

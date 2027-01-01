@@ -991,8 +991,7 @@ impl<'a> Guest<'a> {
         if self.state()?.0 != State::Running {
             return Ok(vec![]);
         }
-        let script =
-            format!("{SESSIONS}\n{TMUX_SESSIONS}\nexec ps -eo pid=,ppid=,tty=,etime=,args=");
+        let script = format!("{SESSIONS}\n{TMUX_SESSIONS}\nexec {}", PS.join(" "));
         Ok(match self.script(&script, &[], None, 60) {
             Ok((status, out)) if status.success() => parse_sessions(&out),
             _ => vec!["unknown: Dungeon could not check what is running".into()],
@@ -1160,7 +1159,7 @@ impl<'a> Guest<'a> {
         file: std::fs::File,
     ) -> Result<()> {
         use std::io::{Seek, SeekFrom};
-        let argv = ["sh", "-c", PACK_COMMITS, "sh", dir, start, head].map(String::from);
+        let argv = ["sh", "-c", PACK_COMMITS, OWN_SCRIPT, dir, start, head].map(String::from);
         let command = self.exec_command(&argv, "/")?;
         let (status, mut file) = capture_into(command, None, 600, PACK_LIMIT, file)?;
         if file.metadata()?.len() >= PACK_LIMIT {
@@ -1196,7 +1195,7 @@ impl<'a> Guest<'a> {
         if stdin.is_some() {
             command.arg("--interactive");
         }
-        command.args([&self.container(), "sh", "-c", script, "sh"]);
+        command.args([&self.container(), "sh", "-c", script, OWN_SCRIPT]);
         command.args(args);
         capture(command, stdin, seconds)
     }
@@ -1350,6 +1349,11 @@ true"#;
 const STOP_SERVICE: &str =
     "command -v opencode >/dev/null 2>&1 || exit 0; opencode service stop >/dev/null 2>&1";
 
+/// Names Dungeon's own short scripts, so that another `dungeon` does not take them for
+/// work. A guest that uses it only hides its own work from the question before a restart.
+const OWN_SCRIPT: &str = "dungeon-script";
+const PS: [&str; 3] = ["ps", "-eo", "pid=,ppid=,tty=,etime=,args="];
+
 /// `opencode api` authenticates itself, so no credential leaves the guest. The
 /// status check keeps it from starting a service just to ask.
 const SESSIONS: &str = r#"echo "self $$"
@@ -1430,7 +1434,9 @@ fn parse_sessions(out: &str) -> Vec<String> {
         }
     }
     let service = |p: &Process| p.args.windows(2).any(|w| w == ["serve", "--service"]);
-    let sshd = |p: &Process| p.args.first().is_some_and(|a| a.starts_with("sshd"));
+    let base = |word: &str| word.rsplit('/').next().unwrap_or(word).to_string();
+    // A new connection still has the whole path as its name.
+    let sshd = |p: &Process| p.args.first().is_some_and(|a| base(a).starts_with("sshd"));
     for process in &processes {
         // Report the top process of each session, not what it runs, and leave
         // out init, sshd, the background service's children and this check.
@@ -1439,7 +1445,10 @@ fn parse_sessions(out: &str) -> Vec<String> {
         if !top || process.pid == 1 || process.pid == this || sshd(process) || service(process) {
             continue;
         }
-        let base = |word: &str| word.rsplit('/').next().unwrap_or(word).to_string();
+        let own = |p: &Process| p.args == PS || p.args.contains(&OWN_SCRIPT);
+        if own(process) {
+            continue;
+        }
         let mut name = process.args.first().map(|a| base(a)).unwrap_or_default();
         // `cat` is what OpenCode Desktop holds its tunnel open with.
         if name == "cat" && process.args.len() == 1 {
@@ -1636,7 +1645,11 @@ mod tests {
             60 56 ? 10:00 node /opt/mcp-server.js\n\
             70 2 ? 05:00 sshd-session: dungeon [priv]\n\
             71 70 ? 05:00 sshd-session: dungeon@notty\n\
-            90 0 ? 00:00 ps -eo pid=\n";
+            90 0 ? 00:00 ps -eo pid=\n\
+            95 0 ? 00:00 sh -c echo \"self $$\" exec ps dungeon-script /src/app\n\
+            96 95 ? 00:00 git status\n\
+            98 2 ? 00:00 /usr/lib/openssh/sshd-session -D -R\n\
+            97 0 ? 00:00 ps -eo pid=,ppid=,tty=,etime=,args=\n";
         assert!(
             parse_sessions(idle).is_empty(),
             "{:?}",

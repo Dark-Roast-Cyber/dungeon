@@ -35,6 +35,8 @@
 **Fixed**
 
 - `dungeon doctor` reports a mistake in `config.toml` with the rest of its checks, instead of stopping at it.
+- Two `dungeon` commands at the same time no longer take each other's checks for running work, which led to
+  a needless question before a restart.
 - Commands that take a setting out of `config.toml`, such as `dungeon destroy`, leave its explanation there.
 - A comment at the end of `config.toml` stays where it is when a command adds a section.
 
