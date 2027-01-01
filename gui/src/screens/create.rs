@@ -377,7 +377,10 @@ fn plan(app: &App) -> Result<Sequence, Vec<(Field, String)>> {
         )
     });
     let next = state.first_agent().map(|agent| Next {
-        about: "It opens in a terminal window. The first time, you sign in there.".into(),
+        about: format!(
+            "{} opens in a terminal window. The first time, you sign in there.",
+            dungeon::agent(agent)
+        ),
         action: format!("Open {}", dungeon::agent(agent)),
         args: vec![format!("--dungeon={name}"), format!("--agent={agent}")],
         folder: shares.first().map(|(path, _)| PathBuf::from(path)),
@@ -451,13 +454,14 @@ fn progress(app: &App, k: &Kit, name: &str) -> El {
     if has_begun && app.list.iter().any(|dungeon| dungeon.name == name) {
         if !job::is_working(app, name) {
             let words = format!("{name} exists already, with everything that is done above.");
-            parts.push(ui::prose(k, words));
+            let words = ui::prose(k, words).grow(1.0).min_w(0.0);
             let go = ui::button(format!("Go to {name}"), Look::Plain);
             let go = go.on_press(move |app: &mut App, _: &mut Tx| {
                 app.create = State::default();
                 show(app, &about);
             });
-            parts.push(row().child(go.build(k).key("create-show")));
+            let go = go.build(k).key("create-show");
+            parts.push(row().w_full().gap(GAP).center_y().child(words).child(go));
         }
     } else if !job::is_working(app, name) {
         let back = ui::button("Back to the form", Look::Plain);
@@ -467,16 +471,14 @@ fn progress(app: &App, k: &Kit, name: &str) -> El {
     ui::page(k, "creating", parts)
 }
 
-/// A control below its label, as wide as the form, with what is wrong below that.
+/// A control below its label, if it needs one, and what is wrong below that.
 fn stacked(k: &Kit, label: &str, about: &str, control: El, wrong: Option<&str>) -> El {
-    let label = text(label.to_owned()).font(k.ty.ui_medium);
-    let mut parts = col()
-        .w_full()
-        .px(INSET)
-        .py(INSET)
-        .gap(NEAR)
-        .child(label.color(k.c.text_base))
-        .child(control);
+    let mut parts = col().w_full().padding(INSET).gap(NEAR);
+    if !label.is_empty() {
+        let label = text(label.to_owned()).font(k.ty.ui_medium);
+        parts = parts.child(label.color(k.c.text_base));
+    }
+    parts = parts.child(control);
     if let Some(wrong) = wrong {
         parts = parts.child(mistake(k, wrong));
     } else if !about.is_empty() {
@@ -544,7 +546,9 @@ fn form(app: &App, k: &Kit) -> El {
     if state.more {
         parts.extend(options(state, k, &wrong));
     }
-    let go = ui::button("Create", Look::Main).on_press(create);
+    // Without the user's settings it would choose another agent than theirs.
+    let go = ui::button("Create", Look::Main).disabled(state.config.is_none());
+    let go = go.on_press(create);
     let about = "The first dungeon takes several minutes, because its system image has to be \
                  built. Later ones are quicker. Dungeon asks you before it shares a folder.";
     parts.push(
@@ -601,7 +605,7 @@ fn folders<'a>(app: &App, k: &Kit, wrong: &impl Fn(Field) -> Option<&'a str>) ->
         };
         let control = col().w_full().gap(NEAR).child(path).child(line);
         let wrong = wrong(Field::Folder(id));
-        rows.push(stacked(k, "Folder", about, control, wrong));
+        rows.push(stacked(k, "", about, control, wrong));
     }
     let add = ui::button("Add another folder", Look::Plain);
     let add = add.on_press(|app: &mut App, tx: &mut Tx| {
@@ -748,11 +752,27 @@ pub fn scene(app: &mut App, scene: Scene) {
         fake = fake.on("update", steps, 0);
     }
     if let Scene::Stopped = scene {
-        let error = "dungeon: could not install the agent; the output above says why";
-        fake = fake.on("update", vec![line(error)], 1);
+        let output = vec![
+            line("Installing claude ..."),
+            line("npm error code ENOTFOUND"),
+            line("npm error network This is a problem related to network connectivity."),
+        ];
+        fake = fake.on("update", output, 1);
     }
     if !matches!(scene, Scene::More | Scene::Wrong) {
-        let new = LIST.replace("\"scratch\"", "\"play\"");
+        let folders = r#""folders":[{"path":"/home/me/src/app","name":"app","mode":"live"},
+            {"path":"/home/me/src/docs","name":"docs","mode":"readonly"}],"agents":["claude"]"#;
+        let new = LIST
+            .replace("\"scratch\"", "\"play\"")
+            .replace("\"folders\":[],\"agents\":[\"codex\"]", folders)
+            .replace(
+                "\"stopped\"",
+                if let Scene::Done = scene {
+                    "\"running\""
+                } else {
+                    "\"not started yet\""
+                },
+            );
         fake = fake.lists(Ok(&new));
     }
     show(app, fake);
@@ -761,20 +781,20 @@ pub fn scene(app: &mut App, scene: Scene) {
         app.create.more = true;
         return;
     }
-    let tx = &mut Tx::default();
     app.create.name = TextEdit::new("play");
     app.create.folders[0].path = TextEdit::new("~/src/app");
     if let Scene::Wrong = scene {
         app.create.name = TextEdit::new("My Project");
         app.create.folders[0].path = TextEdit::new("src/app");
-        return create(app, tx);
+    } else {
+        app.create.folders.push(Folder {
+            id: 1,
+            path: TextEdit::new("~/src/docs"),
+            read_only: true,
+        });
     }
-    app.create.folders.push(Folder {
-        id: 1,
-        path: TextEdit::new("~/src/docs"),
-        read_only: true,
-    });
-    create(app, tx);
+    // After the settings have been read, as Create waits for them.
+    app.ui().send(create);
 }
 
 #[cfg(test)]

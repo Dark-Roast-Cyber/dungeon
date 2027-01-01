@@ -43,6 +43,8 @@ Then, in the screen:
 - To change something, call `job::start(app, Task { .. }, tx)` and put `job::panel(app, k, about)` in
   the view. Dungeon's questions, progress and errors then work by themselves. Never answer for the
   user: `--yes` is refused.
+- For several commands in a row, call `job::start_all(app, Sequence { .. }, tx)`. The first that fails
+  or is refused stops them, and the panel offers to go on from there. Each has to be safe to repeat.
 - To show another screen, call `app.open(Screen::Name)`.
 - To open a terminal, call `app.terminal(&args, folder)`.
 - Clean text from Dungeon with `ui::line` or `ui::clean` before you show it.

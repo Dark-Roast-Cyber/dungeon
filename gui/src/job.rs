@@ -343,7 +343,7 @@ pub fn panel(app: &App, k: &Kit, about: &str) -> Option<El> {
         let again = ui::button(label, Look::Plain);
         let again = again.on_press(move |app: &mut App, tx: &mut Tx| try_again(app, &name, tx));
         callout
-            .child(steps(k, job))
+            .child(steps(k, job).py(TIGHT))
             .action(again.build(k).key("job-again"))
     };
     let ended = |callout: Callout| callout.wrap_anywhere().on_close(close).build(k);
@@ -369,7 +369,15 @@ pub fn panel(app: &App, k: &Kit, about: &str) -> Option<El> {
         State::Failed(problem) => {
             let title = format!("This did not work: {}", lower(&job.step().doing));
             let callout = Callout::danger().title(ui::line(&title)).role("alert");
-            ended(stopped(callout.description(ui::clean(&told(problem)))))
+            let told = told(problem);
+            let mut callout = stopped(callout.description(ui::clean(&ending(&told))));
+            if job.log.len() > told.lines().count() {
+                callout = callout.action(details(k, job, about));
+                if job.details {
+                    callout = callout.child(log(k, job));
+                }
+            }
+            ended(callout)
         }
     };
     Some(panel.key("job"))
@@ -419,6 +427,17 @@ fn lower(text: &str) -> String {
     first.chain(letters).collect()
 }
 
+/// The last lines: an installer can fail with pages of output, which the details have.
+fn ending(text: &str) -> String {
+    const MOST: usize = 8;
+    let lines = text.lines().filter(|line| !line.trim().is_empty());
+    let lines: Vec<&str> = lines.collect();
+    match lines.len().checked_sub(MOST) {
+        None | Some(0) => text.to_owned(),
+        Some(left_out) => format!("\u{2026}\n{}", lines[left_out..].join("\n")),
+    }
+}
+
 fn told(problem: &Problem) -> String {
     match problem {
         Problem::Said(text) => text.clone(),
@@ -435,20 +454,6 @@ fn working(k: &Kit, job: &Job, about: &str) -> El {
     let doing = doing.color(k.c.text_base).truncate();
     let progress = ui::note(k, ui::line(&job.progress)).truncate();
     let elapsed = ui::note(k, crate::cli::elapsed(job.started));
-    let name = about.to_owned();
-    let details = if job.details {
-        "Hide details"
-    } else {
-        "Show details"
-    };
-    let details = ui::button(details, Look::Plain).expanded(job.details);
-    let details = details.on_press(move |app: &mut App| {
-        let computer = app.computers.chosen().cloned();
-        let key = computer.map(|computer| (computer, name.clone()));
-        if let Some(job) = key.and_then(|key| app.jobs.0.get_mut(&key)) {
-            job.details = !job.details;
-        }
-    });
     let words = col().grow(1.0).min_w(0.0).gap(HAIR);
     let head = row()
         .w_full()
@@ -457,7 +462,7 @@ fn working(k: &Kit, job: &Job, about: &str) -> El {
         .child(Spinner::new().size(18.0).color(k.c.icon_muted).build(k))
         .child(words.child(doing).child(progress))
         .child(elapsed.font_features([(*b"tnum", 1)]))
-        .child(details.build(k).key("job-details"));
+        .child(details(k, job, about));
     let mut panel = col()
         .w_full()
         .padding(INSET)
@@ -470,21 +475,43 @@ fn working(k: &Kit, job: &Job, about: &str) -> El {
         panel = panel.child(steps(k, job));
     }
     if job.details {
-        let log: Vec<&str> = job.log.iter().map(String::as_str).collect();
-        let log = text(log.join("\n")).font(k.ty.mono).color(k.c.text_muted);
-        let scroll = ScrollSpec { stick_bottom: true };
-        let log = col()
-            .key("job-log")
-            .w_full()
-            .h(180.0)
-            .radius(k.radius.md)
-            .fill(k.c.bg_deep)
-            .scroll(scroll)
-            .child(log.wrap_anywhere().selectable(true).padding(NEAR))
-            .scroll_bar(k);
-        panel = panel.child(log);
+        panel = panel.child(log(k, job));
     }
     panel
+}
+
+fn details(k: &Kit, job: &Job, about: &str) -> El {
+    let label = if job.details {
+        "Hide details"
+    } else {
+        "Show details"
+    };
+    let name = about.to_owned();
+    let details = ui::button(label, Look::Plain).expanded(job.details);
+    let details = details.on_press(move |app: &mut App| {
+        let computer = app.computers.chosen().cloned();
+        let key = computer.map(|computer| (computer, name.clone()));
+        if let Some(job) = key.and_then(|key| app.jobs.0.get_mut(&key)) {
+            job.details = !job.details;
+        }
+    });
+    details.build(k).key("job-details")
+}
+
+/// Everything it printed.
+fn log(k: &Kit, job: &Job) -> El {
+    let log: Vec<&str> = job.log.iter().map(String::as_str).collect();
+    let log = text(log.join("\n")).font(k.ty.mono).color(k.c.text_muted);
+    let scroll = ScrollSpec { stick_bottom: true };
+    col()
+        .key("job-log")
+        .w_full()
+        .h(180.0)
+        .radius(k.radius.md)
+        .fill(k.c.bg_deep)
+        .scroll(scroll)
+        .child(log.wrap_anywhere().selectable(true).padding(NEAR))
+        .scroll_bar(k)
 }
 
 /// Dungeon's question, above every screen. One at a time.
@@ -665,6 +692,32 @@ mod tests {
         let fake = runtime.state.fake();
         let count = |word: &str| fake.count(&format!("--dungeon=work {word}"));
         assert_eq!([count("one"), count("two"), count("three")], [1, 2, 0]);
+    }
+
+    #[test]
+    fn a_long_error_is_cut_and_the_details_have_all_of_it() {
+        let output: Vec<String> = (1..=30).map(|at| format!("npm line {at}.")).collect();
+        let output: Vec<&str> = output.iter().map(String::as_str).collect();
+        let mut script = lines(&["Installing claude ..."]);
+        script.extend(lines(&output));
+        script.extend(lines(&["dungeon: it failed"]));
+        let cut = Fake::new().on("reload", lines(&output), 1);
+        let mut first = runtime(app(cut));
+        first.update(|app, tx| start(app, task("work"), tx));
+        settle(&mut first);
+        let shown = says(&first);
+        assert!(
+            shown.contains("npm line 30.") && !shown.contains("npm line 20."),
+            "{shown}"
+        );
+
+        let mut second = runtime(app(Fake::new().on("reload", script, 1)));
+        second.update(|app, tx| start(app, task("work"), tx));
+        settle(&mut second);
+        assert!(!says(&second).contains("npm line 1."));
+        second.click("job-details");
+        settle(&mut second);
+        assert!(says(&second).contains("npm line 1."));
     }
 
     #[test]

@@ -70,7 +70,7 @@ pub struct App {
     pub updates: updates::State,
     pub adding: computers::State,
 
-    /// The file this app was started from. None in tests and pictures.
+    /// The file this app was started from. None in tests.
     pub program: Option<PathBuf>,
 
     ui: Ui,

@@ -91,14 +91,18 @@ impl Versions {
         self.own.available == Some(true) || agents.any(|agent| agent.available == Some(true))
     }
 
-    /// Nothing to do, and nothing that could not be found out.
+    /// Something could not be found out.
+    fn has_gaps(&self) -> bool {
+        self.own.error.is_some()
+            || self.agents.values().any(|agent| agent.error.is_some())
+            || self.dungeons.iter().any(|one| one.error.is_some())
+    }
+
+    /// Nothing to do.
     fn is_calm(&self) -> bool {
-        let mut agents = self.agents.values();
         let mut dungeons = self.dungeons.iter();
-        !self.has_news()
-            && self.own.error.is_none()
-            && agents.all(|agent| agent.error.is_none())
-            && dungeons.all(|one| one.error.is_none() && one.restart_needed != Some(true))
+        let waits = dungeons.any(|one| one.restart_needed == Some(true));
+        !self.has_news() && !self.has_gaps() && !waits
     }
 }
 
@@ -272,12 +276,13 @@ fn head(state: &State, k: &Kit) -> El {
         _ if state.problem.is_some() => "",
         Some(found) if found.is_calm() => "Everything is up to date.",
         Some(found) if found.has_news() => "There are new versions.",
+        Some(found) if found.has_gaps() => "Not everything could be checked.",
         _ => "No new versions found.",
     };
     let title = text(words).font(k.ty.ui_medium).color(k.c.text_base);
     let note = ui::note(
         k,
-        "Checking asks GitHub and npm. Dungeon does it only here.",
+        "This asks GitHub and npm. The app never does it in the background.",
     );
     let again = ui::button("Check again", Look::Plain).disabled(state.checking);
     let again = again.on_press(|app: &mut App, _: &mut Tx| load(app));
@@ -408,8 +413,8 @@ fn of_dungeon(app: &App, k: &Kit, one: &Dungeon, newest: &BTreeMap<String, Newes
             .and_then(|built| age(built, today()));
         let built = built.map(|built| format!("Built {built}. "));
         let about = format!(
-            "{}Updating everything builds a new one and gets the newest agents. That takes \
-             several minutes and restarts the dungeon. Logins, sessions and files are kept.",
+            "{}Building a new one, with the newest agents, takes several minutes and restarts \
+             the dungeon. Logins, sessions and files are kept.",
             built.unwrap_or_default()
         );
         let whole = name.to_owned();
@@ -538,6 +543,7 @@ pub fn scene(app: &mut App, scene: Scene) {
             .replacen("true", "false", 1),
     };
     show(app, Fake::new().answers("update --check", &json));
+    app.program = None;
     app.open(crate::screens::Screen::Updates);
     if let Scene::OldApp = scene {
         // After the answer, which would clear it.
@@ -731,7 +737,7 @@ mod tests {
             "npm could not be reached",
             "OpenCode 2.6.7",
             "config.json cannot be read",
-            "No new versions found.",
+            "Not everything could be checked.",
         ] {
             assert!(shown.contains(words), "{words}: {shown}");
         }
