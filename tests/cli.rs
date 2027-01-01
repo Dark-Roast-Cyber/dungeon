@@ -1991,7 +1991,7 @@ fn reload_refreshes_everything_but_yes_never_stops_running_sessions() {
     assert!(f.take_calls().contains("npm install"));
     assert!(
         f.err(&["update", "self"])
-            .contains("not installed from source here")
+            .contains("only an install in ~/.local/bin can update itself")
     );
 }
 
