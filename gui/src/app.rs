@@ -1,0 +1,635 @@
+//! The app's state and its window: the sidebar, the chosen screen, and when the list of
+//! dungeons is read again.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use rune::prefs::Prefs;
+use rune::{AppSpec, Chrome, CloseResponse, Cx, El, QuitResponse, TextEdit, Tx, Waker, col, text};
+use rune_kit::shell::{PaneState, Sidebar, SidebarRow, SplitView, Toolbar};
+use rune_kit::{Kit, Select, SelectOption, SelectState, glyphs};
+
+use crate::cli::{Cli, Problem};
+use crate::computers::{Computer, Computers, Host};
+use crate::dungeon::Dungeon;
+use crate::job::{self, Jobs};
+use crate::look::{self, INSET, NEAR, SIDEBAR_ROW};
+use crate::screens::{Screen, computers, create, dungeons};
+use crate::terminal::Launch;
+use crate::ui::{self, Confirm};
+
+const APP_ID: &str = "io.darkroastcyber.dungeon";
+/// Seconds between reads of the list, here and over SSH.
+const EVERY: [f64; 2] = [5.0, 15.0];
+const SIDEBAR_WIDTHS: [f32; 2] = [220.0, 360.0];
+/// In the list of computers, what opens the screen that adds one. No SSH name has a space.
+const ADD: &str = "add a computer";
+
+type Apply = Box<dyn FnOnce(&mut App, &mut Tx) + Send>;
+
+/// Sends work to the UI thread from any other.
+#[derive(Clone)]
+pub struct Ui {
+    sender: Sender<Apply>,
+    waker: Arc<Mutex<Option<Waker>>>,
+}
+
+impl Ui {
+    pub fn send(&self, apply: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
+        // It fails only once the app is gone.
+        let _ = self.sender.send(Box::new(apply));
+        if let Some(wake) = &*self.waker.lock().unwrap_or_else(PoisonError::into_inner) {
+            wake();
+        }
+    }
+}
+
+pub struct App {
+    pub computers: Computers,
+    /// Runs `dungeon` on the chosen computer. None when this one does not have it.
+    pub cli: Option<Cli>,
+    /// The user's folder on this computer.
+    pub home: PathBuf,
+    pub screen: Screen,
+    /// The chosen computer's dungeons, from the last read that worked.
+    pub list: Vec<Dungeon>,
+    /// The list was read at least once.
+    pub ready: bool,
+    /// Why the last read failed.
+    pub unreadable: Option<Problem>,
+    pub jobs: Jobs,
+    pub confirm: Option<Confirm>,
+    /// Something this app could not do, until the user closes it.
+    pub problem: Option<String>,
+
+    // Each screen's own.
+    pub dungeons: dungeons::State,
+    pub create: create::State,
+    pub adding: computers::State,
+
+    ui: Ui,
+    received: Receiver<Apply>,
+    reading: bool,
+    /// When to read the list again, on the window's clock.
+    next_read: f64,
+    /// Counts changes of the computer: an answer from the one before is dropped.
+    turn: u32,
+    sidebar: PaneState,
+    switcher: SelectState,
+    /// Terminals that would have opened.
+    #[cfg(any(test, feature = "tooling"))]
+    launched: Vec<Launch>,
+}
+
+impl App {
+    pub fn new(computers: Computers) -> Self {
+        let (sender, received) = channel();
+        let waker = Arc::default();
+        let [least, most] = SIDEBAR_WIDTHS;
+        Self {
+            cli: computers.cli(),
+            computers,
+            home: std::env::home_dir().unwrap_or_default(),
+            screen: Screen::Dungeons,
+            list: Vec::new(),
+            ready: false,
+            unreadable: None,
+            jobs: Jobs::default(),
+            confirm: None,
+            problem: None,
+            dungeons: dungeons::State::default(),
+            create: create::State::default(),
+            adding: computers::State::default(),
+            ui: Ui { sender, waker },
+            received,
+            reading: false,
+            next_read: 0.0,
+            turn: 0,
+            sidebar: PaneState::new(260.0).range(least, most),
+            switcher: SelectState::default(),
+            #[cfg(any(test, feature = "tooling"))]
+            launched: Vec::new(),
+        }
+    }
+
+    pub fn ui(&self) -> Ui {
+        self.ui.clone()
+    }
+
+    /// Read JSON with a command that changes nothing, then `done`. An answer that comes after
+    /// the user has chosen another computer is dropped.
+    pub fn read<T: serde::de::DeserializeOwned + Send + 'static>(
+        &self,
+        args: &'static [&'static str],
+        done: impl FnOnce(&mut App, Result<T, Problem>, &mut Tx) + Send + 'static,
+    ) {
+        let Some(cli) = self.cli.clone() else {
+            return;
+        };
+        let (ui, turn) = (self.ui(), self.turn);
+        #[cfg(any(test, feature = "tooling"))]
+        let at_once = matches!(cli, Cli::Fake(_));
+        #[cfg(not(any(test, feature = "tooling")))]
+        let at_once = false;
+        let work = move || {
+            let result = cli.read(args);
+            ui.send(move |app, tx| {
+                if app.turn == turn {
+                    done(app, result, tx);
+                }
+            });
+        };
+        // A picture is taken on a clock that does not wait for threads.
+        if at_once {
+            work();
+        } else {
+            std::thread::spawn(work);
+        }
+    }
+
+    /// Read the list as soon as possible. Jobs do this when they end.
+    pub fn refresh(&mut self) {
+        self.next_read = 0.0;
+    }
+
+    /// After a problem that the user may have solved.
+    pub fn try_again(&mut self) {
+        self.computers.look_again();
+        #[cfg(any(test, feature = "tooling"))]
+        if matches!(self.cli, Some(Cli::Fake(_))) {
+            return self.refresh();
+        }
+        self.cli = self.computers.cli();
+        self.refresh();
+    }
+
+    /// Show the dungeons of the computer that is chosen now.
+    pub fn computer_changed(&mut self) {
+        self.turn += 1;
+        #[cfg(any(test, feature = "tooling"))]
+        let is_fake = matches!(self.cli, Some(Cli::Fake(_)));
+        #[cfg(not(any(test, feature = "tooling")))]
+        let is_fake = false;
+        if !is_fake {
+            self.cli = self.computers.cli();
+        }
+        (self.list, self.ready, self.unreadable) = (Vec::new(), false, None);
+        self.dungeons = dungeons::State::default();
+        self.create = create::State::default();
+        self.screen = Screen::Dungeons;
+        self.reading = false;
+        self.refresh();
+    }
+
+    pub fn is_remote(&self) -> bool {
+        matches!(self.computers.chosen(), Some(Computer::Other(_)))
+    }
+
+    /// A path on the chosen computer, short if it is in the user's home here.
+    pub fn tilde(&self, path: &Path) -> String {
+        if self.is_remote() {
+            return path.display().to_string();
+        }
+        crate::dungeon::tilde(path, &self.home)
+    }
+
+    /// What was typed in a `ui::folder_field`, as an argument for `dungeon`.
+    pub fn typed_folder(&self, typed: &str) -> Result<String, String> {
+        let typed = typed.trim();
+        // A command starts in the home on another computer.
+        let below = typed.strip_prefix("~/").or((typed == "~").then_some("."));
+        match below {
+            Some(below) if self.is_remote() => Ok(format!("./{below}")),
+            Some(below) => Ok(self.home.join(below).to_string_lossy().into_owned()),
+            None if typed.is_empty() => Err("Choose a folder.".into()),
+            None if typed.starts_with('/') || Path::new(typed).is_absolute() => Ok(typed.into()),
+            None => Err("Write the whole folder, starting with / or ~/.".into()),
+        }
+    }
+
+    /// The system's dialog, for a folder on this computer.
+    pub fn choose_folder(&mut self, access: fn(&mut App) -> &mut TextEdit, tx: &mut Tx) {
+        let options = rune::FileDialogOptions::default();
+        tx.open_folder(options, move |app: &mut App, answer, _| match answer {
+            Ok(Some(folder)) => *access(app) = TextEdit::new(folder.to_string_lossy()),
+            Ok(None) => {}
+            Err(e) => {
+                let text = format!("The dialog did not open: {e}. You can type the folder.");
+                app.problem = Some(text);
+            }
+        });
+    }
+
+    /// Run `dungeon` with `args` in a terminal window, in `folder` or else the home.
+    pub fn terminal(&mut self, args: &[String], folder: Option<&Path>) {
+        if let Some(cli) = &self.cli {
+            let launch = cli.in_terminal(args, folder);
+            self.launch(launch);
+        }
+    }
+
+    /// Sign in on another computer by hand, to accept its key.
+    pub fn connect_once(&mut self, host: &Host) {
+        let launch = Launch {
+            program: "ssh".into(),
+            args: ["--", host.as_str()].map(Into::into).into(),
+            folder: self.home.clone(),
+        };
+        self.launch(launch);
+    }
+
+    fn launch(&mut self, launch: Launch) {
+        // Made-up dungeons never open a terminal.
+        #[cfg(any(test, feature = "tooling"))]
+        if matches!(self.cli, Some(Cli::Fake(_))) {
+            return self.launched.push(launch);
+        }
+        self.problem = crate::terminal::open(&launch).err();
+    }
+
+    #[cfg(test)]
+    pub fn fake(&self) -> &crate::fake::Fake {
+        match &self.cli {
+            Some(Cli::Fake(fake)) => fake,
+            _ => panic!("a test runs a real dungeon"),
+        }
+    }
+
+    fn listed(&mut self, result: Result<Vec<Dungeon>, Problem>, now: f64) {
+        self.reading = false;
+        // Unless a job has ended meanwhile.
+        if self.next_read == f64::INFINITY {
+            self.next_read = now + EVERY[usize::from(self.is_remote())];
+        }
+        match result {
+            Ok(list) => {
+                self.dungeons.listed(&list, !self.ready);
+                if let Some(computer) = self.computers.chosen() {
+                    self.jobs.listed(computer, &list);
+                }
+                (self.list, self.ready, self.unreadable) = (list, true, None);
+            }
+            Err(problem) => {
+                // Logins that fail again and again can lock the user out there.
+                if self.is_remote() {
+                    self.next_read = f64::INFINITY;
+                }
+                self.unreadable = Some(problem);
+            }
+        }
+    }
+}
+
+/// Runs at the start of each frame, and when something wakes the window.
+fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
+    let due = !app.reading && app.cli.is_some() && clock >= app.next_read;
+    // Each change of the window's visibility wakes this once.
+    if due && tx.window_visible() {
+        (app.reading, app.next_read) = (true, f64::INFINITY);
+        app.read(&["list", "--json"], |app, result, tx| {
+            app.listed(result, tx.clock());
+        });
+    }
+    let mut changed = false;
+    while let Ok(apply) = app.received.try_recv() {
+        apply(app, tx);
+        changed = true;
+    }
+    let working = app.jobs.working().is_some();
+    if tx.window_visible() {
+        if working {
+            // For the time it has taken.
+            tx.wake_at(clock + 1.0);
+        }
+        if !app.reading && app.cli.is_some() && app.next_read.is_finite() {
+            tx.wake_at(app.next_read.max(clock));
+        }
+    }
+    changed || working
+}
+
+/// Closing the window while a command works would break it off half-way.
+fn may_close(app: &mut App) -> bool {
+    let Some(doing) = app.jobs.working() else {
+        return true;
+    };
+    app.confirm = Some(Confirm {
+        title: "Dungeon is still at work".into(),
+        about: format!(
+            "{doing} has not finished. If you close this window now, it can stop half-way."
+        ),
+        action: "Close anyway".into(),
+        refuse: "Keep open",
+        run: Rc::new(|app, tx| {
+            app.jobs = Jobs::default();
+            tx.quit();
+        }),
+    });
+    false
+}
+
+fn sidebar(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+    let link = |screen: Screen, label: &str, icon: &'static rune::Icon| {
+        let row = SidebarRow::new(label)
+            .icon(icon)
+            .height(k.text_size(SIDEBAR_ROW))
+            .selected(app.screen == screen)
+            .on_select(move |app: &mut App, _: &mut Tx| app.screen = screen);
+        let key = format!("screen-{screen:?}").to_lowercase();
+        k.focus_ring(row.build(k), 2.0, -2.0).key(key)
+    };
+    let mut sidebar = Sidebar::new()
+        .label("Dungeons")
+        .row_gap(look::HAIR)
+        .header(switcher(app, k, layer));
+    if app.cli.is_some() {
+        for row in dungeons::sidebar(app, k) {
+            sidebar = sidebar.child(row);
+        }
+        sidebar = sidebar.child(link(Screen::Create, "New dungeon", &glyphs::PLUS));
+        sidebar = sidebar
+            .footer(link(Screen::Updates, "Updates", &icons::UPDATES))
+            .footer(link(Screen::Settings, "Settings", &icons::SETTINGS));
+    }
+    sidebar
+        .footer(link(Screen::Computers, "Computers", &icons::COMPUTER))
+        .build(k)
+}
+
+/// Whose dungeons these are.
+fn switcher(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+    let id = |computer: &Computer| match computer {
+        Computer::Here => String::new(),
+        Computer::Other(host) => host.to_string(),
+    };
+    let all = app.computers.all();
+    let mut options: Vec<SelectOption> = all
+        .iter()
+        .map(|computer| SelectOption::new(id(computer), computer.to_string()))
+        .collect();
+    options.push(SelectOption::new(ADD, "Add a computer…"));
+    let current = app.computers.chosen().map(id);
+    let select = Select::options("computer", options)
+        .label("Computer")
+        .placeholder("No computer yet")
+        .icon(&icons::COMPUTER)
+        .current(current.as_deref())
+        .fill()
+        .open_state(&app.switcher, |app: &mut App| &mut app.switcher)
+        .on_choose(move |app: &mut App, chosen, _: &mut Tx| {
+            if chosen == ADD {
+                app.screen = Screen::Computers;
+            } else if let Some(computer) = all.iter().find(|computer| id(computer) == chosen) {
+                app.problem = app.computers.choose(computer.clone()).err();
+                app.computer_changed();
+            }
+        })
+        .build(k, layer);
+    col().w_full().pb(NEAR).child(select)
+}
+
+fn view(app: &App, cx: &mut Cx<App>) -> El {
+    // Enter presses what has the focus, as Space does.
+    cx.press_on_return();
+    let k = &look::kit(cx.system_dark()).with_text_scale(cx.system_text_scale());
+    let mut layer = Vec::new();
+    let title = app.screen.title(app);
+    let heading = text(title.clone()).role("heading").font(k.ty.body_medium);
+    let toolbar = Toolbar::new()
+        .label(title)
+        .leading(heading.color(k.c.text_base));
+    let mut main = col().w_full().h_full().min_h(0.0);
+    if let Some(problem) = &app.problem {
+        let close = ui::button("Close", ui::Look::Plain);
+        let close = close.on_press(|app: &mut App, _: &mut Tx| app.problem = None);
+        let close = close.build(k).key("problem-close");
+        let banner = ui::banner(k, "That did not work", problem, [close]);
+        main = main.child(col().w_full().padding(INSET).child(banner.key("problem")));
+    }
+    let content = app.screen.view(app, k, &mut layer);
+    let sidebar = sidebar(app, k, &mut layer);
+    // This app's question first: closing the window comes before what a command asks.
+    match &app.confirm {
+        Some(confirm) => ui::confirm(k, confirm, &mut layer),
+        None => job::dialog(app, k, &mut layer),
+    }
+    let shell = SplitView::new(main.child(content))
+        .sidebar(&app.sidebar, |app: &mut App| &mut app.sidebar, sidebar)
+        .toolbar(toolbar)
+        .titlebar_inset(cx.titlebar_inset())
+        .main_min_width(420.0)
+        .flat_main(true)
+        .reduced_motion(cx.is_reduced_motion())
+        .build(k);
+    rune_kit::root(shell, layer)
+}
+
+fn spec() -> AppSpec<App> {
+    AppSpec {
+        min_size: Some((720.0, 480.0)),
+        poll: Some(poll),
+        #[cfg(feature = "tooling")]
+        scenes: crate::screens::SCENES,
+        setup: Some(|app, waker| {
+            *app.ui.waker.lock().unwrap_or_else(PoisonError::into_inner) = Some(waker);
+        }),
+        ..AppSpec::without_init("Dungeon", (1000.0, 700.0), view)
+    }
+}
+
+pub fn run() {
+    let init = || {
+        let can_run = !cfg!(target_os = "macos");
+        App::new(Computers::new(
+            Prefs::open(APP_ID),
+            crate::cli::locate(),
+            can_run,
+        ))
+    };
+    spec()
+        .with_init(init)
+        .app_id(APP_ID)
+        .chrome(Chrome {
+            full_size_content: true,
+            traffic_lights: Some((16.0, 18.0)),
+            drag_regions: true,
+        })
+        .on_close_request(|app, _| match may_close(app) {
+            true => CloseResponse::Close,
+            false => CloseResponse::Defer,
+        })
+        .on_quit_request(|app, _| match may_close(app) {
+            true => QuitResponse::Quit,
+            false => QuitResponse::Defer,
+        })
+        .run();
+}
+
+/// Icons on a 16 point grid with a 1.2 point line, as Rune's own.
+mod icons {
+    use rune::Icon;
+
+    macro_rules! icons {
+        ($($name:ident $id:literal $body:literal;)*) => {$(
+            pub static $name: Icon = Icon {
+                name: $id,
+                view: 16.0,
+                body: concat!(
+                    r#"<g stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none">"#,
+                    $body,
+                    "</g>"
+                ),
+            };
+        )*};
+    }
+
+    icons! {
+        COMPUTER "dungeon-computer" r#"<rect x="2.5" y="3" width="11" height="7.5" rx="1.5"/><path d="M8 10.5V13M5.5 13H10.5"/>"#;
+        UPDATES "dungeon-updates" r#"<path d="M13 8A5 5 0 1 1 11.3 4.2M11.5 2V4.5H9"/>"#;
+        SETTINGS "dungeon-settings" r#"<path d="M3 5H8M11.5 5H13M3 11H4.5M8 11H13"/><circle cx="9.75" cy="5" r="1.75"/><circle cx="6.25" cy="11" r="1.75"/>"#;
+    }
+}
+
+/// The app without a window, for the tests of every screen.
+#[cfg(test)]
+pub mod testing {
+    use rune::{Env, Runtime};
+
+    use super::*;
+    use crate::fake::{self, Fake};
+
+    pub fn app(fake: Fake) -> App {
+        let mut app = App::new(Computers::new(Prefs::memory(), None, true));
+        fake::show(&mut app, fake);
+        app
+    }
+
+    /// Drawn once the list has been read.
+    pub fn runtime(app: App) -> Runtime<App> {
+        let env = Env::new(true, 1.0);
+        let mut runtime = spec()
+            .with_state(app)
+            .headless_runtime((1000.0, 1000.0), env);
+        settle(&mut runtime);
+        runtime
+    }
+
+    pub fn show(runtime: &mut Runtime<App>, screen: Screen) {
+        runtime.update(|app, _| app.screen = screen);
+        settle(runtime);
+    }
+
+    /// Long enough for answers of the fake to arrive and for motion to end.
+    pub fn settle(runtime: &mut Runtime<App>) {
+        for _ in 0..8 {
+            runtime.frame(0.1);
+        }
+    }
+
+    /// Every text in the window.
+    pub fn says(runtime: &Runtime<App>) -> String {
+        let elements = runtime.elements();
+        let texts = elements.iter().filter(|element| !element.exiting);
+        let texts: Vec<String> = texts.filter_map(|element| element.text.clone()).collect();
+        texts.join(" | ")
+    }
+
+    pub fn key_of_focus(runtime: &Runtime<App>) -> Option<String> {
+        let elements = runtime.elements();
+        elements.iter().find(|element| element.focused)?.key.clone()
+    }
+
+    pub fn launched(runtime: &Runtime<App>) -> &[Launch] {
+        &runtime.state.launched
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::{app, runtime, says, settle, show};
+    use super::*;
+    use crate::fake::{Fake, LIST, Reply};
+
+    fn reads(runtime: &rune::Runtime<App>) -> usize {
+        runtime.state.fake().count("list --json")
+    }
+
+    #[test]
+    fn the_list_is_read_again_every_few_seconds() {
+        let mut runtime = runtime(app(Fake::new()));
+        assert_eq!(reads(&runtime), 1);
+        for _ in 0..12 {
+            runtime.frame(1.0);
+        }
+        assert_eq!(reads(&runtime), 3);
+    }
+
+    #[test]
+    fn an_answer_from_the_computer_before_is_dropped() {
+        let mut app = app(Fake::new());
+        let tx = &mut Tx::default();
+        app.read::<Vec<Dungeon>>(&["list", "--json"], |app, list, _| {
+            app.list = list.unwrap();
+        });
+        app.computer_changed();
+        while let Ok(apply) = app.received.try_recv() {
+            apply(&mut app, tx);
+        }
+        assert!(app.list.is_empty());
+    }
+
+    #[test]
+    fn the_window_stays_open_while_dungeon_is_at_work() {
+        let mut runtime = runtime(app(Fake::new().on("start", vec![Reply::Hang], 0)));
+        assert!(may_close(&mut runtime.state));
+        runtime.click("dungeon-scratch");
+        settle(&mut runtime);
+        runtime.click("start");
+        runtime.update(|app, _| assert!(!may_close(app)));
+        settle(&mut runtime);
+        assert!(says(&runtime).contains("Starting scratch has not finished"));
+        runtime.click("question-refuse");
+        settle(&mut runtime);
+        assert!(runtime.state.jobs.working().is_some());
+    }
+
+    #[test]
+    fn folders_are_whole_paths_here_and_elsewhere() {
+        let mut app = app(Fake::new());
+        #[cfg(unix)]
+        assert_eq!(app.typed_folder(" ~/a b ").unwrap(), "/home/me/a b");
+        assert!(app.typed_folder("").is_err() && app.typed_folder("src").is_err());
+        app.computers.add(Host::new("box").unwrap()).unwrap();
+        assert_eq!(app.typed_folder("~/a b").unwrap(), "./a b");
+        assert_eq!(app.typed_folder("/srv/x").unwrap(), "/srv/x");
+        assert_eq!(app.tilde("/home/me/x".as_ref()), "/home/me/x");
+    }
+
+    #[test]
+    fn every_control_has_a_name_and_no_text_misleads() {
+        let hostile = LIST.replace("trial", "tr\\u202eial\\u0007");
+        let mut runtime = runtime(app(Fake::new().lists(Ok(&hostile))));
+        for screen in [
+            Screen::Dungeons,
+            Screen::Create,
+            Screen::Updates,
+            Screen::Settings,
+            Screen::Computers,
+        ] {
+            show(&mut runtime, screen);
+            for element in runtime.elements() {
+                let name = element.accessible_name.or(element.label).or(element.text);
+                let control = ["button", "textbox", "combobox", "switch", "radio"];
+                if control.contains(&element.role) {
+                    let named = name.as_ref().is_some_and(|name| !name.is_empty());
+                    assert!(named, "{screen:?}: {}", element.path);
+                }
+                let name = name.unwrap_or_default();
+                let bad = |c: char| ui::misleads(c) || (c.is_control() && c != '\n');
+                assert!(!name.contains(bad), "{screen:?}: {name:?}");
+            }
+        }
+    }
+}
