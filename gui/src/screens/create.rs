@@ -394,6 +394,13 @@ fn plan(app: &App) -> Result<Sequence, Vec<(Field, String)>> {
     })
 }
 
+#[cfg(test)]
+pub fn fill_and_create(app: &mut App, name: &str, folder: &str, tx: &mut Tx) {
+    app.create.name = TextEdit::new(name);
+    app.create.folders[0].path = TextEdit::new(folder);
+    create(app, tx);
+}
+
 fn create(app: &mut App, tx: &mut Tx) {
     app.create.tried = true;
     match plan(app) {

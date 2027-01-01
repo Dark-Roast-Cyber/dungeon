@@ -28,6 +28,14 @@ cargo build --manifest-path ../Cargo.toml
 DUNGEON=../target/debug/dungeon cargo test --locked -- --ignored real_dungeon
 ```
 
+One test takes a real dungeon named `app-live-test` through its life, with your container engine. Give
+it a `dungeon` that uses an empty settings folder, such as this script, and an empty folder to share:
+
+```sh
+printf '#!/bin/sh\nXDG_CONFIG_HOME=/tmp/live/conf exec %s "$@"\n' "$PWD/../target/debug/dungeon" > /tmp/live/dungeon
+DUNGEON_PROGRAM=/tmp/live/dungeon DUNGEON_FOLDER=/tmp/live/app cargo test --locked -- --ignored a_dungeon_is_created
+```
+
 ## Take a picture of a screen
 
 `--features tooling` adds scenes with made-up dungeons, drawn without a window:

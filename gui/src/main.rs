@@ -25,6 +25,8 @@ mod dungeon;
 #[cfg(any(test, feature = "tooling"))]
 mod fake;
 mod job;
+#[cfg(test)]
+mod live;
 mod look;
 mod screens;
 mod terminal;
