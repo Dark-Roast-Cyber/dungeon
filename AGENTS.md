@@ -21,6 +21,7 @@ Every file starts with a comment that says what it owns. Start here:
 | What a dungeon can reach on the network | the rules: `src/network.rs`; applying them: `src/engine.rs` |
 | SSH keys and names | `src/ssh.rs` |
 | Connecting a computer | the script: `src/remote.rs`; setting up desktop apps there: `src/apps.sh`, `src/claude.pl`; what its key may do here: `src/access.rs` |
+| Installing and updating Dungeon and its desktop app | `scripts/install.sh` (also run by `src/update.rs`), `scripts/install-local.sh`; release files of the app: `scripts/package-gui.sh`; its icon and menu entry: `gui/assets/` |
 | Anything about Windows | `src/windows/`, starting with the overview in `mod.rs` |
 | Questions for another program instead of a terminal | `src/question.rs` |
 | How output looks | `src/ui.rs`, and `src/style.sh` for the scripts `connect` prints; the rules for looks and wording are in `CONTRIBUTING.md` |
