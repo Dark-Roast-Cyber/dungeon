@@ -190,12 +190,6 @@ fn start(app: &mut App, name: &str, tx: &mut Tx) {
     run(app, Place::Work, task, tx);
 }
 
-/// Whether it is reading about the chosen dungeon.
-#[cfg(test)]
-pub fn is_reading(app: &App) -> bool {
-    app.dungeons.page.reading.busy
-}
-
 pub fn restart(app: &mut App, name: &str, tx: &mut Tx) {
     let verb = ["Restart", "Restarting", "Restarted"];
     let task = task(name, &["reload"], verb);

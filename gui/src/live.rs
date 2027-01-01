@@ -10,9 +10,9 @@ use rune::Runtime;
 use crate::app::App;
 use crate::app::testing::{runtime, says, settle};
 use crate::cli::Cli;
-use crate::computers::Computers;
+use crate::computers::{Computers, Host};
 use crate::job;
-use crate::screens::{Screen, create, dungeons};
+use crate::screens::{Screen, create};
 
 const NAME: &str = "app-live-test";
 
@@ -37,14 +37,8 @@ fn wait_long(
     panic!("no {what}: {}", says(app));
 }
 
-/// Nothing of the app is at work in the dungeon. Dungeon takes its own short scripts for work
-/// that a restart would stop, and asks about them, if two commands run at the same time.
-fn calm(app: &Runtime<App>) -> bool {
-    !dungeons::is_reading(&app.state)
-}
-
 fn press(app: &mut Runtime<App>, key: &str) {
-    wait(app, key, |app| calm(app) && app.find(key).is_some());
+    wait(app, key, |app| app.find(key).is_some());
     app.update(|_, tx| tx.scroll_into_view(key));
     settle(app);
     app.click(key);
@@ -58,7 +52,7 @@ fn wait_for(app: &mut Runtime<App>, words: &str) {
 /// The command has ended, and says `words`.
 fn wait_done(app: &mut Runtime<App>, words: &str) {
     wait(app, words, |app| {
-        !job::is_working(&app.state, NAME) && calm(app) && says(app).contains(words)
+        !job::is_working(&app.state, NAME) && says(app).contains(words)
     });
 }
 
@@ -108,7 +102,14 @@ fn a_dungeon_is_created_used_restarted_stopped_started_and_deleted() {
     let (program, folder) = (env("DUNGEON_PROGRAM"), env("DUNGEON_FOLDER"));
     let mut app = App::new(Computers::new(rune::prefs::Prefs::memory(), None, true));
     let terminal = Terminal(program.clone().into());
-    app.cli = Some(Cli::Here(program.into()));
+    // With DUNGEON_SSH, an `ssh` that reaches the same dungeons on localhost.
+    app.cli = Some(match std::env::var_os("DUNGEON_SSH") {
+        Some(ssh) => Cli::Other {
+            ssh: ssh.into(),
+            host: Host::new("localhost").unwrap(),
+        },
+        None => Cli::Here(program.into()),
+    });
     let app = &mut runtime(app);
     wait(app, "list", |app| app.state.ready);
     assert!(app.state.list.is_empty(), "use an empty XDG_CONFIG_HOME");
@@ -188,7 +189,6 @@ fn safe_copy(app: &mut Runtime<App>, terminal: &Terminal, folder: &Path) {
     let args = ["--agent=opencode", "--safe", "--yes", "--auth=skip", &path];
     let mut agent = terminal.command(folder, &args).spawn().unwrap();
     let end = Instant::now() + Duration::from_secs(120);
-    // Only `list` stays out of the dungeon: see `calm`.
     let is_made = || {
         let list = terminal.run(folder, &["list", "--json"]).stdout;
         let list = String::from_utf8_lossy(&list).into_owned();
