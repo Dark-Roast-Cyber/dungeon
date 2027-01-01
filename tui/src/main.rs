@@ -11,6 +11,8 @@ use ratatui::DefaultTerminal;
 use ratatui::crossterm::event;
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -24,7 +26,8 @@ fn main() -> io::Result<()> {
     }
     // Ctrl-C while a command has the terminal must end that command, not this
     // program. A handler, unlike SIG_IGN, is reset in the child.
-    signal_hook::flag::register(signal_hook::consts::SIGINT, Default::default())?;
+    let interrupted = Arc::<AtomicBool>::default();
+    signal_hook::flag::register(signal_hook::consts::SIGINT, interrupted)?;
 
     let real = |path: io::Result<PathBuf>| path.and_then(|p| p.canonicalize());
     let mut app = App {
