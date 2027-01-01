@@ -1,9 +1,28 @@
 # Changelog
 
-## Unreleased
+## 0.4.4
 
-- In a folder that only one dungeon shares, commands such as `dungeon shell` now use that dungeon
-  instead of your default one. `-d` and `config.toml` still win.
+Still an early preview, and still a prerelease. Linux x64 is the tested platform; Windows 11 is new,
+and macOS is experimental.
+
+Install or upgrade on Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scripts/install.sh | sh
+```
+
+If you installed from source, use `dungeon update self` instead. Then run `dungeon` or
+`dungeon reload` once for each dungeon. Logins, sessions and files are kept.
+
+**Changed**
+
+- **Commands use the dungeon of the folder you are in.** In a folder that only one dungeon shares,
+  commands without `-d`, such as `dungeon shell`, now use that dungeon instead of your default one.
+  This includes `dungeon destroy`, which names the dungeon and asks first unless you add `--yes`.
+  `-d` and `config.toml` still win.
+
+See the [guide](https://github.com/Dark-Roast-Cyber/dungeon/blob/v0.4.4/docs/guide.md) and
+[what was tried on real systems](https://github.com/Dark-Roast-Cyber/dungeon/blob/v0.4.4/docs/validation.md).
 
 ## 0.4.3
 
