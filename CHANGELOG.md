@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.4.3
+
+Still an early preview, and still a prerelease. Linux x64 is the tested platform; Windows 11 is new,
+and macOS is experimental.
+
+Install or upgrade on Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scripts/install.sh | sh
+```
+
+If you installed from source, use `dungeon update self` instead. Then run `dungeon` or
+`dungeon reload` once for each dungeon. Logins, sessions and files are kept.
+
+**New**
+
+- **Output that is easy to scan.** Results, warnings, questions and the values to copy each look the
+  same everywhere, also in what `connect` prints on another computer and in the installer.
+- **Your OpenCode plugins from npm.** `dungeon import opencode --add plugins` also finds the npm
+  packages in your OpenCode settings, shows them, and installs them in the dungeon once you agree.
+  Their options are not copied, because they can hold keys.
+- **Imported settings stay current.** After an import, opening OpenCode with `dungeon` offers later
+  changes, plugins included, and `dungeon status` says when the copy is out of date. Dungeons that
+  already have a copy keep it as it is until you run `dungeon --agent opencode --config follow`.
+- **Signed release files.** `gh attestation verify FILE -R Dark-Roast-Cyber/dungeon` checks that a file
+  was built by this repository's release workflow.
+
+**Fixed**
+
+- `connect --undo` could change backslashes in `~/.ssh/config` on systems such as Debian and Ubuntu.
+- On Windows, the commands that `connect` prints broke for folders with spaces in their names.
+- Control characters in folder names could reach the terminal.
+- `dungeon help COMMAND` printed colors even with `NO_COLOR`.
+- Replacing imported settings that could not be read made every later import fail.
+
+See the [guide](https://github.com/Dark-Roast-Cyber/dungeon/blob/v0.4.3/docs/guide.md) and
+[what was tried on real systems](https://github.com/Dark-Roast-Cyber/dungeon/blob/v0.4.3/docs/validation.md).
+
 ## 0.4.2
 
 Still an early preview, and still a prerelease. Linux x64 is the tested platform; Windows 11 is new.

@@ -5,7 +5,7 @@ that binary and must not reimplement configuration, lifecycle or SSH behavior.
 
 ## Availability
 
-- **Release archives:** [v0.4.2](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.2)
+- **Release archives:** [v0.4.3](https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.4.3)
   is published as a GitHub prerelease. The release workflow builds Linux x64,
   macOS (arm64, x64) and Windows x64 archives and a separate `SHA256SUMS`. Each
   Unix tar holds `dungeon`, `README.md` and `LICENSE`. The Windows zip also
@@ -18,7 +18,7 @@ that binary and must not reimplement configuration, lifecycle or SSH behavior.
   a compromised release, and runs the program once before replacing the old one. It changes
   nothing else and leaves source installs alone. Releases since 0.4.2 also carry a copy.
   To switch from source to releases, remove `~/.local/bin/dungeon.source` first.
-- **Where a file was built:** releases after 0.4.2 are signed by the release workflow. With the
+- **Where a file was built:** releases since 0.4.3 are signed by the release workflow. With the
   GitHub CLI, `gh attestation verify FILE -R Dark-Roast-Cyber/dungeon` checks that a downloaded
   archive or `install.sh` came from it. The install script does not check this itself.
 - **Source:** `scripts/install-local.sh` builds with `cargo build --release --locked`
