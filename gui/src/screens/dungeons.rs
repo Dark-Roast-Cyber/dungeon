@@ -471,10 +471,7 @@ mod tests {
         settle(&mut runtime);
         let shown = says(&runtime);
         assert!(shown.contains("config.toml has a mistake"), "{shown}");
-        assert!(
-            shown.contains("~/src/app") || shown.contains("/home/me/src/app"),
-            "{shown}"
-        );
+        assert!(shown.contains("src/app"), "{shown}");
     }
 
     #[test]

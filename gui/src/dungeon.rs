@@ -85,7 +85,10 @@ pub fn tilde(path: &Path, home: &Path) -> String {
     match path.strip_prefix(home) {
         Ok(below) if below.as_os_str().is_empty() => "~".into(),
         Ok(below) if !home.as_os_str().is_empty() => {
-            format!("~{}{}", std::path::MAIN_SEPARATOR, below.display())
+            // As the path itself is written: Windows takes both.
+            let path = path.to_string_lossy();
+            let separator = if path.contains('\\') { '\\' } else { '/' };
+            format!("~{separator}{}", below.display())
         }
         _ => path.display().to_string(),
     }
