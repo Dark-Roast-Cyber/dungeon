@@ -120,8 +120,10 @@ With the hidden `--ask TOKEN`, a command sends its yes-or-no questions to the pr
 it instead of needing a terminal. `src/question.rs` has the format. They are the same questions:
 `--yes` still does not answer for stopping running work.
 
-[`tui/`](../tui/README.md) is an optional program that reads this and runs `dungeon` commands.
-It is a separate crate with its own lockfile, and no part of the main binary or its releases.
+[`gui/`](../gui/README.md) is the optional desktop app. It reads this JSON, runs `dungeon` commands and
+shows their questions, on this computer or through the user's own `ssh` on another one. It decides
+nothing itself and never passes `--yes`; what it can do, commands can too. What needs a terminal, such
+as an agent, opens in one. It is a separate crate with its own lockfile, and no part of the main binary.
 
 ## State
 

@@ -495,6 +495,19 @@ and keeps the old file as `defaults.json.old`.
 Dungeon tries Podman before Docker. To choose explicitly, run
 `dungeon -d work init --engine docker` before the first launch.
 
+## Desktop app
+
+The app is optional: everything it does is also a command. It shows your dungeons, creates, starts,
+restarts and deletes them, shares folders, changes [settings](#settings) and finds updates. Agents,
+shells and sign-in open in your terminal program. [Install it](distribution.md#desktop-app) and open
+**Dungeon** from your application menu.
+
+It can also show the dungeons of another computer. Choose **Add a computer** at the top left and give
+the name you use with `ssh`, such as `me@desktop`. This uses your own SSH login to that computer, not
+the limited key that `dungeon connect` makes. It needs Dungeon there, a login that asks for no password
+(a key, or an SSH agent), and nothing else. On a Mac, which cannot run dungeons itself, this is what
+the app is for.
+
 ## Look for updates
 
 ```sh

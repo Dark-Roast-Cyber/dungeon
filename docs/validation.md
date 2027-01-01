@@ -48,10 +48,6 @@ does not apply.
 | Stays online for days | 5 days, 2026-12-28 | No | 2 days 20 hours, 2026-12-26 |
 | `destroy` leaves nothing behind | 2026-12-28 | 2026-12-27 | No |
 
-The optional [`dungeon-tui`](../tui/README.md) ran each of its commands on 2026-12-29 on Linux, in tmux
-at 80x24 and 40x20, with a stand-in agent. An engine that does not work was a fake `podman`.
-It was not tried with Docker, a real agent, macOS or Windows.
-
 ### Reaching a dungeon from another computer
 
 `connect remote`, pasted there, followed by that system's own `ssh`. Since 2026-12-28 it

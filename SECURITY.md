@@ -332,6 +332,17 @@ host shell commands. Configuration and engine output are never evaluated.
   if its terminal allows OSC 52. The guest's tmux configuration passes this on so
   copying works. Check pasted commands that an agent copied.
 
+### Desktop app
+
+The optional app has no rights of its own. It runs `dungeon` as you, never with `--yes`, and shows each
+of its questions; only a click on the button that says what happens agrees. Questions carry a token made
+for that one command, so text from an agent or a build cannot pass for one. Text from dungeons is cleaned
+before it is shown.
+
+For another computer it runs your own `ssh` with your configuration and keys, without asking for a
+password, and accepts no unknown host key. Whoever can use that login can do everything you can there,
+as in a terminal. It stores only the names of the computers you add.
+
 ## Project paths
 
 Projects are mounted at their host path, which shows the guest the host user name and
