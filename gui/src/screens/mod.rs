@@ -38,19 +38,20 @@ impl Screen {
 
     /// Read what it shows besides the list of dungeons, with `App::read`. This runs when it
     /// is opened and after each command.
-    pub fn load(self, _app: &mut App) {
+    pub fn load(self, app: &mut App) {
         match self {
-            Self::Dungeons | Self::Create | Self::Updates | Self::Settings | Self::Computers => {}
+            Self::Settings => settings::load(app),
+            Self::Dungeons | Self::Create | Self::Updates | Self::Computers => {}
         }
     }
 
     /// Dialogs and menus go on `layer`.
-    pub fn view(self, app: &App, k: &Kit, _layer: &mut Vec<El>) -> El {
+    pub fn view(self, app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         match self {
             Self::Dungeons => dungeons::view(app, k),
             Self::Create => create::view(app, k),
             Self::Updates => updates::view(app, k),
-            Self::Settings => settings::view(app, k),
+            Self::Settings => settings::view(app, k, layer),
             Self::Computers => computers::view(app, k),
         }
     }
@@ -91,7 +92,27 @@ pub const SCENES: &[Scene] = &[
     }),
     ("create", |app| on(app, Screen::Create)),
     ("updates", |app| on(app, Screen::Updates)),
-    ("settings", |app| on(app, Screen::Settings)),
+    ("settings", |app| {
+        settings::scene(app, settings::Scene::Every)
+    }),
+    ("settings-dungeon", |app| {
+        settings::scene(app, settings::Scene::Dungeon)
+    }),
+    ("settings-refused", |app| {
+        settings::scene(app, settings::Scene::Refused)
+    }),
+    ("settings-restart", |app| {
+        settings::scene(app, settings::Scene::Restart)
+    }),
+    ("settings-broken", |app| {
+        settings::scene(app, settings::Scene::Broken)
+    }),
+    ("settings-folders", |app| {
+        settings::scene(app, settings::Scene::Folders)
+    }),
+    ("settings-old", |app| {
+        settings::scene(app, settings::Scene::TooOld)
+    }),
     ("computers", |app| on(app, Screen::Computers)),
 ];
 

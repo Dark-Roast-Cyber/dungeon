@@ -20,6 +20,14 @@ cargo deny check
 Tests use made-up dungeons (`src/fake.rs`), and shell scripts in place of `dungeon` and `ssh`. They
 never run the real ones. `cargo run` does.
 
+One test sets and unsets every setting with a real `dungeon`, in a temporary home. It runs only when
+you ask for it, after a change in `src/screens/settings/` or in Dungeon's settings:
+
+```sh
+cargo build --manifest-path ../Cargo.toml
+DUNGEON=../target/debug/dungeon cargo test --locked -- --ignored real_dungeon
+```
+
 ## Take a picture of a screen
 
 `--features tooling` adds scenes with made-up dungeons, drawn without a window:

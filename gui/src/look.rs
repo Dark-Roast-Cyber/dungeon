@@ -2,7 +2,7 @@
 //! only for what is wrong or waits. Every color has words beside it.
 
 use rune::{Color, hex};
-use rune_kit::{Kit, PaletteSeed, glyphs};
+use rune_kit::{CheckboxColors, Kit, PaletteSeed, glyphs};
 
 // The only spaces.
 /// Between a line and the smaller one about it.
@@ -46,6 +46,14 @@ pub fn kit(dark: bool) -> Kit {
     // Flat: the derived sheen on buttons looks dirty on white.
     kit.c.depth_top = Color::TRANSPARENT;
     kit.c.depth_bottom = Color::TRANSPARENT;
+    // The derived ones make a switch look black, and a ticked box look empty.
+    (kit.c.knob, kit.c.knob_on) = (Color::WHITE, Color::WHITE);
+    kit.metrics.checkbox = Some(CheckboxColors {
+        fill: kit.c.bg_accent,
+        border: kit.c.bg_accent,
+        mark: if dark { kit.c.bg_base } else { Color::WHITE },
+        ..CheckboxColors::kit(&kit)
+    });
     kit.glyph.triangle_right = &glyphs::CHEVRON_RIGHT;
     kit
 }
