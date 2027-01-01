@@ -23,12 +23,12 @@ test("staging removes private only from generated platform packages", (t) => {
   }
 
   const result = stagePackages(native, staged);
-  assert.equal(result.version, "0.4.3");
+  assert.equal(result.version, "0.4.4");
   assert.equal(result.targets.length, 4);
 
   const generated = JSON.parse(readFileSync(join(staged, "linux-x64", "package.json"), "utf8"));
   assert.equal(generated.private, undefined);
-  assert.equal(generated.version, "0.4.3");
+  assert.equal(generated.version, "0.4.4");
   assert.equal(readFileSync(join(staged, "win32-x64/bin/dungeon-linux"), "utf8"), "synthetic binary");
 
   const template = JSON.parse(
@@ -63,9 +63,9 @@ test("packed Linux launcher preserves executable bytes, literal argv and native 
   const launcher = join(root, "node_modules/@agent-archaeology/dungeon");
   mkdirSync(platform, { recursive: true });
   mkdirSync(launcher, { recursive: true });
-  const platformExtract = spawnSync("tar", ["-xzf", join(root, "agent-archaeology-dungeon-linux-x64-0.4.3.tgz"), "--strip-components=1", "-C", platform]);
+  const platformExtract = spawnSync("tar", ["-xzf", join(root, "agent-archaeology-dungeon-linux-x64-0.4.4.tgz"), "--strip-components=1", "-C", platform]);
   assert.equal(platformExtract.status, 0);
-  const launcherExtract = spawnSync("tar", ["-xzf", join(root, "agent-archaeology-dungeon-0.4.3.tgz"), "--strip-components=1", "-C", launcher]);
+  const launcherExtract = spawnSync("tar", ["-xzf", join(root, "agent-archaeology-dungeon-0.4.4.tgz"), "--strip-components=1", "-C", launcher]);
   assert.equal(launcherExtract.status, 0);
   const result = spawnSync(process.execPath, [join(launcher, "bin/dungeon.js"), "two words;$(literal)"], { encoding: "utf8" });
   assert.equal(result.status, 23, result.stderr);
