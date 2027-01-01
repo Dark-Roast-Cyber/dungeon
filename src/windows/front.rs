@@ -33,6 +33,28 @@ pub(crate) struct Front {
     stamp: PathBuf,
 }
 
+/// Without what follows `run`, `exec` or `ssh`, which is for another program.
+fn own(args: &[String]) -> impl Iterator<Item = &String> {
+    args.iter()
+        .take_while(|arg| !["run", "exec", "ssh"].contains(&arg.as_str()))
+}
+
+fn token(args: &[String]) -> Option<&String> {
+    own(args).skip_while(|arg| *arg != question::FLAG).nth(1)
+}
+
+/// The Linux program reports its own errors.
+#[cfg(windows)]
+pub(crate) fn report(error: &Error) {
+    let args = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into());
+    match token(&args.collect::<Vec<_>>()) {
+        Some(token) => question::error(token, &error.to_string()),
+        None => eprintln!("dungeon: {error}"),
+    }
+}
+
 #[cfg(windows)]
 pub(crate) fn run() -> Result<i32> {
     console::ignore_interrupts();
@@ -305,16 +327,11 @@ impl Front {
              \x20 - an entry that starts it when you sign in, so running dungeons come back\n\
              Your other WSL distributions stay as they are."
         );
-        // What follows `run`, `exec` or `ssh` is for another program.
-        let own = || {
-            args.iter()
-                .take_while(|arg| !["run", "exec", "ssh"].contains(&arg.as_str()))
-        };
-        if own().any(|arg| arg == "-y" || arg == "--yes") {
+        if own(args).any(|arg| arg == "-y" || arg == "--yes") {
             return Ok(());
         }
         const QUESTION: &str = "Type y to set it up: ";
-        if let Some(token) = own().skip_while(|arg| *arg != question::FLAG).nth(1) {
+        if let Some(token) = token(args) {
             return match question::ask(token, false, QUESTION)? {
                 true => Ok(()),
                 false => Err(Error::new("cancelled; nothing changed")),

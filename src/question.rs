@@ -11,6 +11,8 @@
 //! The token is new for each command, so that output of an agent's installer, which Dungeon
 //! may repeat, cannot pass for a question. The id keeps `yes |` from agreeing to anything.
 //! The same questions are asked as on a terminal; this answers none of them.
+//!
+//! If the command fails, its last line is `{"ask":"TOKEN","error":"why"}`.
 
 use crate::Result;
 #[cfg(unix)]
@@ -80,6 +82,12 @@ pub(crate) fn ask(token: &str, loss: bool, prompt: &str) -> Result<bool> {
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer)?;
     Ok(answer.trim() == format!("{id} yes"))
+}
+
+/// Why a command failed, for the program that started it. Output of a dungeon or a build can
+/// look like an error of Dungeon's own, but does not have the token.
+pub(crate) fn error(token: &str, text: &str) {
+    eprintln!("{}", serde_json::json!({ "ask": token, "error": text }));
 }
 
 /// What agreeing does, for a button: `Type y to share it: ` is `share it`.

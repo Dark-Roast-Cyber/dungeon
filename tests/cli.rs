@@ -3509,7 +3509,9 @@ fn another_program_gets_the_same_questions_and_only_yes_agrees() {
     let question = |text: &str| -> Vec<serde_json::Value> {
         text.lines()
             .filter_map(|line| serde_json::from_str(line).ok())
-            .filter(|asked: &serde_json::Value| asked["ask"] == support::ASK_TOKEN)
+            .filter(|said: &serde_json::Value| {
+                said["ask"] == support::ASK_TOKEN && said["error"].is_null()
+            })
             .collect()
     };
     for refusal in ["", "\n", "1 y\n", "yes\nyes\n", "2 yes\n"] {
@@ -3538,5 +3540,7 @@ fn another_program_gets_the_same_questions_and_only_yes_agrees() {
     assert!(!ok && question(&text)[0]["kind"] == "loss", "{text}");
     assert!(f.ask_json(&["destroy"], "1 yes\n").0);
     let out = f.run(&["--ask", support::ASK_TOKEN]);
-    assert!(String::from_utf8_lossy(&out.stderr).contains("needs a terminal"));
+    let said: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(said["ask"], support::ASK_TOKEN);
+    assert_eq!(said["error"], "opening an agent needs a terminal");
 }

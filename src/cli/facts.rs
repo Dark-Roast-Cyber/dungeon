@@ -4,6 +4,12 @@
 use super::*;
 use crate::env::Project;
 use serde::Serialize;
+use std::collections::BTreeMap;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+/// How long comparing safe copies may take.
+const COMPARE: Duration = Duration::from_secs(20);
 
 /// What could not be found out is null. `error` says why the dungeon's state is unknown,
 /// `problems` why anything else is.
@@ -126,6 +132,21 @@ pub(super) fn status_json(name: &str) -> Result<i32> {
     Ok(0)
 }
 
+/// How many changes each safe copy has. A dungeon can fill its copy with more than can be
+/// compared in time, which must not keep the rest from being shown. The program does not
+/// wait for this when it ends.
+fn compare_copies(name: &str) -> Receiver<(String, Option<usize>)> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let name = name.to_owned();
+    std::thread::spawn(move || {
+        let Ok(env) = Env::load(&name) else { return };
+        for project in env.config.projects.iter().filter(|p| p.mode == Mode::Copy) {
+            let _ = sender.send((project.name.clone(), pending(&env, project)));
+        }
+    });
+    receiver
+}
+
 impl Facts {
     fn fill(&mut self, env: &Env) {
         self.recorded(env);
@@ -133,18 +154,22 @@ impl Facts {
         std::thread::scope(|s| {
             // Both compare files, which takes a while for a large copy.
             let outdated = s.spawn(|| import::outdated(env));
-            let copies = s.spawn(|| {
-                let count = |p: &Project| (p.mode == Mode::Copy).then(|| pending(env, p));
-                env.config.projects.iter().map(count).collect::<Vec<_>>()
-            });
+            let copies = compare_copies(&env.name);
             match guest.state() {
                 Ok((state, spec)) => self.container(&guest, &state, &spec),
                 Err(e) => self.error = Some(e.to_string()),
             }
             self.opencode.outdated = Some(finished(outdated));
-            for (folder, count) in self.folders.iter_mut().zip(finished(copies)) {
-                folder.pending = count.flatten();
-                if count == Some(None) {
+            let end = Instant::now() + COMPARE;
+            let mut counts = BTreeMap::new();
+            while let Ok((copy, count)) =
+                copies.recv_timeout(end.saturating_duration_since(Instant::now()))
+            {
+                counts.insert(copy, count);
+            }
+            for folder in self.folders.iter_mut().filter(|f| f.mode == Mode::Copy) {
+                folder.pending = counts.get(&folder.name).copied().flatten();
+                if folder.pending.is_none() {
                     self.problems.push(format!(
                         "the safe copy {} could not be compared with your folder",
                         folder.name

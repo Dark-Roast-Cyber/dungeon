@@ -118,7 +118,8 @@ lists, `--add` and `--remove` leave entries of other writers alone. The keys are
 
 With the hidden `--ask TOKEN`, a command sends its yes-or-no questions to the program that started
 it instead of needing a terminal. `src/question.rs` has the format. They are the same questions:
-`--yes` still does not answer for stopping running work.
+`--yes` still does not answer for stopping running work. The error that a command ends with is then also
+JSON, with the token, so that output of a dungeon cannot pass for it.
 
 [`gui/`](../gui/README.md) is the optional desktop app. It reads this JSON, runs `dungeon` commands and
 shows their questions, on this computer or through the user's own `ssh` on another one. It decides
