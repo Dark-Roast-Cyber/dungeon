@@ -172,6 +172,13 @@ pub(super) fn dungeon_names() -> Vec<CompletionCandidate> {
     names.into_iter().map(CompletionCandidate::new).collect()
 }
 
+pub(super) fn setting_keys() -> Vec<CompletionCandidate> {
+    let settings = settings::SETTINGS.iter();
+    settings
+        .map(|s| CompletionCandidate::new(s.key).help(Some(s.title.into())))
+        .collect()
+}
+
 /// Projects of the dungeon the typed line selects.
 pub(super) fn projects_here(copies: bool) -> Vec<crate::env::Project> {
     // The shell passes the words typed so far as this process's arguments.

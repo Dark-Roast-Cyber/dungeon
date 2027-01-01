@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+**Added**
+
+- **Change any setting from a terminal.** `dungeon config set KEY VALUE` and `dungeon config unset KEY`
+  write `config.toml` for you, for everything, one dungeon (`-d NAME`) or one folder (`--folder PATH`).
+  `--add` and `--remove` change lists. They restart nothing and say which running dungeons wait for a
+  `dungeon reload`. `dungeon config set --help` lists the settings.
+- **`dungeon config --json`** shows every setting to other programs.
+
+**Fixed**
+
+- `dungeon doctor` reports a mistake in `config.toml` with the rest of its checks, instead of stopping at it.
+- Commands that take a setting out of `config.toml`, such as `dungeon destroy`, leave its explanation there.
+- A comment at the end of `config.toml` stays where it is when a command adds a section.
+
 ## 0.4.4
 
 Still an early preview, and still a prerelease. Linux x64 is the tested platform; Windows 11 is new,

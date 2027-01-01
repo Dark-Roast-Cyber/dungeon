@@ -16,7 +16,7 @@ developer / desktop apps / VS Code
 
 - `cli`: command dispatch and which dungeon a command means. Below it: `args`, `open`,
   `login`, `lifecycle` (install, reload, update, destroy), `folders` (sharing and safe
-  copies), `connect` (also `key`), `status` (also `doctor`) and `completion`.
+  copies), `connect` (also `key`), `config`, `status` (also `doctor`) and `completion`.
 - `env`: private per-environment configuration, project validation and cwd mapping.
 - `engine`: engine selection, the single engine command boundary, image build,
   container create arguments, lifecycle and guest exec.
@@ -41,6 +41,32 @@ The npm package is a launcher for the native binary and implements no behavior.
 `config.json` below), `agents`, `ssh_port` and `error`. What could not be found out is null
 or empty, and `error` says why. It contains no logins or keys. Treat paths and names as
 untrusted text.
+
+`dungeon config --json` shows `config.toml` the same way:
+
+```text
+{"format": 1, "file": PATH, "error": null or TEXT,
+ "settings": [{"key", "type", "choices", "scopes", "default", "value", "effective", "applies", "title", "help"}],
+ "dungeons": [{"name", "exists", "settings": [{"key", "general", "own", "effective"}]}],
+ "folders": [{"key", "path", "own": {"dungeon", "agent", "agents", "image"}}],
+ "boot": {"on": true, false or null, "commands": [TEXT]}}
+```
+
+- `type` is `bool`, `choice`, `choices`, `number`, `text` or `addresses`; the two agent types have `choices`.
+  `scopes` are `general`, `dungeon` (`-d`) and `folder` (`--folder`). `applies` is `now`, `next_open`,
+  `restart` or `new_dungeons`.
+- `value`, `general` and `own` are what the file has at that place, null if nothing. `effective` is what
+  the file comes down to, not whether a running dungeon has it: see `restart_needed` above. For
+  `limits.pids_limit`, 0 in the file and null in `effective` are the engine's own limit.
+- `dungeons` are all that exist and all that the file names. A folder's `dungeon` is set with
+  `config set default_dungeon NAME --folder PATH`; `dungeon` works there as the key too.
+- If the file has a mistake, `error` says so, the exit code is still 0, each `value` and `effective` is null
+  and `folders` is empty. `boot.on` is null where the engine decides or it is not known; `commands` are
+  what `dungeon config boot` would run.
+
+To change a setting, run `dungeon [-d NAME] config set KEY VALUE... [--folder PATH]`, or `unset`. For
+lists, `--add` and `--remove` leave entries of other writers alone. The keys are in one table,
+`SETTINGS` in `src/settings.rs`; `help` is the comment above the key in `src/config.toml`.
 
 With the hidden `--ask TOKEN`, a command sends its yes-or-no questions to the program that started
 it instead of needing a terminal. `src/question.rs` has the format. They are the same questions:

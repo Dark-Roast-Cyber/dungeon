@@ -99,7 +99,8 @@ A change restarts the dungeon. If work is running, Dungeon asks first or waits f
 - Lists take IPv4 addresses and ranges, not names. A dungeon with limits has no IPv6.
 - Connecting to the dungeon, with `ssh`, `connect` or `tunnel`, works whatever the limits.
 
-These commands are for one dungeon. To limit all of them, use [`dungeon config edit`](#settings).
+These commands are for one dungeon. To limit all of them, use
+[`dungeon config set`](#settings), for example `dungeon config set network.local_network off`.
 Docker dungeons cannot be limited. See [what this does not stop](../SECURITY.md#network-limits).
 
 ## Safe mode
@@ -136,7 +137,7 @@ Git in a dungeon uses the name and email from your own Git settings on this comp
 from them. A name set in a project, or in the dungeon with `git config --global`, wins. Changes
 arrive the next time you run `dungeon`.
 
-- To keep them out, set `git_identity = false` with [`dungeon config edit`](#settings).
+- To keep them out, run `dungeon config set git_identity off`.
 - Names that your Git settings choose by folder (`includeIf`) are not used.
 - On Windows, Dungeon does not see your Windows Git settings. Set the name in the dungeon.
 - Images of your own need a rebuild for this.
@@ -441,6 +442,20 @@ When you close the editor, Dungeon checks the file. If there is a mistake, it sa
 lets you correct it at once. Then it shows what changes in each running dungeon and offers to
 restart it. `dungeon config` shows your settings in short.
 
+To change one without an editor, name it. `dungeon config set --help` lists them all:
+
+```sh
+dungeon config set network.local_network off             # for every dungeon
+dungeon -d work config set network.local_network on      # only for "work"
+dungeon config set network.allow --add 192.168.1.50      # keep the rest of the list (--remove)
+dungeon config set agent claude --folder ~/src/api       # only in that folder
+dungeon config unset network.local_network               # back to the default
+```
+
+These only write the file and restart nothing. They say which running dungeons need a
+`dungeon reload` for the change, or when else it counts. Without `-d` or `--folder` they are for
+everything, also inside a shared folder.
+
 One dungeon or folder can differ:
 
 ```toml
@@ -461,10 +476,10 @@ work.network.local_network = true      # only the dungeon "work"
   example with `dungeon reload`. If another command, such as `share`, needs a restart, it shows these changes
   too and asks. `dungeon status` shows what would change, and `dungeon network` where each
   network setting comes from.
-- **Mistakes stop Dungeon.** A misspelled setting is an error, not ignored. Only
-  `dungeon config edit` works until it is corrected.
-- **Commands write here too** and keep your comments: `dungeon network`, `dungeon config agent`,
-  `dungeon config default`, and `dungeon -d work ~/src/api`, which makes that folder open in
+- **Mistakes stop Dungeon.** A misspelled setting is an error, not ignored. Until it is corrected,
+  only `dungeon config edit` works, and `dungeon doctor`, which says what is wrong.
+- **Commands write here too** and keep your comments: `dungeon config set`, `dungeon network`,
+  `dungeon config agent`, `dungeon config default`, and `dungeon -d work ~/src/api`, which makes that folder open in
   `work`. `dungeon destroy` removes what is set for that dungeon.
 
 `-d` and `DUNGEON_ENV` win over the file. Dungeon reads no settings from project folders, because

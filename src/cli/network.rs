@@ -75,7 +75,7 @@ fn apply(own: &NetworkChoice, all: &NetworkChoice, change: &NetworkArgs) -> Resu
     }
     let elsewhere = |range: &Range, list: &str| {
         Err(Error::new(format!(
-            "{range} is on the {list} list for every dungeon. Change it there with `dungeon config edit`"
+            "{range} is on the {list} list for every dungeon. Take it off with `dungeon config set network.{list} --remove {range}`"
         )))
     };
     for range in &change.allow {
@@ -160,7 +160,7 @@ fn show(env: &Env, settings: &Settings) -> Result<i32> {
     println!("It can reach {}.", rules.describe());
     let _ = note_unapplied(env);
     ui::note(&format!(
-        "{} shows how to change it. For every dungeon, use `dungeon config edit`.",
+        "{} shows how to change it. For every dungeon, use `dungeon config set`.",
         hint(&env.name, "network --help")
     ));
     Ok(0)
