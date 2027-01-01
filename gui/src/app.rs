@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use rune::prefs::Prefs;
 use rune::{AppSpec, Chrome, CloseResponse, Cx, El, QuitResponse, TextEdit, Tx, Waker, col, text};
-use rune_kit::shell::{PaneState, Sidebar, SidebarRow, SplitView, Toolbar};
+use rune_kit::shell::{PaneState, RowStatus, Sidebar, SidebarRow, SplitView, Toolbar};
 use rune_kit::{Kit, Select, SelectOption, SelectState, glyphs};
 
 use crate::cli::{Cli, Problem};
@@ -16,7 +16,7 @@ use crate::computers::{Computer, Computers, Host};
 use crate::dungeon::Dungeon;
 use crate::job::{self, Jobs};
 use crate::look::{self, INSET, NEAR, SIDEBAR_ROW};
-use crate::screens::{Screen, computers, create, dungeons, settings};
+use crate::screens::{Screen, computers, create, dungeons, settings, updates};
 use crate::terminal::Launch;
 use crate::ui::{self, Confirm};
 
@@ -67,8 +67,12 @@ pub struct App {
     // Each screen's own.
     pub dungeons: dungeons::State,
     pub create: create::State,
+    pub updates: updates::State,
     pub adding: computers::State,
     pub settings: settings::State,
+
+    /// The file this app was started from. None in tests.
+    pub program: Option<PathBuf>,
 
     ui: Ui,
     received: Receiver<Apply>,
@@ -102,6 +106,8 @@ impl App {
             problem: None,
             dungeons: dungeons::State::default(),
             create: create::State::default(),
+            updates: updates::State::default(),
+            program: None,
             adding: computers::State::default(),
             settings: settings::State::default(),
             ui: Ui { sender, waker },
@@ -195,6 +201,7 @@ impl App {
         self.dungeons = dungeons::State::default();
         self.create = create::State::default();
         self.settings.computer_changed();
+        self.updates = updates::State::default();
         self.reading = false;
         self.refresh();
         self.open(Screen::Dungeons);
@@ -227,7 +234,11 @@ impl App {
     }
 
     /// The system's dialog, for a folder on this computer.
-    pub fn choose_folder(&mut self, access: fn(&mut App) -> &mut TextEdit, tx: &mut Tx) {
+    pub fn choose_folder(
+        &mut self,
+        access: impl Fn(&mut App) -> &mut TextEdit + 'static,
+        tx: &mut Tx,
+    ) {
         let options = rune::FileDialogOptions::default();
         tx.open_folder(options, move |app: &mut App, answer, _| match answer {
             Ok(Some(folder)) => *access(app) = TextEdit::new(folder.to_string_lossy()),
@@ -362,13 +373,19 @@ fn may_close(app: &mut App) -> bool {
 
 fn sidebar(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let link = |screen: Screen, label: &str, icon: &'static rune::Icon| {
-        let row = SidebarRow::new(label)
+        let has_news = screen == Screen::Updates && app.updates.has_news();
+        let mut row = SidebarRow::new(label)
             .icon(icon)
             .height(k.text_size(SIDEBAR_ROW))
             .selected(app.screen == screen)
             .on_select(move |app: &mut App, _: &mut Tx| app.open(screen));
         let key = format!("screen-{screen:?}").to_lowercase();
-        k.focus_ring(row.build(k), 2.0, -2.0).key(key)
+        let mut name = label.to_owned();
+        if has_news {
+            row = row.status(RowStatus::Unread);
+            name.push_str(", new versions found");
+        }
+        k.focus_ring(row.build(k), 2.0, -2.0).label(name).key(key)
     };
     let mut sidebar = Sidebar::new()
         .label("Dungeons")
@@ -475,11 +492,11 @@ pub fn run() {
     let _ = rune::set_app_icon(include_bytes!("../assets/icon-256.png").as_slice());
     let init = || {
         let can_run = !cfg!(target_os = "macos");
-        App::new(Computers::new(
-            Prefs::open(APP_ID),
-            crate::cli::locate(),
-            can_run,
-        ))
+        let computers = Computers::new(Prefs::open(APP_ID), crate::cli::locate(), can_run);
+        let mut app = App::new(computers);
+        // Before an update replaces the file: Linux then gives its path another name.
+        app.program = std::env::current_exe().ok();
+        app
     };
     spec()
         .with_init(init)

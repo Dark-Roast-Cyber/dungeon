@@ -22,6 +22,38 @@ pub const LIST: &str = r#"[
     "ssh_port":null,"error":"config.json cannot be read: EOF while parsing\u001b[2J"}
 ]"#;
 
+/// `config --json`, without what the app does not read.
+pub const CONFIG: &str = r#"{"format":1,"error":null,"settings":[
+  {"key":"agent","effective":"claude","title":"Agent to open","help":""},
+  {"key":"agents","effective":[],"title":"More agents to install","help":""},
+  {"key":"network.localhost","effective":true,"title":"This computer's servers",
+    "help":"Servers on this computer. Those listening only on 127.0.0.1 are never reachable."},
+  {"key":"network.local_network","effective":true,"title":"Devices near you",
+    "help":"Other devices near you: private, VPN (Tailscale) and link-local addresses."},
+  {"key":"network.internet","effective":true,"title":"The internet",
+    "help":"Everything that is neither this computer nor near you. Agents need it to work and to be installed."},
+  {"key":"limits.git_guard","effective":false,"title":"Protect Git settings and hooks",
+    "help":"Agents cannot change Git settings and hooks in shared folders. Commits still work."},
+  {"key":"limits.no_nested_containers","effective":false,"title":"Protect this computer's kernel",
+    "help":"Programs cannot make containers or sandboxes of their own, which exposes less of this computer's kernel. Codex's own sandbox stops working."}
+  ],"dungeons":[],"folders":[],"boot":{"on":null,"commands":[]}}"#;
+
+/// `update --check --json`.
+pub const VERSIONS: &str = r#"{"format":1,
+  "self":{"installed":"0.4.4","newest":"0.5.0","available":true,"install":"release","can_update":true,
+    "notes":"https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.5.0","error":null},
+  "agents":{"opencode":{"newest":"2.7.0","error":null},"claude":{"newest":"2.1.358","error":null},
+    "codex":{"newest":"0.180.0","error":null}},
+  "dungeons":[
+    {"name":"work","state":"running","agents":[
+      {"agent":"opencode","installed":"2.6.7","available":true},
+      {"agent":"claude","installed":"2.1.358","available":false}],
+      "image_built":"2026-12-30T15:54:45.57Z","restart_needed":true,"error":null},
+    {"name":"scratch","state":"stopped","agents":[{"agent":"codex","installed":null,"available":null}],
+      "image_built":"2026-11-02T08:00:00Z","restart_needed":false,"error":null},
+    {"name":"new","state":"not started yet","agents":[],"image_built":null,"restart_needed":false,"error":null}
+  ]}"#;
+
 /// What a pretended command does next.
 #[derive(Clone)]
 pub enum Reply {
@@ -46,7 +78,10 @@ impl Fake {
         Self {
             list: Mutex::new(Ok(LIST.into())),
             scripts: Vec::new(),
-            answers: Mutex::default(),
+            answers: Mutex::new(vec![
+                ("config --json", Ok(CONFIG.into())),
+                ("update --check --json", Ok(VERSIONS.into())),
+            ]),
             ran: Mutex::default(),
         }
     }

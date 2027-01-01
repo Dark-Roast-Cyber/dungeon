@@ -409,7 +409,8 @@ impl End {
     /// Why it failed, from what it printed.
     pub fn problem(self, output: &str) -> Problem {
         let has = |words: &str| output.contains(words);
-        if has("unexpected argument '--ask'") || has("unexpected argument '--json'") {
+        let unknown = |option: &str| has(&format!("unexpected argument '{option}'"));
+        if unknown("--ask") || unknown("--json") || unknown("--check") {
             return Problem::TooOld;
         }
         match self.code {
