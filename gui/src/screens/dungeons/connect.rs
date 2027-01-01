@@ -62,11 +62,11 @@ pub fn connect(app: &mut App, name: &str, remote: bool, undo: bool, tx: &mut Tx)
     task.asks = "Connect it?".into();
     task.doing = "Getting the instructions".into();
     task.done = "The instructions are ready.".into();
-    let found: fn(&mut App, &str, Printed) = match (remote, undo) {
-        (false, false) => |app, name, printed| show(app, name, false, false, &printed),
-        (false, true) => |app, name, printed| show(app, name, false, true, &printed),
-        (true, false) => |app, name, printed| show(app, name, true, false, &printed),
-        (true, true) => |app, name, printed| show(app, name, true, true, &printed),
+    let found: fn(&mut App, &str, &Printed) = match (remote, undo) {
+        (false, false) => |app, name, printed| show(app, name, false, false, printed),
+        (false, true) => |app, name, printed| show(app, name, false, true, printed),
+        (true, false) => |app, name, printed| show(app, name, true, false, printed),
+        (true, true) => |app, name, printed| show(app, name, true, true, printed),
     };
     let then = Then {
         run: Some(found),
@@ -190,11 +190,11 @@ fn guide_row(k: &Kit, dungeon: &Dungeon, guide: &Guide, here: &str, busy: bool) 
         parts.push(ui::output(k, "guide-said", &guide.notes, |_| None));
     } else {
         parts.push(ui::prose(k, explain(guide, here)));
-        parts.push(ui::paste(k, "guide-copy", "what to paste", &guide.value));
+        parts.push(ui::copyable(k, "guide-copy", "what to paste", &guide.value));
         if let Some(line) = &guide.by_address {
             let about = format!("If it does not find {here} by that name, paste this instead:");
             parts.push(ui::note(k, about));
-            parts.push(ui::paste(k, "guide-address", "the line", line));
+            parts.push(ui::copyable(k, "guide-address", "the line", line));
         }
         if !guide.notes.is_empty() {
             parts.push(ui::note(k, ui::clean(&guide.notes)));

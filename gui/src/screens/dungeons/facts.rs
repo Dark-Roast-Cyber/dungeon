@@ -143,7 +143,7 @@ pub struct Reading {
     turn: Option<u32>,
     /// What the list said about it then.
     listed: Option<Dungeon>,
-    busy: bool,
+    pub busy: bool,
 }
 
 impl Reading {

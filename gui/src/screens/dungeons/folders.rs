@@ -92,6 +92,23 @@ fn shell(app: &mut App, name: &str, folder: Option<&Folder>) {
     app.terminal(&args, place.as_deref());
 }
 
+/// Whether agents reach the real `path`. Dungeon makes no safe copy then.
+fn shares(app: &App, dungeon: &Dungeon, path: &Path) -> bool {
+    let real = dungeon.folders.iter().filter(|folder| !folder.is_copy());
+    let mut places = real.map(|folder| facts::place(app, dungeon, folder));
+    places.any(|shared| path.starts_with(shared))
+}
+
+/// Whether `shell` in the folder that `copy` was made of opens in the copy. Dungeon prefers
+/// the folder itself if that is shared too, and cannot tell several copies apart.
+fn opens_in_copy(dungeon: &Dungeon, copy: &Folder) -> bool {
+    let mut others = dungeon.folders.iter().filter(|other| *other != copy);
+    !others.any(|other| match other.is_copy() {
+        true => other.path == copy.path,
+        false => copy.path.starts_with(&other.path),
+    })
+}
+
 /// `share` adds a folder, and changes the access of one that is shared. Dungeon asks.
 fn share(name: &str, path: &str, shown: &str, read_only: bool) -> Task {
     let mut args = vec!["share"];
@@ -151,6 +168,15 @@ fn add(app: &mut App, name: &str, tx: &mut Tx) {
         }
     };
     if access == COPY {
+        let dungeon = of(app, name);
+        if dungeon.is_some_and(|dungeon| shares(app, dungeon, Path::new(&path))) {
+            app.dungeons.page.form.wrong = Some(
+                "This dungeon shares the real folder already, so a copy would not protect it. \
+                 Stop sharing it first, or use another dungeon."
+                    .into(),
+            );
+            return;
+        }
         open_agent(app, name, Some(Path::new(&path)), true);
         app.dungeons.page.form = Form::default();
         return;
@@ -388,8 +414,18 @@ fn menu(
         })
         .on_close(|app: &mut App| app.dungeons.page.menu = None)
         .trigger(trigger.key(format!("more-{at}")));
+    let shell_here = item(
+        "shell-here",
+        "Open a shell here",
+        |app, name, folder, _, _| {
+            shell(app, name, Some(folder));
+        },
+    );
     if folder.is_copy() {
         if !gone {
+            if opens_in_copy(dungeon, folder) {
+                menu = menu.item(shell_here);
+            }
             menu = menu
                 .item(item("see", "See changes", |app, name, copy, _, _| {
                     see_changes(app, name, &copy.name);
@@ -413,13 +449,7 @@ fn menu(
         return menu.item(delete.danger(true)).build(k, layer);
     }
     if !gone {
-        menu = menu.item(item(
-            "shell-here",
-            "Open a shell here",
-            |app, name, folder, _, _| {
-                shell(app, name, Some(folder));
-            },
-        ));
+        menu = menu.item(shell_here);
         menu = menu.item(if folder.mode == "readonly" {
             item(
                 "access",
@@ -437,17 +467,7 @@ fn menu(
                 },
             )
         });
-        menu = menu
-            .item(item(
-                "copy",
-                "Work on a safe copy",
-                |app, name, folder, _, _| {
-                    let dungeon = of(app, name);
-                    let place = dungeon.map(|dungeon| facts::place(app, dungeon, folder));
-                    open_agent(app, name, place.as_deref(), true);
-                },
-            ))
-            .separator();
+        menu = menu.separator();
     }
     let stop = item(
         "unshare",
@@ -515,7 +535,7 @@ fn form(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool) -> El {
         ui::note(k, ACCESS[form.access].1),
     ];
     if let Some(wrong) = &form.wrong {
-        parts.push(ui::banner(k, "Something is missing", wrong, []).key("share-wrong"));
+        parts.push(ui::banner(k, "This folder cannot be used", wrong, []).key("share-wrong"));
     }
     let cancel = ui::button("Cancel", Look::Plain).on_press(|app: &mut App, tx: &mut Tx| {
         app.dungeons.page.form = Form::default();

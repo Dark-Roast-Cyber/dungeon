@@ -179,7 +179,9 @@ mod tests {
     /// What the command prints that `run` starts in such a folder.
     fn prints(run: impl FnOnce(&Launch) -> Command) -> (String, bool) {
         let root = tempfile::tempdir().unwrap();
-        let folder = root.path().join(FOLDER);
+        // macOS reaches its temporary folder through a link.
+        let place = root.path().canonicalize().unwrap();
+        let folder = place.join(FOLDER);
         std::fs::create_dir(&folder).unwrap();
         let args = [
             "-c",
@@ -193,10 +195,10 @@ mod tests {
             args: args.map(Into::into).into(),
             folder: folder.clone(),
         });
-        let output = command.current_dir(root.path()).output().unwrap();
-        let hit = root.path().join("hit").exists() || folder.join("hit").exists();
+        let output = command.current_dir(&place).output().unwrap();
+        let hit = place.join("hit").exists() || folder.join("hit").exists();
         let text = String::from_utf8(output.stdout).unwrap();
-        let shown = text.replace(&*root.path().canonicalize().unwrap().to_string_lossy(), "");
+        let shown = text.replace(&*place.to_string_lossy(), "");
         (shown, hit)
     }
 

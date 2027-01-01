@@ -9,7 +9,7 @@ use crate::computers::{Computer, Host};
 use crate::ui::{self, Look};
 
 pub const TITLE: &str = "Computers";
-const INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scripts/install.sh | sh";
+pub const INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scripts/install.sh | sh";
 
 #[derive(Default)]
 pub struct State {

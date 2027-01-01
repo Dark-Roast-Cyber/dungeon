@@ -9,6 +9,7 @@ use super::{Shown, act, delete, restart};
 use crate::app::App;
 use crate::cli::Problem;
 use crate::dungeon::Dungeon;
+use crate::job;
 use crate::screens::settings;
 use crate::ui::{self, Look};
 
@@ -72,10 +73,7 @@ pub fn less(app: &App, k: &Kit, dungeon: &Dungeon) -> Option<El> {
     let why = match problem {
         Problem::TooOld => "With a newer version of Dungeon, this page shows more.".into(),
         Problem::Said(text) => format!("Dungeon could not tell more about it: {}", ui::line(text)),
-        other => format!(
-            "Dungeon could not tell more about it: {}",
-            super::told(other)
-        ),
+        other => format!("Dungeon could not tell more about it: {}", job::told(other)),
     };
     Some(ui::note(k, why).key("less"))
 }

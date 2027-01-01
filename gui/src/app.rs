@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use rune::prefs::Prefs;
 use rune::{AppSpec, Chrome, CloseResponse, Cx, El, QuitResponse, TextEdit, Tx, Waker, col, text};
-use rune_kit::shell::{PaneState, Sidebar, SidebarRow, SplitView, Toolbar};
+use rune_kit::shell::{PaneState, RowStatus, Sidebar, SidebarRow, SplitView, Toolbar};
 use rune_kit::{Kit, Select, SelectOption, SelectState, glyphs};
 
 use crate::cli::{Cli, Printed, Problem};
@@ -16,7 +16,7 @@ use crate::computers::{Computer, Computers, Host};
 use crate::dungeon::Dungeon;
 use crate::job::{self, Jobs};
 use crate::look::{self, INSET, NEAR, SIDEBAR_ROW};
-use crate::screens::{Screen, computers, create, dungeons};
+use crate::screens::{Screen, computers, create, dungeons, settings, updates};
 use crate::terminal::Launch;
 use crate::ui::{self, Confirm};
 
@@ -67,7 +67,12 @@ pub struct App {
     // Each screen's own.
     pub dungeons: dungeons::State,
     pub create: create::State,
+    pub updates: updates::State,
     pub adding: computers::State,
+    pub settings: settings::State,
+
+    /// The file this app was started from. None in tests.
+    pub program: Option<PathBuf>,
 
     ui: Ui,
     received: Receiver<Apply>,
@@ -103,7 +108,10 @@ impl App {
             problem: None,
             dungeons: dungeons::State::default(),
             create: create::State::default(),
+            updates: updates::State::default(),
+            program: None,
             adding: computers::State::default(),
+            settings: settings::State::default(),
             ui: Ui { sender, waker },
             received,
             reading: false,
@@ -201,10 +209,10 @@ impl App {
         self.computers.look_again();
         #[cfg(any(test, feature = "tooling"))]
         if matches!(self.cli, Some(Cli::Fake(_))) {
-            return self.refresh();
+            return self.changed();
         }
         self.cli = self.computers.cli();
-        self.refresh();
+        self.changed();
     }
 
     /// Show the dungeons of the computer that is chosen now.
@@ -220,6 +228,8 @@ impl App {
         (self.list, self.ready, self.unreadable) = (Vec::new(), false, None);
         self.dungeons = dungeons::State::default();
         self.create = create::State::default();
+        self.settings.computer_changed();
+        self.updates = updates::State::default();
         self.reading = false;
         self.refresh();
         self.open(Screen::Dungeons);
@@ -252,7 +262,11 @@ impl App {
     }
 
     /// The system's dialog, for a folder on this computer.
-    pub fn choose_folder(&mut self, access: fn(&mut App) -> &mut TextEdit, tx: &mut Tx) {
+    pub fn choose_folder(
+        &mut self,
+        access: impl Fn(&mut App) -> &mut TextEdit + 'static,
+        tx: &mut Tx,
+    ) {
         let options = rune::FileDialogOptions::default();
         tx.open_folder(options, move |app: &mut App, answer, _| match answer {
             Ok(Some(folder)) => *access(app) = TextEdit::new(folder.to_string_lossy()),
@@ -292,6 +306,14 @@ impl App {
         self.problem = crate::terminal::open(&launch).err();
     }
 
+    /// Take in what the made-up `dungeon` has answered so far, without a frame.
+    #[cfg(feature = "tooling")]
+    pub fn catch_up(&mut self) {
+        while let Ok(apply) = self.received.try_recv() {
+            apply(self, &mut Tx::default());
+        }
+    }
+
     #[cfg(test)]
     pub fn fake(&self) -> &crate::fake::Fake {
         match &self.cli {
@@ -324,6 +346,10 @@ impl App {
                 }
                 self.unreadable = Some(problem);
             }
+        }
+        // They can change in an editor or another window too.
+        if self.screen == Screen::Settings {
+            settings::load(self);
         }
     }
 }
@@ -358,7 +384,7 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
 
 /// Closing the window while a command works would break it off half-way.
 fn may_close(app: &mut App) -> bool {
-    let Some(doing) = app.jobs.working() else {
+    let Some(doing) = app.jobs.working().or(app.settings.working()) else {
         return true;
     };
     app.confirm = Some(Confirm {
@@ -370,6 +396,7 @@ fn may_close(app: &mut App) -> bool {
         refuse: "Keep open",
         run: Rc::new(|app, tx| {
             app.jobs = Jobs::default();
+            app.settings = settings::State::default();
             tx.quit();
         }),
     });
@@ -378,13 +405,19 @@ fn may_close(app: &mut App) -> bool {
 
 fn sidebar(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let link = |screen: Screen, label: &str, icon: &'static rune::Icon| {
-        let row = SidebarRow::new(label)
+        let has_news = screen == Screen::Updates && app.updates.has_news();
+        let mut row = SidebarRow::new(label)
             .icon(icon)
             .height(k.text_size(SIDEBAR_ROW))
             .selected(app.screen == screen)
             .on_select(move |app: &mut App, _: &mut Tx| app.open(screen));
         let key = format!("screen-{screen:?}").to_lowercase();
-        k.focus_ring(row.build(k), 2.0, -2.0).key(key)
+        let mut name = label.to_owned();
+        if has_news {
+            row = row.status(RowStatus::Unread);
+            name.push_str(", new versions found");
+        }
+        k.focus_ring(row.build(k), 2.0, -2.0).label(name).key(key)
     };
     let mut sidebar = Sidebar::new()
         .label("Dungeons")
@@ -496,11 +529,11 @@ pub fn run() {
     let _ = rune::set_app_icon(include_bytes!("../assets/icon-256.png").as_slice());
     let init = || {
         let can_run = !cfg!(target_os = "macos");
-        App::new(Computers::new(
-            Prefs::open(APP_ID),
-            crate::cli::locate(),
-            can_run,
-        ))
+        let computers = Computers::new(Prefs::open(APP_ID), crate::cli::locate(), can_run);
+        let mut app = App::new(computers);
+        // Before an update replaces the file: Linux then gives its path another name.
+        app.program = std::env::current_exe().ok();
+        app
     };
     spec()
         .with_init(init)
@@ -562,10 +595,15 @@ pub mod testing {
 
     /// Drawn once the list has been read.
     pub fn runtime(app: App) -> Runtime<App> {
+        tall(app, 1000.0)
+    }
+
+    /// [`runtime`] for a long page: a click needs its target in sight.
+    pub fn tall(app: App, height: f32) -> Runtime<App> {
         let env = Env::new(true, 1.0);
         let mut runtime = spec()
             .with_state(app)
-            .headless_runtime((1000.0, 1000.0), env);
+            .headless_runtime((1000.0, height), env);
         settle(&mut runtime);
         runtime
     }

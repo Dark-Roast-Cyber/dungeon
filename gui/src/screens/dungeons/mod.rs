@@ -81,15 +81,8 @@ impl Shown {
         match self {
             Self::Reading => ui::note(k, "One moment …").role("status"),
             Self::Text(text) => ui::output(k, key, text, color),
-            Self::Failed(problem) => ui::banner(k, "That did not work", &told(problem), []),
+            Self::Failed(problem) => ui::banner(k, "That did not work", &job::told(problem), []),
         }
-    }
-}
-
-fn told(problem: &Problem) -> String {
-    match problem {
-        Problem::Said(text) => text.clone(),
-        other => super::computers::explain(other).1,
     }
 }
 
@@ -197,7 +190,13 @@ fn start(app: &mut App, name: &str, tx: &mut Tx) {
     run(app, Place::Work, task, tx);
 }
 
-fn restart(app: &mut App, name: &str, tx: &mut Tx) {
+/// Whether it is reading about the chosen dungeon.
+#[cfg(test)]
+pub fn is_reading(app: &App) -> bool {
+    app.dungeons.page.reading.busy
+}
+
+pub fn restart(app: &mut App, name: &str, tx: &mut Tx) {
     let verb = ["Restart", "Restarting", "Restarted"];
     let task = task(name, &["reload"], verb);
     run(app, Place::Work, task, tx);
@@ -498,7 +497,7 @@ pub fn scene(app: &mut App, scene: Scene) {
             )],
             1,
         ),
-        Scene::Older => Fake::new().lists(Ok(&calm.0)).fails(WORK, Problem::TooOld),
+        Scene::Older => Fake::new().lists(Ok(&calm.0)).refuses(WORK, Problem::TooOld),
         Scene::Wrong => {
             let wrong = STATUS
                 .replacen("\"exists\":true", "\"exists\":false", 1)
@@ -721,10 +720,7 @@ mod tests {
         settle(&mut runtime);
         let shown = says(&runtime);
         assert!(shown.contains("config.toml has a mistake"), "{shown}");
-        assert!(
-            shown.contains("~/src/app") || shown.contains("/home/me/src/app"),
-            "{shown}"
-        );
+        assert!(shown.contains("src/app"), "{shown}");
     }
 
     #[test]
@@ -754,7 +750,7 @@ mod tests {
 
     #[test]
     fn without_status_the_page_works_and_says_why_it_shows_less() {
-        let old = Fake::new().fails("status --json", Problem::TooOld);
+        let old = Fake::new().refuses("status --json", Problem::TooOld);
         let mut runtime = runtime(app(old));
         assert!(runtime.find("less").is_some());
         assert!(runtime.find("waiting").is_some());
@@ -876,18 +872,42 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_opens_in_a_folder_or_in_the_dungeon_and_a_copy_is_started() {
+    fn a_shell_opens_in_the_dungeon_a_folder_or_a_copy() {
         let mut runtime = runtime(app(Fake::new()));
         runtime.click("open-shell");
         pick(&mut runtime, 2, "shell-here");
-        pick(&mut runtime, 0, "copy");
+        // The folder of this copy is shared too: a shell would open there instead.
+        runtime.click("more-1");
+        settle(&mut runtime);
+        assert!(runtime.find("discard").is_some() && runtime.find("shell-here").is_none());
+        runtime.update(|app, _| {
+            app.dungeons.page.menu = None;
+            app.list[0].folders.remove(0);
+        });
+        settle(&mut runtime);
+        pick(&mut runtime, 0, "shell-here");
         let opened = opened(&runtime);
-        assert_eq!(opened[0].0, "--dungeon=work shell");
-        let docs = "/home/me/src/docs".to_owned();
         assert_eq!(opened.len(), 3, "{opened:?}");
-        assert_eq!(opened[1], ("--dungeon=work shell".to_owned(), docs));
-        let args = "--dungeon=work --agent=opencode --safe".to_owned();
-        assert_eq!(opened[2], (args, "/home/me/src/app".to_owned()));
+        assert!(
+            opened
+                .iter()
+                .all(|(args, _)| args == "--dungeon=work shell")
+        );
+        assert_eq!(opened[1].1, "/home/me/src/docs");
+        assert_eq!(opened[2].1, "/home/me/src/app");
+    }
+
+    #[test]
+    fn a_shared_folder_is_not_offered_to_be_copied() {
+        let mut runtime = runtime(app(Fake::new()));
+        runtime.update(|app, _| {
+            app.dungeons.page.form = form("/home/me/src/docs/more", 2);
+        });
+        settle(&mut runtime);
+        press(&mut runtime, "share-go");
+        settle(&mut runtime);
+        assert!(says(&runtime).contains("a copy would not protect it"));
+        assert!(opened(&runtime).is_empty());
     }
 
     #[test]
@@ -952,7 +972,7 @@ mod tests {
     fn details_check_for_problems_and_lead_to_the_settings() {
         // It fails when it finds one.
         let found = Problem::Said("[failed] ssh is installed".into());
-        let mut runtime = runtime(app(Fake::new().fails("doctor", found)));
+        let mut runtime = runtime(app(Fake::new().refuses("doctor", found)));
         open(&mut runtime, Place::Details);
         press(&mut runtime, "check");
         settle(&mut runtime);

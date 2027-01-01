@@ -20,6 +20,23 @@ cargo deny check
 Tests use made-up dungeons (`src/fake.rs`), and shell scripts in place of `dungeon` and `ssh`. They
 never run the real ones. `cargo run` does.
 
+One test sets and unsets every setting with a real `dungeon`, in a temporary home. It runs only when
+you ask for it, after a change in `src/screens/settings/` or in Dungeon's settings:
+
+```sh
+cargo build --manifest-path ../Cargo.toml
+DUNGEON=../target/debug/dungeon cargo test --locked -- --ignored real_dungeon
+```
+
+One test takes a real dungeon named `app-live-test` through its life, with your container engine. Give
+it a `dungeon` that uses an empty settings folder, such as this script, and an empty folder to share. It makes
+two more beside that one:
+
+```sh
+printf '#!/bin/sh\nXDG_CONFIG_HOME=/tmp/live/conf exec %s "$@"\n' "$PWD/../target/debug/dungeon" > /tmp/live/dungeon
+DUNGEON_PROGRAM=/tmp/live/dungeon DUNGEON_FOLDER=/tmp/live/app cargo test --locked -- --ignored a_dungeon_is_created
+```
+
 ## Take a picture of a screen
 
 `--features tooling` adds scenes with made-up dungeons, drawn without a window:
@@ -47,6 +64,8 @@ Then, in the screen:
   user: `--yes` is refused.
 - To read text, such as a diff, call `app.print(..)` in the same way.
 - If what the command prints matters too, call `job::start_then(app, task, Then { .. }, tx)`.
+- For several commands in a row, call `job::start_all(app, Sequence { .. }, tx)`. The first that fails
+  or is refused stops them, and the panel offers to go on from there. Each has to be safe to repeat.
 - To show another screen, call `app.open(Screen::Name)`.
 - To open a terminal, call `app.terminal(&args, folder)`.
 - Clean text from Dungeon with `ui::line` or `ui::clean` before you show it.

@@ -41,7 +41,10 @@ impl Screen {
     pub fn load(self, app: &mut App) {
         match self {
             Self::Dungeons => dungeons::load(app),
-            Self::Create | Self::Updates | Self::Settings | Self::Computers => {}
+            Self::Create => create::load(app),
+            Self::Updates => updates::load(app),
+            Self::Settings => settings::load(app),
+            Self::Computers => {}
         }
     }
 
@@ -51,7 +54,7 @@ impl Screen {
             Self::Dungeons => dungeons::view(app, k, layer),
             Self::Create => create::view(app, k),
             Self::Updates => updates::view(app, k),
-            Self::Settings => settings::view(app, k),
+            Self::Settings => settings::view(app, k, layer),
             Self::Computers => computers::view(app, k),
         }
     }
@@ -121,8 +124,49 @@ pub const SCENES: &[Scene] = &[
         dungeons::scene(app, dungeons::Scene::Wrong)
     }),
     ("create", |app| on(app, Screen::Create)),
+    ("create-more", |app| create::scene(app, create::Scene::More)),
+    ("create-wrong", |app| {
+        create::scene(app, create::Scene::Wrong)
+    }),
+    ("create-question", |app| {
+        create::scene(app, create::Scene::Question)
+    }),
+    ("creating", |app| create::scene(app, create::Scene::Working)),
+    ("create-stopped", |app| {
+        create::scene(app, create::Scene::Stopped)
+    }),
+    ("created", |app| create::scene(app, create::Scene::Done)),
     ("updates", |app| on(app, Screen::Updates)),
-    ("settings", |app| on(app, Screen::Settings)),
+    ("updates-none", |app| {
+        updates::scene(app, updates::Scene::Nothing)
+    }),
+    ("updates-errors", |app| {
+        updates::scene(app, updates::Scene::Errors)
+    }),
+    ("updates-restart", |app| {
+        updates::scene(app, updates::Scene::OldApp)
+    }),
+    ("settings", |app| {
+        settings::scene(app, settings::Scene::Every)
+    }),
+    ("settings-dungeon", |app| {
+        settings::scene(app, settings::Scene::Dungeon)
+    }),
+    ("settings-refused", |app| {
+        settings::scene(app, settings::Scene::Refused)
+    }),
+    ("settings-restart", |app| {
+        settings::scene(app, settings::Scene::Restart)
+    }),
+    ("settings-broken", |app| {
+        settings::scene(app, settings::Scene::Broken)
+    }),
+    ("settings-folders", |app| {
+        settings::scene(app, settings::Scene::Folders)
+    }),
+    ("settings-old", |app| {
+        settings::scene(app, settings::Scene::TooOld)
+    }),
     ("computers", |app| on(app, Screen::Computers)),
 ];
 

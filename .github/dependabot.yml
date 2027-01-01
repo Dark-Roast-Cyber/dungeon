@@ -13,7 +13,7 @@ updates:
         patterns:
           - "*"
   - package-ecosystem: cargo
-    directory: /tui
+    directory: /gui
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
@@ -21,7 +21,7 @@ updates:
       prefix: deps
       include: scope
     groups:
-      tui-dependencies:
+      gui-dependencies:
         patterns:
           - "*"
   - package-ecosystem: github-actions
