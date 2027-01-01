@@ -15,7 +15,7 @@ use crate::env::{Config, ConfigMode, Env, Harness, Mode, SCHEMA};
 use crate::network::Range;
 use crate::paths::guest_home;
 use crate::settings::{self, Settings};
-use crate::{Error, Result, copy, import, ssh, ui};
+use crate::{Error, Result, copy, import, question, ssh, ui};
 use args::*;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use clap_complete::engine::{ArgValueCandidates, CompletionCandidate};
@@ -50,6 +50,7 @@ pub(crate) fn run() -> Result<i32> {
         return completion(shell);
     }
     ui::init(cli.verbose);
+    question::init(cli.ask_json);
     if let Some(Cmd::Config {
         change: Some(ConfigCmd::Edit),
     }) = &cli.command
@@ -715,6 +716,7 @@ fn offer_settings(name: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// Whether someone can type at a terminal. To only ask for a yes, see `question::possible`.
 fn interactive() -> bool {
     use std::io::IsTerminal;
     std::io::stdin().is_terminal()

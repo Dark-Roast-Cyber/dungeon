@@ -254,6 +254,26 @@ impl Fixture {
         text
     }
 
+    /// Run a command as another program does, with `answers` to its questions.
+    pub fn ask_json(&self, args: &[&str], answers: &str) -> (bool, String) {
+        use std::io::Write;
+        let mut child = self
+            .command(&[&["--ask-json"], args].concat(), "work/app", &[])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // It may end without reading them.
+        let _ = child.stdin.take().unwrap().write_all(answers.as_bytes());
+        let out = child.wait_with_output().unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&text).into_owned(),
+        )
+    }
+
     /// Run a command while an agent works, so it saves a change without applying it.
     pub fn while_busy(&self, args: &[&str]) -> String {
         let sessions = self.fake.join("sessions");

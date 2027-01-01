@@ -33,6 +33,9 @@ pub(super) struct Cli {
     /// command: `dungeon -v up`)
     #[arg(short, long)]
     pub(super) verbose: bool,
+    /// Ask questions as JSON and read answers from standard input; see `question.rs`
+    #[arg(long, hide = true, global = true)]
+    pub(super) ask_json: bool,
     /// Agent to open (default: your remembered choice; remembered if none is set)
     #[arg(
         long = "agent",

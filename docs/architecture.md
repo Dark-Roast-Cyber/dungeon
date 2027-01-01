@@ -42,6 +42,10 @@ The npm package is a launcher for the native binary and implements no behavior.
 or empty, and `error` says why. It contains no logins or keys. Treat paths and names as
 untrusted text.
 
+With the hidden `--ask-json`, a command sends its yes-or-no questions to the program that started it
+instead of needing a terminal. `src/question.rs` has the format. They are the same questions: `--yes`
+still does not answer for stopping running work.
+
 [`tui/`](../tui/README.md) is an optional program that reads this and runs `dungeon` commands.
 It is a separate crate with its own lockfile, and no part of the main binary or its releases.
 

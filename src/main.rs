@@ -48,6 +48,7 @@ mod network;
 mod packages;
 #[cfg(unix)]
 mod paths;
+mod question;
 #[cfg(unix)]
 mod remote;
 #[cfg(test)]

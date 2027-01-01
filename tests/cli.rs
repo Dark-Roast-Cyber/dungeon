@@ -3499,3 +3499,41 @@ fn commands_in_a_safe_mode_folder_run_in_its_copy() {
         assert!(calls.contains("--workdir /workspace/lib/sub "), "{calls}");
     }
 }
+
+#[test]
+fn another_program_gets_the_same_questions_and_only_yes_agrees() {
+    let f = Fixture::new();
+    let lib = f.work("lib");
+    f.ok(&["init", "--project", &f.work("app")]);
+    let question = |text: &str| -> Vec<serde_json::Value> {
+        text.lines()
+            .filter_map(|line| line.strip_prefix('\u{1e}'))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    };
+    for refusal in ["", "\n", "y\n", "no\n"] {
+        let (ok, text) = f.ask_json(&["share", &lib], refusal);
+        assert!(!ok, "{refusal:?}: {text}");
+        let asked = question(&text);
+        assert_eq!(asked.len(), 1, "{text}");
+        assert_eq!(asked[0]["ask"], "confirm");
+        assert_eq!(asked[0]["action"], "share it");
+        assert!(text.contains("Agents edit your real files there"), "{text}");
+    }
+    assert!(!f.ok(&["list"]).contains("work/lib"));
+    let (ok, text) = f.ask_json(&["share", &lib], "yes\n");
+    assert!(ok && f.ok(&["list"]).contains("work/lib"), "{text}");
+
+    // `--yes` leaves the question about running work, as on a terminal.
+    f.ok(&["up"]);
+    fs::write(f.fake.join("sessions"), "143 0 pts/0 01:02 claude\n").unwrap();
+    let (ok, text) = f.ask_json(&["reload", "--yes"], "\n");
+    assert!(!ok && text.contains("cancelled"), "{text}");
+    assert_eq!(question(&text)[0]["ask"], "loss");
+    let (ok, text) = f.ask_json(&["reload", "--yes"], "yes\n");
+    assert!(ok, "{text}");
+
+    let (ok, text) = f.ask_json(&["destroy"], "y\n");
+    assert!(!ok && question(&text)[0]["ask"] == "loss", "{text}");
+    assert!(f.ask_json(&["destroy"], "yes\n").0);
+}

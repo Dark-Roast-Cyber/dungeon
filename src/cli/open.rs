@@ -5,13 +5,12 @@ use super::*;
 /// A new snapshot reaches the guest on recreation. Offer it on a terminal;
 /// `--yes` approves the snapshot only.
 pub(super) fn apply_import(env: &Env, yes: bool) -> Result<()> {
-    use std::io::IsTerminal;
     let guest = Guest::new(env);
     let recreate = hint(&env.name, "reload");
     let (state, spec) = guest.state()?;
     if state == State::Absent {
         eprintln!("The dungeon uses them when it starts.");
-    } else if !yes && std::io::stdin().is_terminal() && approve_drift(&guest, &spec, false)? {
+    } else if !yes && question::possible() && approve_drift(&guest, &spec, false)? {
         guest.replace()?;
         ui::ok(&format!(
             "Restarted dungeon {:?}. Reconnect any open apps.",

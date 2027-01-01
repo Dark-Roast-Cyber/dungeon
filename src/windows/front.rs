@@ -4,7 +4,7 @@
 #[cfg(windows)]
 use super::{ADDRESS, ALLOW_LOGIN, DNS_NAME, EXE, USER};
 use super::{COMPLETE, DISTRO, FLAG, Request};
-use crate::{Error, Result};
+use crate::{Error, Result, question};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{IsTerminal, Write};
@@ -302,18 +302,26 @@ impl Front {
              Your other WSL distributions stay as they are."
         );
         // What follows `run`, `exec` or `ssh` is for another program.
-        let mut own = args
-            .iter()
-            .take_while(|arg| !["run", "exec", "ssh"].contains(&arg.as_str()));
-        if own.any(|arg| arg == "-y" || arg == "--yes") {
+        let own = || {
+            args.iter()
+                .take_while(|arg| !["run", "exec", "ssh"].contains(&arg.as_str()))
+        };
+        if own().any(|arg| arg == "-y" || arg == "--yes") {
             return Ok(());
+        }
+        const QUESTION: &str = "Type y to set it up: ";
+        if own().any(|arg| arg == question::FLAG) {
+            return match question::ask(false, QUESTION)? {
+                true => Ok(()),
+                false => Err(Error::new("cancelled; nothing changed")),
+            };
         }
         if !std::io::stdin().is_terminal() {
             return Err(Error::new(
                 "setting this up needs your confirmation. Run `dungeon` in a terminal",
             ));
         }
-        eprint!("Type y to set it up: ");
+        eprint!("{QUESTION}");
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer)?;
         if ["y", "yes"].contains(&answer.trim().to_lowercase().as_str()) {
