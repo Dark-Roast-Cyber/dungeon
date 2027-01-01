@@ -1,7 +1,8 @@
 # Your Dungeon settings. You don't need any of them to use Dungeon.
 #
 # Every setting here starts with # and is off. To use one, remove its # and change the
-# value if you like. The text above it says what it does.
+# value if you like. The text above it says what it does. `dungeon config set` does the
+# same from a terminal, and `dungeon config unset` puts the # back.
 #
 # Dungeons you already have show you what changes before they use it. To start over,
 # delete this file and run `dungeon config edit` again.
@@ -9,15 +10,15 @@
 # The agent that `dungeon` opens: "opencode", "claude" or "codex". It asks the first time.
 #agent = "opencode"
 
-# Other agents to install as well.
+# Agents to install besides the one that opens.
 #agents = ["claude", "codex"]
 
 # Claude Code and Codex keep working when you close the terminal. Run `dungeon` in the same
 # folder again to return to them. OpenCode always does this.
 #keep_running = true
 
-# Commits made in dungeons carry the name and email from your own Git settings. Set this to
-# false to keep those from dungeons; Git there then asks for a name and email.
+# Commits made in dungeons carry the name and email from your own Git settings. This is on
+# unless you turn it off; Git there then asks for a name and email.
 #git_identity = false
 
 # The dungeon that commands use when you don't name one with -d and the folder you are in
@@ -37,13 +38,14 @@
 # Other devices near you: private, VPN (Tailscale) and link-local addresses.
 #local_network = false
 
-# Everything else. Agents need it to work and to be installed.
+# Everything that is neither this computer nor near you. Agents need it to work and to be
+# installed.
 #internet = false
 
-# IPv4 addresses and ranges that can be reached even so.
+# IPv4 addresses and ranges that can always be reached, whatever is turned off.
 #allow = ["192.168.1.50", "10.0.0.0/8"]
 
-# And those that never can, even if allowed.
+# IPv4 addresses and ranges that can never be reached, even if allowed.
 #block = ["203.0.113.0/24"]
 
 
@@ -57,7 +59,8 @@
 # computer's kernel. Codex's own sandbox stops working.
 #no_nested_containers = true
 
-# The most processes and threads a dungeon may run, at least 64.
+# The most processes and threads a dungeon may run, at least 64. 0 is the container engine's
+# own limit.
 #pids_limit = 4096
 
 

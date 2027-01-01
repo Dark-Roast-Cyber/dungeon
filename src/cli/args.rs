@@ -173,7 +173,8 @@ pub(super) enum Cmd {
                       \x20 dungeon network --allow 192.168.1.50                   that computer as well\n\
                       \x20 dungeon network --block 203.0.113.0/24                 never these\n\
                       \x20 dungeon network --reset                                as for every dungeon\n\n\
-                      This is for one dungeon. To limit all of them, use `dungeon config edit`."
+                      This is for one dungeon. To limit all of them, use for example\n\
+                      `dungeon config set network.local_network off`."
     )]
     Network(NetworkArgs),
     /// Use this dungeon from apps and terminals on this or another computer
@@ -323,13 +324,17 @@ pub(super) enum Cmd {
     /// Same as `reload --yes`
     #[command(hide = true)]
     Recreate,
-    /// Show or change your default agent, default dungeon and start at boot
+    /// Show or change your settings
     #[command(after_help = "Examples:\n\
                       \x20 dungeon config                  show your settings\n\
                       \x20 dungeon config edit             change any of them in one file\n\
+                      \x20 dungeon config set --help       change one, and what there is\n\
                       \x20 dungeon config agent claude     what `dungeon` opens\n\
                       \x20 dungeon config default work     what commands use outside shared folders")]
     Config {
+        /// Print every setting as JSON, for other programs
+        #[arg(long)]
+        json: bool,
         #[command(subcommand)]
         change: Option<ConfigCmd>,
     },
@@ -469,6 +474,39 @@ pub(super) enum ConfigCmd {
     /// Open your settings file, made with every setting explained if there is none.
     /// Without a terminal it only prints where the file is
     Edit,
+    /// Change one setting, for everything or only for one dungeon (-d) or folder
+    #[command(arg_required_else_help = true, after_help = set_help())]
+    Set {
+        /// Setting to change; they are listed below
+        #[arg(add = ArgValueCandidates::new(setting_keys))]
+        key: String,
+        /// Its new value. Switches take on or off; lists take several
+        #[arg(value_name = "VALUE", required_unless_present_any = ["add", "remove"])]
+        values: Vec<String>,
+        /// Add to a list and keep what is there
+        #[arg(long, value_name = "VALUE", num_args = 1.., conflicts_with = "values")]
+        add: Vec<String>,
+        /// Take off a list and keep the rest
+        #[arg(long, value_name = "VALUE", num_args = 1.., conflicts_with = "values")]
+        remove: Vec<String>,
+        /// Only for this folder and those in it
+        #[arg(long, value_name = "PATH", value_hint = clap::ValueHint::DirPath, value_parser = path_argument())]
+        folder: Option<PathBuf>,
+    },
+    /// Go back to the default for one setting
+    #[command(
+        arg_required_else_help = true,
+        after_help = "With -d or --folder, the dungeon or folder follows your general settings again.\n\
+                      `dungeon config set --help` lists the settings."
+    )]
+    Unset {
+        /// Setting to forget
+        #[arg(add = ArgValueCandidates::new(setting_keys))]
+        key: String,
+        /// Only what this folder has of its own
+        #[arg(long, value_name = "PATH", value_hint = clap::ValueHint::DirPath, value_parser = path_argument())]
+        folder: Option<PathBuf>,
+    },
     /// Choose the agent `dungeon` opens
     #[command(arg_required_else_help = true)]
     Agent {

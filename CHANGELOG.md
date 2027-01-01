@@ -9,10 +9,21 @@
 - **More for other programs.** `dungeon status --json` describes one dungeon completely,
   `dungeon update --check --json` has the versions, and `dungeon list --json` says which dungeon is the
   default. See [architecture](docs/architecture.md#modules).
+- **Change any setting from a terminal.** `dungeon config set KEY VALUE` and `dungeon config unset KEY`
+  write `config.toml` for you, for everything, one dungeon (`-d NAME`) or one folder (`--folder PATH`).
+  `--add` and `--remove` change lists. They restart nothing and say which running dungeons wait for a
+  `dungeon reload`. `dungeon config set --help` lists the settings.
+- **`dungeon config --json`** shows every setting to other programs.
 
 **Changed**
 
 - **A container engine that hangs costs less time.** `dungeon list` asks about all dungeons at once.
+
+**Fixed**
+
+- `dungeon doctor` reports a mistake in `config.toml` with the rest of its checks, instead of stopping at it.
+- Commands that take a setting out of `config.toml`, such as `dungeon destroy`, leave its explanation there.
+- A comment at the end of `config.toml` stays where it is when a command adds a section.
 
 ## 0.4.4
 

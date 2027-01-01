@@ -161,7 +161,7 @@ Run `dungeon help --all` for the full command list.
 - [Import OpenCode settings](docs/guide.md#import-opencode-settings) or
   [share them live](docs/guide.md#shared-folders)
 - [Settings for every dungeon, one dungeon or a folder](docs/guide.md#settings), in one file:
-  `dungeon config edit`
+  `dungeon config edit`, or `dungeon config set` for a single one
 - Tab completion: `dungeon completion install`
 - Something wrong? `dungeon doctor`
 - Optional [terminal interface](tui/README.md), installed separately:

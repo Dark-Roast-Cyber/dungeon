@@ -47,10 +47,16 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
             "Install the OpenSSH client.",
         );
     }
-    match Settings::load() {
-        Ok(_) => ui::ok("your settings can be read"),
-        Err(e) => check(&mut problems, false, &e.to_string(), ""),
-    }
+    let readable = match Settings::load() {
+        Ok(_) => {
+            ui::ok("your settings can be read");
+            true
+        }
+        Err(e) => {
+            check(&mut problems, false, &e.to_string(), "");
+            false
+        }
+    };
     if remote_session() && crate::windows::home().is_none() {
         ui::note(&format!(
             "you are connected over SSH. To use apps on the computer you are at, run {}.\n  \
@@ -58,15 +64,20 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
             hint(name, "connect remote")
         ));
     }
-    if !exists(name)? {
+    let exists = exists(name)?;
+    if !readable || !exists {
         match Engine::select(EngineChoice::Auto) {
             Ok(engine) => ui::ok(&format!("{} works", engine.program())),
             Err(e) => check(&mut problems, false, &e.to_string(), ""),
         }
-        ui::note(&format!(
-            "dungeon {name:?} does not exist yet. Create it with {}.",
-            hint(name, "")
-        ));
+        ui::note(&if readable {
+            format!(
+                "dungeon {name:?} does not exist yet. Create it with {}.",
+                hint(name, "")
+            )
+        } else {
+            "dungeons were not checked. Correct your settings first, then run `dungeon doctor` again.".into()
+        });
         return Ok(i32::from(problems > 0));
     }
     ui::section(&format!("Dungeon {name:?}"));

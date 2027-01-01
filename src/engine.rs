@@ -641,7 +641,7 @@ impl<'a> Guest<'a> {
     /// image includes this file system-wide, so what a project or an agent sets wins.
     /// A convenience: failure is not an error.
     pub(crate) fn share_identity(&self) {
-        let share = crate::settings::Settings::load().is_ok_and(|s| s.git_identity != Some(false));
+        let share = crate::settings::Settings::load().is_ok_and(|s| s.shares_identity());
         let text = if share { identity() } else { String::new() };
         let _ = self.script(IDENTITY, &[], Some(text.as_bytes()), 30);
     }
