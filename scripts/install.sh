@@ -65,6 +65,13 @@ regular() {
     fi
 }
 
+writable() {
+    mkdir -p "$1" 2>/dev/null && part=$(mktemp "$1/.dungeon-install.XXXXXXXX" 2>/dev/null) ||
+        fail "the desktop app needs to write to $1, and cannot. Nothing was changed"
+    rm -f "$part"
+    part=
+}
+
 # put MODE FILE TARGET replaces TARGET in one step, which also works while it runs.
 put() {
     mkdir -p "${3%/*}"
@@ -138,10 +145,6 @@ main() {
         esac
     done
     [ "$(uname -s)" = Linux ] || fail "this installs on Linux only. For Windows, see $docs/blob/main/docs/guide.md#windows"
-    case "$(uname -m)" in
-        x86_64 | amd64) ;;
-        *) fail "there is no release for $(uname -m) yet. Build it from source: $docs#install" ;;
-    esac
     [ "$(id -u)" != 0 ] || fail 'run this as your normal user, without sudo'
     bin=${HOME:?HOME is not set}/.local/bin
     find_app
@@ -150,6 +153,10 @@ main() {
         remove_app
         return
     fi
+    case "$(uname -m)" in
+        x86_64 | amd64) ;;
+        *) fail "there is no release for $(uname -m) yet. Build it from source: $docs#install" ;;
+    esac
     for tool in curl tar sha256sum; do
         command -v "$tool" >/dev/null || fail "$tool is needed. Install it and try again"
     done
@@ -163,6 +170,8 @@ main() {
     [ "$from" != release ] || with_app=true
     if [ "$with_app" = true ]; then
         for file in "$app" "$receipt" "$entry" "$icon"; do regular "$file"; done
+        [ ! -e "$app" ] || [ -e "$receipt" ] ||
+            fail "$app was not installed by this script, so it was left alone. Move it away first"
     fi
 
     version=${DUNGEON_VERSION:-}
@@ -206,6 +215,9 @@ main() {
         chmod 0755 "$tmp/dungeon-gui"
         "$tmp/dungeon-gui" --version >/dev/null 2>&1 ||
             no_app='The desktop app does not run on this system. It needs glibc 2.35 or newer'
+    fi
+    if [ "$with_app" = true ] && [ -z "$no_app" ]; then
+        for file in "$entry" "$icon"; do writable "${file%/*}"; done
     fi
 
     mv -f "$tmp/dungeon" "$bin/dungeon"

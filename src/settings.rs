@@ -1122,7 +1122,11 @@ fn prune(doc: &mut DocumentMut, place: &[String]) -> Result<()> {
         {
             return Ok(());
         }
-        let mut start = comment_above(&text, line_start(&text, span.start));
+        let mut start = line_start(&text, span.start);
+        // Someone wrote about it, so it stays.
+        if comment_above(&text, start) < start {
+            return Ok(());
+        }
         // The empty line that sets a heading off from what is above.
         if let Some(line) = text[..start].split_inclusive('\n').next_back()
             && line.trim().is_empty()

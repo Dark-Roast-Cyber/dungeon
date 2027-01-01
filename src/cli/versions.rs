@@ -11,7 +11,6 @@ use std::process::Command;
 /// What `scripts/install.sh` asks for the newest release.
 const RELEASES: &str = "https://api.github.com/repos/Dark-Roast-Cyber/dungeon/releases?per_page=20";
 const NOTES: &str = "https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v";
-const INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scripts/install.sh | sh";
 
 #[derive(Serialize)]
 struct Versions {
@@ -322,7 +321,7 @@ impl Own {
                 ui::say_out("Rebuild it from your checkout with `dungeon update self`.");
             }
             (Install::Release, Some(true)) => {
-                println!("Update it with:\n  {}", ui::paste(INSTALL));
+                ui::say_out("Update it with `dungeon update self`.");
             }
             (_, Some(true)) => println!("Install the new one from there, as you did before."),
             _ => {}

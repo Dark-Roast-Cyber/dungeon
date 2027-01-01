@@ -126,8 +126,8 @@ fn change_setting(
         // One that is gone can still be taken out.
         Some(path) => match crate::paths::real_folder(path) {
             Ok(real) => Some(real),
-            Err(e) if matches!(change, Change::Set(_)) => return Err(e),
-            Err(_) => Some(std::path::absolute(path)?),
+            Err(_) if only_removes(change) => Some(std::path::absolute(path)?),
+            Err(e) => return Err(e),
         },
         None => None,
     };
@@ -149,6 +149,14 @@ fn change_setting(
     let changed = settings::change(scope, setting, change)?;
     ui::ok(&outcome(setting, change, scope, &changed));
     when(setting, scope, &changed)
+}
+
+fn only_removes(change: &Change) -> bool {
+    match change {
+        Change::Set(_) => false,
+        Change::Edit { add, .. } => add.is_empty(),
+        Change::Unset => true,
+    }
 }
 
 fn outcome(setting: &Setting, change: &Change, scope: Scope<'_>, changed: &Changed) -> String {

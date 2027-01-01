@@ -26,11 +26,12 @@ fn rebuild(binary: &Path, root: &Path) -> Result<i32> {
         "Rebuilding Dungeon from {} (current checkout).",
         root.display()
     ));
-    let status = Command::new("sh")
+    let mut script = Command::new("sh");
+    script
         .current_dir(root)
         .args(["./scripts/install-local.sh", "--replace", "--bin-dir"])
-        .arg(binary.parent().expect("executable has a parent"))
-        .status()?;
+        .arg(binary.parent().expect("executable has a parent"));
+    let status = crate::question::keep_answers(&mut script).status()?;
     Ok(crate::engine::exit_code(status))
 }
 

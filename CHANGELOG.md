@@ -4,6 +4,18 @@
 
 **New**
 
+- **An optional desktop app.** It shows your dungeons and creates, starts, restarts, updates and deletes
+  them. It shares folders, reviews safe copies, opens agents in your terminal and has every setting. It also
+  manages dungeons on other computers through your own SSH. It runs on Linux x64, Windows and macOS; on macOS
+  only for dungeons on other computers. It runs the same commands you can type, and nothing needs it. On
+  Linux, add it to your install with:
+
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scripts/install.sh | sh -s -- --gui
+  ```
+
+  `--remove-gui` in place of `--gui` removes it. See [the guide](docs/guide.md#desktop-app).
+- **`dungeon update self` also updates an installed release,** and the desktop app with it.
 - **See what can be updated.** `dungeon update --check` shows newer versions of Dungeon and of the
   agents in each dungeon, with the command for each. It asks GitHub and npm, and changes nothing.
 - **More for other programs.** `dungeon status --json` describes one dungeon completely,
@@ -17,6 +29,7 @@
 
 **Changed**
 
+- The terminal interface `dungeon-tui` is gone. The desktop app replaces it.
 - **A container engine that hangs costs less time.** `dungeon list` asks about all dungeons at once.
 
 **Fixed**
