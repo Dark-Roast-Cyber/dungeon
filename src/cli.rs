@@ -249,8 +249,8 @@ static IMPLICIT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 static NAMED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 /// Without `-d`: `DUNGEON_ENV`, then the one `config.toml` names for
-/// PATH or the working directory, then the only dungeon there is, then
-/// `default`. Project files are not read.
+/// PATH or the working directory, then the one that shares that folder, then the
+/// default, then the only dungeon there is, then `default`. Project files are not read.
 fn implicit_name(settings: &Settings, path: Option<&Path>) -> String {
     if let Ok(name) = std::env::var("DUNGEON_ENV") {
         return name;
@@ -261,7 +261,27 @@ fn implicit_name(settings: &Settings, path: Option<&Path>) -> String {
             .ok()
             .and_then(|p| std::fs::canonicalize(p).ok()),
     };
-    fallback_name(settings.at(dir.as_deref()).dungeon.as_deref())
+    let name = fallback_name(settings.at(dir.as_deref()).dungeon.as_deref());
+    match dir {
+        Some(dir) if !settings.names_dungeon(&dir) => only_sharing(&dir, &name).unwrap_or(name),
+        _ => name,
+    }
+}
+
+/// The one dungeon that has `dir`, shared or as a safe copy. None if `usual` has it too,
+/// or if several others do, since either would be a guess.
+fn only_sharing(dir: &Path, usual: &str) -> Option<String> {
+    let has = |name: &str| {
+        Env::load(name).is_ok_and(|env| env.mapped(dir).is_some() || env.copied(dir).is_some())
+    };
+    if has(usual) {
+        return None;
+    }
+    let mut others = crate::env::list()
+        .ok()?
+        .into_iter()
+        .filter(|name| has(name));
+    others.next().filter(|_| others.next().is_none())
 }
 
 fn fallback_name(chosen: Option<&str>) -> String {

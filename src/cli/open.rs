@@ -582,8 +582,6 @@ impl Drop for Unsaved {
     }
 }
 
-/// Point at dungeons that already share this folder, or at sharing it. Selection
-/// stays explicit.
 /// PATH names nothing here, so it was probably meant as a command.
 pub(super) fn unknown_command(path: &Path) -> Error {
     Error::new(format!(
@@ -596,6 +594,8 @@ pub(super) fn unknown_command(path: &Path) -> Error {
     ))
 }
 
+/// Point at dungeons that already share this folder, or at sharing it. Without `-d`, one
+/// that is alone in sharing it was selected already.
 pub(super) fn suggest_dungeon(current: &str, cwd: &Path) {
     let others: Vec<String> = crate::env::list()
         .unwrap_or_default()

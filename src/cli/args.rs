@@ -314,7 +314,7 @@ pub(super) enum Cmd {
                       \x20 dungeon config                  show your settings\n\
                       \x20 dungeon config edit             change any of them in one file\n\
                       \x20 dungeon config agent claude     what `dungeon` opens\n\
-                      \x20 dungeon config default work     what commands use without -d")]
+                      \x20 dungeon config default work     what commands use outside shared folders")]
     Config {
         #[command(subcommand)]
         change: Option<ConfigCmd>,

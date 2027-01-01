@@ -215,6 +215,24 @@ impl Settings {
         Ok(())
     }
 
+    /// The closest `folder` entry for `dir`.
+    fn closest(&self, dir: Option<&Path>) -> Option<&Folder> {
+        let dir = dir?;
+        self.folder
+            .iter()
+            .map(|(key, folder)| (real(key), folder))
+            // Of two that lead to one folder, the first, as when saving.
+            .rev()
+            .filter(|(path, _)| dir.starts_with(path))
+            .max_by_key(|(path, _)| path.components().count())
+            .map(|(_, folder)| folder)
+    }
+
+    /// Whether a `folder` entry names the dungeon for `dir`.
+    pub(crate) fn names_dungeon(&self, dir: &Path) -> bool {
+        self.closest(Some(dir)).is_some_and(|f| f.dungeon.is_some())
+    }
+
     /// What applies in `dir`: its closest `folder` entry over the general settings.
     pub(crate) fn at(&self, dir: Option<&Path>) -> Folder {
         let mut found = Folder {
@@ -223,16 +241,7 @@ impl Settings {
             agents: self.agents.clone(),
             image: self.image.clone(),
         };
-        let closest = dir.and_then(|dir| {
-            self.folder
-                .iter()
-                .map(|(key, folder)| (real(key), folder))
-                // Of two that lead to one folder, the first, as when saving.
-                .rev()
-                .filter(|(path, _)| dir.starts_with(path))
-                .max_by_key(|(path, _)| path.components().count())
-        });
-        if let Some((_, folder)) = closest {
+        if let Some(folder) = self.closest(dir) {
             found.dungeon = folder.dungeon.clone().or(found.dungeon);
             found.agent = folder.agent.or(found.agent);
             found.agents.extend(&folder.agents);

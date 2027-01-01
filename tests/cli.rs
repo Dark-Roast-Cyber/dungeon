@@ -93,7 +93,9 @@ fn bare_dungeon_creates_starts_and_opens_the_remembered_harness_without_sharing_
             .any(|l| l.starts_with("create") || l.starts_with("rm "))
     );
 
+    // Two others have the folder, so Dungeon names them and does not choose.
     f.ok(&["-d", "work", "init", "--project", &f.work("app")]);
+    f.ok(&["-d", "more", "init", "--project", &f.work("app")]);
     let hinted = f.ok(&[]);
     assert!(
         hinted.contains("dungeon \"default\" could not see this folder")
@@ -148,7 +150,8 @@ fn bare_dungeon_creates_starts_and_opens_the_remembered_harness_without_sharing_
     assert!(!status("work/app", &[("DUNGEON_ENV", "default")]).starts_with("work: "));
     assert!(status("work/lib", &[]).starts_with("work: "));
     f.ok(&["-d", "other", "init"]);
-    assert!(!status("work/lib", &[]).starts_with("work: "));
+    assert!(status("work/lib", &[]).starts_with("work: "));
+    assert!(!status("work", &[]).starts_with("work: "));
     assert!(f.err(&["config", "default", "nope"]).contains("no dungeon"));
     f.ok(&["config", "default", "work"]);
     let both = status("work/lib", &[]);
@@ -169,6 +172,46 @@ fn bare_dungeon_creates_starts_and_opens_the_remembered_harness_without_sharing_
         "{settings}"
     );
     assert!(status("work/app", &[]).starts_with("other: "));
+}
+
+#[test]
+fn commands_use_the_only_dungeon_that_shares_the_folder() {
+    let f = Fixture::new();
+    fs::create_dir_all(f.work("app/src")).unwrap();
+    f.ok(&["-d", "usual", "init", "--project", &f.work("lib")]);
+    f.ok(&["config", "default", "usual"]);
+    f.ok(&["-d", "work", "init", "--project", &f.work("app")]);
+    let used = |cwd: &str, vars: &[(&str, &str)]| {
+        let out = f.run_in(&["status"], cwd, vars);
+        let out = String::from_utf8_lossy(&out.stdout).into_owned();
+        out.split(':').next().unwrap().to_owned()
+    };
+    assert_eq!(used("work/app", &[]), "work");
+    assert_eq!(used("work/app/src", &[]), "work");
+    assert_eq!(used("work/lib", &[]), "usual");
+    assert_eq!(used("work", &[]), "usual");
+    assert_eq!(used("work/app", &[("DUNGEON_ENV", "usual")]), "usual");
+    assert!(f.ok(&["-d", "usual", "status"]).starts_with("usual: "));
+
+    // What config.toml says about the folder wins over who shares it.
+    let before = fs::read_to_string(f.settings()).unwrap();
+    let app = f.work("app");
+    fs::write(
+        f.settings(),
+        before.replace(
+            "\n[folder]\n",
+            &format!("\n[folder]\n\"{app}\".dungeon = \"usual\"\n"),
+        ),
+    )
+    .unwrap();
+    assert_eq!(used("work/app", &[]), "usual");
+    fs::write(f.settings(), before).unwrap();
+
+    // With several that have it, the default stays.
+    f.ok(&["-d", "other", "init", "--project", &app]);
+    assert_eq!(used("work/app", &[]), "usual");
+    f.ok(&["config", "default", "other"]);
+    assert_eq!(used("work/app", &[]), "other");
 }
 
 #[test]
