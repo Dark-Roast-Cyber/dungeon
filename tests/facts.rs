@@ -359,7 +359,7 @@ fn update_check_says_how_this_dungeon_was_installed() {
             (&own["install"], &own["can_update"]),
             (&json!("release"), &json!(true))
         );
-        assert!(text().contains("\n  curl -fsSL https://raw.githubusercontent.com/"));
+        assert!(text().contains("Update it with `dungeon update self`"));
     }
     fs::write(bin.join("dungeon.source"), "/src/dungeon").unwrap();
     let own = parsed(&run(true))["self"].clone();

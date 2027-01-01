@@ -893,7 +893,9 @@ mod tests {
             app.create.port = TextEdit::new("42999");
         });
         press(&mut runtime, "create-go");
-        assert!(says(&runtime).contains("Step 3 of 5: sharing ~/src/my app"));
+        // Windows joins the home and the rest with its own separator.
+        let slashes = |text: String| text.replace('\\', "/");
+        assert!(slashes(says(&runtime)).contains("Step 3 of 5: sharing ~/src/my app"));
         runtime.state.fake().set_list(Ok(&with_play()));
         press(&mut runtime, "question-agree");
         press(&mut runtime, "question-agree");
@@ -905,7 +907,8 @@ mod tests {
             "--dungeon=play share /srv/docs --read-only",
             "--dungeon=play update agent opencode claude",
         ];
-        assert_eq!(changes(&runtime), wanted);
+        let ran: Vec<String> = changes(&runtime).into_iter().map(slashes).collect();
+        assert_eq!(ran, wanted);
 
         // Then the new dungeon, and what to do with it.
         assert_eq!(runtime.state.screen, Screen::Dungeons);

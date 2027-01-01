@@ -324,9 +324,36 @@ fn removing_the_app_takes_only_what_was_installed() {
     assert!(f.installed().exists() && other.exists());
 
     fs::write(&f.app()[0], "someone else's").unwrap();
-    let out = f.run_with(INSTALLER, None, &["--remove-gui"]);
+    for option in ["--gui", "--remove-gui"] {
+        let out = f.run_with(INSTALLER, None, &[option]);
+        assert!(!out.status.success(), "{out:?}");
+        assert_eq!(fs::read_to_string(&f.app()[0]).unwrap(), "someone else's");
+    }
+}
+
+#[test]
+fn an_app_built_for_a_system_without_releases_can_be_removed() {
+    let f = Fixture::new();
+    f.app_release("9.9.9", "echo dungeon-gui 9.9.9");
+    f.says(None, &["--gui"]);
+    let uname = "#!/bin/sh\ncase \"$1\" in -s) echo Linux ;; *) echo aarch64 ;; esac\n";
+    script::write_script(&f.path("tools/uname"), uname);
+    f.says(None, &["--remove-gui"]);
+    assert!(f.app().iter().all(|file| !file.exists()));
+}
+
+#[test]
+fn a_menu_that_cannot_be_written_changes_nothing() {
+    let f = Fixture::new();
+    f.app_release("9.9.9", "echo dungeon-gui 9.9.9");
+    fs::create_dir_all(f.path("home/.local/share")).unwrap();
+    fs::write(f.path("home/.local/share/icons"), "in the way").unwrap();
+    let out = f.run_with(INSTALLER, None, &["--gui"]);
     assert!(!out.status.success(), "{out:?}");
-    assert!(f.app()[0].exists());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("Nothing was changed"), "{said}");
+    assert!(!f.installed().exists());
+    assert!(f.app().iter().all(|file| !file.exists()));
 }
 
 #[test]

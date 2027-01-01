@@ -62,7 +62,8 @@ pub(crate) fn keep_answers(command: &mut std::process::Command) -> &mut std::pro
 pub(crate) fn ask(token: &str, loss: bool, prompt: &str) -> Result<bool> {
     use std::io::Write;
     static ASKED: AtomicU32 = AtomicU32::new(0);
-    let id = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
+    // `dungeon.exe` asks once, as 0, and then hands over to the Linux program.
+    let id = ASKED.fetch_add(1, Ordering::Relaxed) + u32::from(cfg!(unix));
     let mut line = serde_json::to_vec(&serde_json::json!({
         "ask": token,
         "id": id,

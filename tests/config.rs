@@ -387,6 +387,24 @@ fn a_folder_keeps_its_key_and_can_be_forgotten_after_it_is_gone() {
     fs::remove_dir(&lib).unwrap();
     f.ok(&["config", "unset", "image", "--folder", &lib]);
     assert_eq!(f.text(), text);
+    for args in [
+        ["agents", "codex"].as_slice(),
+        &["agents", "--add", "codex"],
+    ] {
+        let args = [&["config", "set"], args, &["--folder", &lib]].concat();
+        assert!(!f.run(&args).status.success(), "{args:?}");
+        assert_eq!(f.text(), text);
+    }
+}
+
+#[test]
+fn a_heading_with_a_comment_stays() {
+    let f = Fixture::new();
+    let text = "# work things\n[dungeon.work]\n";
+    f.set(text);
+    f.ok(&["-d", "work", "config", "set", "limits.pids_limit", "128"]);
+    f.ok(&["-d", "work", "config", "unset", "limits.pids_limit"]);
+    assert_eq!(f.text(), text);
 }
 
 #[test]
