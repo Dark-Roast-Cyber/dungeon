@@ -33,6 +33,13 @@ another project. Existing dungeons switch on their next
 `dungeon reload`, which builds the new image; logins and sessions are kept.
 OpenCode lists sessions by folder, so open `/workspace/NAME` to see earlier ones.
 
+### Which dungeon a command uses
+
+In a shared folder, `dungeon`, `dungeon shell` and the other commands use the dungeon that
+shares it. Anywhere else, or if several dungeons share the folder, they use your default one
+(`dungeon config default NAME`). `-d NAME` always wins, and [settings](#settings) can name a
+dungeon for a folder.
+
 ### Repositories you don't trust
 
 Agents can change a shared repository's `.git`, and your own Git runs commands named in its

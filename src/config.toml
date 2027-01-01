@@ -20,7 +20,8 @@
 # false to keep those from dungeons; Git there then asks for a name and email.
 #git_identity = false
 
-# The dungeon that commands use when you don't name one with -d.
+# The dungeon that commands use when you don't name one with -d and the folder you are in
+# isn't shared with just one other.
 #default_dungeon = "work"
 
 # An image of your own for new dungeons, built from Dungeon's.

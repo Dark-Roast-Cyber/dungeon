@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- In a folder that only one dungeon shares, commands such as `dungeon shell` now use that dungeon
+  instead of your default one. `-d` and `config.toml` still win.
+
 ## 0.4.3
 
 Still an early preview, and still a prerelease. Linux x64 is the tested platform; Windows 11 is new,
