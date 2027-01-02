@@ -13,7 +13,7 @@ use crate::app::App;
 use crate::cli::Printed;
 use crate::dungeon::Dungeon;
 use crate::icons;
-use crate::look::{self, EDGE, GAP, HAIR, INSET, NEAR, READABLE, ROW, TIGHT};
+use crate::look::{EDGE, GAP, HAIR, INSET, NEAR, READABLE, ROW, TIGHT};
 
 /// The width of a label beside its value.
 const VALUE_LABEL: f32 = 112.0;
@@ -228,17 +228,6 @@ pub fn coded(k: &Kit, words: &str, font: rune::TextStyle, color: rune::Color) ->
 
 /// A page with nothing to show: what this is, and what to do.
 pub fn empty(k: &Kit, title: &str, about: &str, actions: impl IntoIterator<Item = El>) -> El {
-    empty_with(k, None, title, about, actions)
-}
-
-/// An [`empty`] page with a picture above its title.
-pub fn empty_with(
-    k: &Kit,
-    picture: Option<El>,
-    title: &str,
-    about: &str,
-    actions: impl IntoIterator<Item = El>,
-) -> El {
     let title = text(title.to_owned())
         .role("heading")
         .font(k.ty.body_medium);
@@ -248,17 +237,7 @@ pub fn empty_with(
         .child(title.color(k.c.text_base).wrap())
         .child(prose(k, about));
     let content = col().w_full().max_w(460.0).gap(GAP).items_start();
-    let content = content.children(picture).child(words).children(actions);
-    let page = col().w_full().grow(1.0).min_h(0.0).padding(EDGE).center();
-    page.child(content)
-}
-
-/// The app's icon.
-pub fn castle() -> El {
-    let [deep, bright] = look::icon();
-    let castle = rune::icon(&icons::CASTLE, 48.0).color(bright);
-    let tile = el().size(48.0, 48.0).radius(11.0).fill(deep);
-    tile.child(castle).a11y_hidden()
+    page(k, "empty", [content.child(words).children(actions)])
 }
 
 pub fn loading(k: &Kit, words: &str) -> El {

@@ -340,12 +340,13 @@ fn detail(app: &App, k: &Kit, dungeon: &Dungeon, mut parts: Vec<El>, layer: &mut
     let busy = job::is_working(app, name);
     let page = &app.dungeons.page;
     if let Some(problem) = &app.unreadable {
-        let (title, about) = super::computers::explain(problem);
+        let title = super::computers::title(app, problem);
+        let (_, about) = super::computers::explain(problem);
         let about = format!("{about}\nWhat you see here may be out of date.");
         let again = ui::button("Try again", Look::Plain);
         let again = again.on_press(|app: &mut App, _: &mut Tx| app.try_again());
         let again = again.build(k).key("try-again");
-        parts.push(ui::banner(k, title, &about, [again]).key("unreadable"));
+        parts.push(ui::banner(k, &title, &about, [again]).key("unreadable"));
     }
     parts.extend(job::panel(app, k, name));
     if let Some(error) = &dungeon.error {

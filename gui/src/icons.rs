@@ -2,13 +2,6 @@
 
 use rune::Icon;
 
-/// The castle of `assets/icon.svg`, filled.
-pub static CASTLE: Icon = Icon {
-    name: "dungeon-castle",
-    view: 16.0,
-    body: r#"<path fill="currentColor" d="M3 3h2v2h2V3h2v2h2V3h2v10h-3V9.5a2 2 0 0 0-4 0V13H3z"/>"#,
-};
-
 macro_rules! icons {
     ($($name:ident $id:literal $body:literal;)*) => {$(
         pub static $name: Icon = Icon {
