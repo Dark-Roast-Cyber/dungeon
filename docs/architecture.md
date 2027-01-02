@@ -16,8 +16,8 @@ developer / desktop apps / VS Code
 
 - `cli`: command dispatch and which dungeon a command means. Below it: `args`, `open`,
   `login`, `lifecycle` (install, reload, update, destroy), `folders` (sharing and safe
-  copies), `connect` (also `key`), `config`, `status` (also `doctor`), `facts` (`status --json`), `versions`
-  (`update --check`) and `completion`.
+  copies), `connect` (also `key`), `config`, `status` (also `doctor`), `facts` (`status --json`), `usage`,
+  `versions` (`update --check`) and `completion`.
 - `env`: private per-environment configuration, project validation and cwd mapping.
 - `engine`: engine selection, the single engine command boundary, image build,
   container create arguments, lifecycle and guest exec.
@@ -28,6 +28,7 @@ developer / desktop apps / VS Code
   installs the approved ones with the guest's own `opencode plugin add`; nothing is recorded.
 - `update`: rebuild the source-installed CLI using its installer receipt.
 - `copy`: safe-mode project copy (`--safe`), its hash baseline, refresh and reviewed write-back, all walked without following symlinks.
+- `usage`: reading what a container uses from its cgroup, and measuring folders.
 - `ui`: stderr rendering only: headings, progress for long commands, the import review.
 - `windows/`: Dungeon on Windows; see [below](#windows). It holds all of `dungeon.exe`.
 - `image/`: the guest recipe (`Containerfile`, `sshd_config`, `entrypoint`, `session`, `tmux.conf`),
@@ -44,8 +45,8 @@ The npm package is a launcher for the native binary and implements no behavior.
 or empty, and `error` says why. It contains no logins or keys. Treat paths and names as
 untrusted text.
 
-It is cheap enough to ask for every few seconds. Two slower commands say more. Both print one line with
-`"format": 1`; fields may be added to a format. They exit with 0 even if something could not be found
+It is cheap enough to ask for every few seconds. Three other commands say more: two slower ones, and
+`usage`. They print one line with `"format": 1`; fields may be added to a format. They exit with 0 even if something could not be found
 out, but like every command they stop at a mistake in `config.toml`. Here too null is unknown, and all
 text is as it was found: the reader must clean it before showing it.
 
@@ -73,6 +74,26 @@ text is as it was found: the reader must clean it before showing it.
 - `in_effect`, `nesting_blocked` and `reachable` are checked in the running dungeon, otherwise null.
   `nesting_blocked` is also null without that limit, and `pids_limit` if the engine's own applies.
 - OpenCode's `signed_in` is always null: it has no command that tells.
+
+`dungeon usage --json` tells what every dungeon uses of this computer, or with `-d` only one. It is as
+cheap as `list --json`; with `--disk` it can take a minute:
+
+```text
+{"format", "time",                                     seconds since 1970, with a fraction
+ "computer": {"processors", "memory"},
+ "dungeons": [{"name", "state", "cpu_seconds", "memory", "processes",
+               "disk": null or {"home", "copies", "image"}, "error"}]}
+```
+
+- `cpu_seconds` is the processor time since the dungeon started, and `time` is when it was read, for all
+  dungeons at once. How busy one was between two answers is the growth of `cpu_seconds` divided by that of
+  `time`: 1 is one processor. If `cpu_seconds` shrank, it was restarted.
+- Sizes are in bytes. `memory` leaves out `inactive_file`, as `docker stats` does. The three live numbers
+  are null unless it is running, and where they cannot be read: with cgroup v1 or Docker Desktop. They
+  come from the kernel here, never from the dungeon or from the engine's own statistics.
+- `disk` is null without `--disk`. `copies` is the sum of its safe copies. `image` is the system image, which
+  dungeons can share, so do not add it up. A number is null if it could not be measured in time.
+  Docker itself says how large `home` is, because only root can read it there.
 
 `dungeon update --check --json` compares versions for Dungeon and every dungeon:
 

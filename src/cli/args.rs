@@ -351,6 +351,21 @@ pub(super) enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Show the processor time, memory and disk space your dungeons use
+    #[command(
+        after_help = "It shows all dungeons, or with -d only one. 100% is one processor of this computer, so\n\
+                      a busy dungeon can have more. Memory leaves out files that Linux only keeps in case\n\
+                      they are read again."
+    )]
+    Usage {
+        /// Also measure the home, the safe copies and the system image of each, which can
+        /// take a minute
+        #[arg(long)]
+        disk: bool,
+        /// Print it as JSON, for other programs
+        #[arg(long)]
+        json: bool,
+    },
     /// Check for common problems; changes nothing
     Doctor,
     /// Open a shell in the dungeon, in this folder if it is shared

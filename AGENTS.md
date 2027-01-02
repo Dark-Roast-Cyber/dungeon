@@ -11,12 +11,13 @@ Every file starts with a comment that says what it owns. Start here:
 | To change | Look in |
 | --- | --- |
 | A command, option or `--help` text | `src/cli/args.rs`; the short help is `src/help.txt` |
-| What a command does | dispatch in `src/cli.rs`, then `src/cli/`: `open`, `folders` (share, safe copies), `lifecycle` (reload, update, destroy), `connect` (also `key`), `login`, `config`, `status` (also `doctor`), `completion` |
+| What a command does | dispatch in `src/cli.rs`, then `src/cli/`: `open`, `folders` (share, safe copies), `lifecycle` (reload, update, destroy), `connect` (also `key`), `login`, `config`, `status` (also `doctor`), `usage`, `completion` |
 | Which folders may be shared, homes and paths in the container | `src/paths.rs` |
 | Your settings file, `config.toml`, and the limits in it | `src/settings.rs`, where `SETTINGS` lists every key for `config set` and `config --json`; the file new users get, also the help text of each key: `src/config.toml` |
 | What Dungeon records about a dungeon | `src/env.rs` |
 | Copying OpenCode settings into a dungeon | `src/import.rs`; plugins that are npm packages: `src/packages.rs` |
 | Container arguments, building the image, running things in it | `src/engine.rs` and `image/` |
+| How processor time, memory and disk space are measured | `src/usage.rs` |
 | Start at boot | `src/boot.rs` |
 | What a dungeon can reach on the network | the rules: `src/network.rs`; applying them: `src/engine.rs` |
 | SSH keys and names | `src/ssh.rs` |

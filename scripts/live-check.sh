@@ -61,6 +61,14 @@ printf '%s\n' "$status" | grep -q '^CapEff:[[:space:]]*0000000000000000$' || fai
 printf '%s\n' "$status" | grep -q '^NoNewPrivs:[[:space:]]*1$' || fail "no_new_privs not set: $status"
 pass "guest has no capabilities and no_new_privs"
 
+# What it uses, as the kernel here counts it. Docker itself says how large the home is.
+used=$(d usage --json --disk)
+live='"cpu_seconds":[0-9][0-9.e-]*,"memory":[1-9][0-9]*,"processes":[1-9][0-9]*,'
+printf '%s\n' "$used" | grep -q "$live"'"disk":{"home":[1-9][0-9]*,"copies":0,"image":[1-9][0-9]*}' ||
+    fail "usage: $used; cgroup: $(cat "/proc/$($engine inspect --format '{{.State.Pid}}' "$container")/cgroup")"
+d usage --disk
+pass "usage shows processor, memory, processes and disk space"
+
 # Shared folders: Podman ignores set-user-ID bits and device files. Docker cannot.
 if [ "$engine" = podman ]; then
     d exec -- cat /proc/self/mountinfo < /dev/null | awk '
