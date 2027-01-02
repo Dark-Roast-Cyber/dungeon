@@ -205,11 +205,13 @@ pub(crate) fn read_public_key(path: &Path) -> Result<PublicKey> {
     if path.extension().is_none_or(|ext| ext != "pub") {
         return Err(Error::new("expected an Ed25519 .pub file"));
     }
-    let meta = std::fs::metadata(path)?;
+    let named = |e| Error::new(format!("{}: {e}", crate::paths::tilde(path)));
+    let meta = std::fs::metadata(path).map_err(named)?;
     if !meta.is_file() || meta.len() > 16 * 1024 {
         return Err(Error::new("expected one Ed25519 public key"));
     }
-    parse_public_key(&std::fs::read_to_string(path)?, path)
+    let text = std::fs::read_to_string(path).map_err(named)?;
+    parse_public_key(&text, path)
 }
 
 /// One public key from standard input, for `key --add -` over SSH.

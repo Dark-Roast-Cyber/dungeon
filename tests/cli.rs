@@ -2092,6 +2092,8 @@ fn added_keys_persist_and_reach_a_running_guest_through_ssh_copy_id() {
             .contains("Ed25519")
     );
     assert!(f.err(&["key", "--add"]).contains("needs a terminal"));
+    let gone = f.err(&["key", "--add", "/gone/me.pub"]);
+    assert!(gone.contains("/gone/me.pub: No such file"), "{gone}");
     assert!(!f.env_dir().join("extra_keys").exists());
 
     let stopped = f.ok(&["key", "--add", &laptop]);
