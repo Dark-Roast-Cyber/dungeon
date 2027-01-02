@@ -120,7 +120,7 @@ pub(crate) const SETTINGS: &[Setting] = {
             kind: Kind::Bool,
             levels: &[General],
             applies: Applies::NextOpen,
-            title: "Agents keep working when you close the terminal",
+            title: "Keep agents working",
             effective: |s, _| json!(s.keep_running),
         },
         Setting {
@@ -152,7 +152,7 @@ pub(crate) const SETTINGS: &[Setting] = {
             kind: Kind::Bool,
             levels: &[General, Dungeon],
             applies: Applies::Restart,
-            title: "This computer's servers",
+            title: "Servers on this computer",
             effective: |s, dungeon| json!(s.network(dungeon).localhost),
         },
         Setting {
@@ -208,7 +208,7 @@ pub(crate) const SETTINGS: &[Setting] = {
             kind: Kind::Number,
             levels: &[General, Dungeon],
             applies: Applies::Restart,
-            title: "Most processes at once",
+            title: "Most processes",
             effective: |s, dungeon| json!(s.limits(dungeon).pids_limit),
         },
     ]

@@ -62,7 +62,7 @@ text is as it was found: the reader must clean it before showing it.
  "limits":   {"git_guard", "no_nested_containers", "pids_limit", "nesting_blocked"},
  "agents":   [{"agent", "name", "selected", "installed", "version", "signed_in"}],    always all three
  "running":  [TEXT],                                    what a restart would stop
- "opencode": {"mode", "imported", "shared", "outdated"},
+ "opencode": {"mode", "imported", "shared", "outdated", "available"},
  "ssh":      {"name", "port", "user", "key_file", "host_key", "extra_keys", "reachable"},
  "problems": [TEXT]}
 ```
@@ -73,7 +73,8 @@ text is as it was found: the reader must clean it before showing it.
   other folders. `extra_keys` is a number, `host_key` a fingerprint.
 - `in_effect`, `nesting_blocked` and `reachable` are checked in the running dungeon, otherwise null.
   `nesting_blocked` is also null without that limit, and `pids_limit` if the engine's own applies.
-- OpenCode's `signed_in` is always null: it has no command that tells.
+- OpenCode's `signed_in` is always null: it has no command that tells. Its `available` names what
+  `import opencode` can copy from the user's own settings.
 
 `dungeon usage --json` tells what every dungeon uses of this computer, or with `-d` only one. It is as
 cheap as `list --json`; with `--disk` it can take a minute:

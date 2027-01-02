@@ -2,8 +2,22 @@
 
 ## Unreleased
 
+**New**
+
+- **The desktop app is redrawn and does what commands do.** A dungeon's page has tabs for its folders, agents,
+  connections and details, and shows the processor and memory it used in the last minutes and what it keeps on
+  disk. New in it: run a command, open a folder in VS Code, preview a web app, copy OpenCode settings, manage SSH
+  keys, update only the system image, set up tab completion, and settings for a folder.
+- `dungeon status --json` says which of your OpenCode settings can be copied, as `opencode.available`.
+
+**Changed**
+
+- `dungeon doctor` says what is wrong in place of what should be: "some changes are waiting for a restart".
+- Settings have shorter names and explanations in the app and in `dungeon config`.
+
 **Fixed**
 
+- `dungeon code` without VS Code's `code` command fails with an error that other programs can show.
 - After `dungeon import opencode --remove`, agents can write their own `AGENTS.md`, `agents` and so on in the
   dungeon. The container engine had left empty ones there that belonged to root.
 - `dungeon import opencode --remove` no longer asks for a restart that would change nothing.

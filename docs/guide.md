@@ -137,7 +137,7 @@ Git in a dungeon uses the name and email from your own Git settings on this comp
 from them. A name set in a project, or in the dungeon with `git config --global`, wins. Changes
 arrive the next time you run `dungeon`.
 
-- To keep them out, run `dungeon config set git_identity off`.
+- To keep them out, run `dungeon config set git_identity off`. Git in dungeons then asks for them.
 - Names that your Git settings choose by folder (`includeIf`) are not used.
 - On Windows, Dungeon does not see your Windows Git settings. Set the name in the dungeon.
 - Images of your own need a rebuild for this.
@@ -434,7 +434,7 @@ explanation, all commented out. Remove the `#` in front of a line to use it:
 # Servers on this computer. Those listening only on 127.0.0.1 are never reachable.
 #localhost = false
 
-# Other devices near you: private, VPN (Tailscale) and link-local addresses.
+# Devices near you: private, VPN (Tailscale) and link-local addresses.
 local_network = false
 ```
 
@@ -497,12 +497,17 @@ Dungeon tries Podman before Docker. To choose explicitly, run
 
 ## Desktop app
 
-The app is optional: everything it does is also a command. It shows your dungeons, creates, starts,
-restarts and deletes them, shares folders, changes [settings](#settings) and finds updates. Agents,
-shells and sign-in open in your terminal program. [Install it](distribution.md#desktop-app) and open
-**Dungeon** from your application menu.
+The app is optional: everything it does is also a command. It can:
 
-It can also show the dungeons of another computer. Choose **Add a computer** at the top left and give
+- create, start, restart and delete dungeons, share folders with them, and show what they use;
+- show and apply what changed in a [safe copy](#safe-mode);
+- connect [apps and other computers](#connect-apps-and-other-computers), and add SSH keys;
+- copy [OpenCode settings](#import-opencode-settings), change [Dungeon's](#settings) and find updates.
+
+Agents, shells, sign-in, your own commands and [previews](#preview-a-web-app) open in your terminal
+program. [Install it](distribution.md#desktop-app) and open **Dungeon** from your application menu.
+
+It can also show the dungeons of another computer. Choose **Add or remove computers** at the top left and give
 the name you use with `ssh`, such as `me@desktop`. This uses your own SSH login to that computer, not
 the limited key that `dungeon connect` makes. That computer has to run Linux, with Dungeon on it, and
 let you in without a password (a key, or an SSH agent). A Windows computer does not work for this. On

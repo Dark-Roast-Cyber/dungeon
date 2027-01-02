@@ -1,6 +1,7 @@
 //! Opens a command in the user's terminal program. Folder and dungeon names are untrusted:
 //! they are arguments of a fixed script, or quoted where there has to be a script. An error
-//! stays readable: the window closes only after Enter.
+//! stays readable: the window closes only after Enter, and so does what was only run to see
+//! what it prints.
 //!
 //! [`open`] takes a moment, to see if a window comes up. Do not call it on the UI thread.
 
@@ -18,6 +19,8 @@ pub struct Launch {
     pub program: PathBuf,
     pub args: Vec<OsString>,
     pub folder: PathBuf,
+    /// Wait for Enter also if all went well. A Mac's Terminal keeps its windows anyway.
+    pub stays: bool,
 }
 
 pub fn open(launch: &Launch) -> Result<(), String> {
@@ -73,13 +76,13 @@ const TERMINALS: [(&str, &[&str]); 14] = [
     ("xterm", &["-e"]),
 ];
 
-/// The folder is `$1` and the command the rest. A terminal that is already open would
-/// ignore the folder of a process that asks it for a window.
+/// The folder is `$1`, `$2` is not empty if the window stays, and the command is the rest. A
+/// terminal that is already open would ignore the folder of a process that asks it for a window.
 ///
 /// It ends well however the window is closed: some terminals pass its status on, which would
 /// look like a terminal that cannot open.
 #[cfg(all(unix, any(test, not(target_os = "macos"))))]
-const SCRIPT: &str = r#"trap 'exit 0' HUP; cd -- "$1" && shift && "$@" || {
+const SCRIPT: &str = r#"trap 'exit 0' HUP; cd -- "$1" && stays=$2 && shift 2 && "$@" && [ -z "$stays" ] || {
 printf '\nPress Enter to close this window.'; read -r _; }; exit 0"#;
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -131,7 +134,9 @@ fn linux_command(terminal: &Path, launch: &Launch) -> Command {
     let mut command = Command::new(terminal);
     command.args(known.map_or(&["-e"][..], |(_, before)| before));
     command.args(["/bin/sh", "-c", SCRIPT, "sh"]);
-    command.arg(&launch.folder).arg(&launch.program);
+    command.arg(&launch.folder);
+    command.arg(if launch.stays { "stays" } else { "" });
+    command.arg(&launch.program);
     command.args(&launch.args);
     command
 }
@@ -197,7 +202,7 @@ const WAITS: &str = "$start = New-Object Diagnostics.ProcessStartInfo \
     $code = 1; \
     try { $run = [Diagnostics.Process]::Start($start); $run.WaitForExit(); $code = $run.ExitCode } \
     catch { Write-Host $_ } \
-    if ($code -ne 0) { Write-Host ''; Write-Host 'Press Enter to close this window.'; \
+    if ($code -ne 0 -or $env:DUNGEON_GUI_STAYS) { Write-Host ''; Write-Host 'Press Enter to close this window.'; \
     $null = [Console]::ReadLine() }";
 
 /// `args` as one line that Windows programs take apart again, by the rules of Microsoft's C
@@ -238,6 +243,7 @@ fn windows(launch: &Launch) -> Result<(), String> {
         .env("DUNGEON_GUI_PROGRAM", &launch.program)
         .env("DUNGEON_GUI_ARGS", windows_line(args))
         .env("DUNGEON_GUI_FOLDER", &launch.folder)
+        .env("DUNGEON_GUI_STAYS", if launch.stays { "1" } else { "" })
         // Windows looks for a program without a path here first. In a shared folder it could
         // be an agent's.
         .current_dir(&place)
@@ -274,6 +280,7 @@ mod tests {
             program: "/bin/sh".into(),
             args: args.map(Into::into).into(),
             folder: folder.clone(),
+            stays: false,
         });
         let output = command.current_dir(&place).output().unwrap();
         let hit = place.join("hit").exists() || folder.join("hit").exists();
@@ -303,6 +310,28 @@ mod tests {
         assert_eq!(macos, wanted);
     }
 
+    /// What is left on the screen after `program` with an Enter at hand.
+    fn leaves(program: &str, stays: bool) -> String {
+        let launch = Launch {
+            program: program.into(),
+            args: vec![],
+            folder: "/".into(),
+            stays,
+        };
+        let made = linux_command("/usr/bin/kitty".as_ref(), &launch);
+        let mut command = Command::new("/usr/bin/env");
+        command.args(made.get_args()).stdin(Stdio::null());
+        String::from_utf8(command.output().unwrap().stdout).unwrap()
+    }
+
+    #[test]
+    fn a_window_stays_after_an_error_or_if_it_should() {
+        let waits = "\nPress Enter to close this window.";
+        assert_eq!(leaves("true", false), "");
+        assert_eq!(leaves("true", true), waits);
+        assert_eq!(leaves("false", false), waits);
+    }
+
     #[test]
     fn windows_programs_get_each_argument_as_it_is() {
         let line = |args: &[&str]| windows_line(args.iter().copied());
@@ -322,6 +351,7 @@ mod tests {
             program: "/d".into(),
             args: vec![],
             folder: "/f".into(),
+            stays: false,
         };
         let path = root.path().as_os_str();
         let none = first_that_opens(&launch, path, None).unwrap_err();
@@ -345,6 +375,7 @@ mod tests {
             program: "/d".into(),
             args: vec![],
             folder: "/f".into(),
+            stays: false,
         };
         for (terminal, before) in [
             ("/usr/bin/ptyxis", &["--new-window", "--"][..]),

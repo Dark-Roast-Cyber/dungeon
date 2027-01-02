@@ -13,16 +13,14 @@ mod list;
 pub mod state;
 
 use rune::{El, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{
-    Callout, Collapsible, Kit, ScrollBar, Select, SelectAppearance, SelectOption, SelectState,
-};
+use rune_kit::{Callout, Kit, ScrollBar, Select, SelectAppearance, SelectOption, SelectState};
 
-use self::state::{Boot, Folder, Of, Place, Shown, plain};
+use self::state::{Boot, Folder, NewFolder, Of, Place, Shown, plain};
 pub use self::state::{State, load};
 use crate::app::App;
 use crate::cli::Problem;
 use crate::dungeon;
-use crate::job::{self, GENERAL, Task};
+use crate::job::{self, BOOT, COMPLETION, Task};
 use crate::look::{EDGE, GAP, HAIR, INSET, NEAR, READABLE, TIGHT};
 use crate::screens::{Screen, computers, dungeons};
 use crate::ui::{self, Look};
@@ -30,6 +28,8 @@ use crate::ui::{self, Look};
 pub const TITLE: &str = "Settings";
 /// In the list at the top. No dungeon has an empty name.
 const EVERY: &str = "";
+/// Before a folder in that list. No dungeon has a colon in its name.
+const FOLDER: &str = "folder:";
 
 /// Show what is set for one dungeon.
 pub fn open_for(app: &mut App, name: &str) {
@@ -59,23 +59,16 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         parts.push(mistake(k, shown, error));
     }
     if !state.is_gone() {
-        parts.extend(groups(app, k, layer));
+        parts.extend(groups(app, k, shown, layer));
     }
     if state.of == Of::Every {
-        parts.push(boot(app, k, &shown.boot, shown.broken));
-        if !shown.folders.is_empty() {
-            parts.push(
-                col()
-                    .w_full()
-                    .child(folders(app, k, shown))
-                    .key("own-folders"),
-            );
-        }
-        parts.push(file(k, shown));
+        parts.push(folders(app, k, shown));
+        parts.push(terminal(app, k, shown));
     }
     let key = match &state.of {
+        Of::Every => "settings".into(),
         Of::Dungeon(name) => format!("settings-of-{name}"),
-        _ => "settings".into(),
+        Of::Folder(path) => format!("settings-in-{path}"),
     };
     let page = col().w_full().grow(1.0).min_h(0.0);
     page.child(ui::page(k, &key, parts))
@@ -102,20 +95,24 @@ fn trouble(app: &App, k: &Kit, problem: &Problem) -> El {
 fn scope(app: &App, k: &Kit, shown: &Shown, layer: &mut Vec<El>) -> El {
     let state = &app.settings;
     let (current, about) = match &state.of {
-        Of::Dungeon(name) if state.is_gone() => (
-            name.as_str(),
-            "This dungeon is gone. Choose whose settings you want to see.",
-        ),
+        Of::Every => (EVERY.to_owned(), ""),
         Of::Dungeon(name) => {
             let mut dungeons = shown.dungeons.iter();
             let exists = dungeons.any(|dungeon| dungeon.name == *name && dungeon.exists);
             let about = match exists {
-                true => "What you leave alone here follows the settings for every dungeon.",
+                _ if state.is_gone() => {
+                    "This dungeon is gone. Choose whose settings you want to see."
+                }
+                true => "What is not set here is as for every dungeon.",
                 false => "There is no dungeon with this name yet. These settings wait for it.",
             };
-            (name.as_str(), about)
+            (name.clone(), about)
         }
-        _ => (EVERY, "You can change some of these for one dungeon only."),
+        Of::Folder(path) => {
+            let about = "Also for the folders inside it. What is not set here is as for every \
+                         dungeon.";
+            (format!("{FOLDER}{path}"), about)
+        }
     };
     let every = SelectOption::new(EVERY, "Every dungeon");
     let dungeons = shown.dungeons.iter().map(|dungeon| {
@@ -126,14 +123,26 @@ fn scope(app: &App, k: &Kit, shown: &Shown, layer: &mut Vec<El>) -> El {
         }
     });
     let gone = state.is_gone().then(|| {
-        let option = SelectOption::new(current.to_owned(), ui::line(current));
+        let option = SelectOption::new(current.clone(), ui::line(&current));
         option.detail("Gone")
+    });
+    let mut paths: Vec<&str> = (shown.folders.iter().take(ui::MOST))
+        .map(|folder| folder.path.as_str())
+        .collect();
+    if let Of::Folder(path) = &state.of
+        && !paths.contains(&path.as_str())
+    {
+        paths.push(path);
+    }
+    let folders = paths.into_iter().map(|path| {
+        let id = format!("{FOLDER}{path}");
+        SelectOption::new(id, ui::line(&app.tilde(path.as_ref())))
     });
     let options = [every].into_iter().chain(gone).chain(dungeons);
     let closed = SelectState::default();
-    let select = Select::options("settings-for", options)
+    let select = Select::options("settings-for", options.chain(folders))
         .label("Settings for")
-        .current(Some(current))
+        .current(Some(current.as_str()))
         .appearance(SelectAppearance::Field)
         .fill()
         .open_state(
@@ -141,9 +150,10 @@ fn scope(app: &App, k: &Kit, shown: &Shown, layer: &mut Vec<El>) -> El {
             |app: &mut App| app.settings.menus.entry(EVERY.into()).or_default(),
         )
         .on_choose(|app: &mut App, chosen: &str, _: &mut Tx| {
-            let of = match chosen {
-                EVERY => Of::Every,
-                name => Of::Dungeon(name.into()),
+            let of = match chosen.strip_prefix(FOLDER) {
+                Some(path) => Of::Folder(path.into()),
+                None if chosen == EVERY => Of::Every,
+                None => Of::Dungeon(chosen.into()),
             };
             state::choose(app, of);
         })
@@ -154,55 +164,92 @@ fn scope(app: &App, k: &Kit, shown: &Shown, layer: &mut Vec<El>) -> El {
         .child(label.color(k.c.text_base))
         .child(row().w(220.0).child(select));
     let scope = col().w_full().gap(NEAR).child(line);
-    scope.child(ui::note(k, about)).key("scope")
+    let about = (!about.is_empty()).then(|| ui::note(k, about));
+    scope.children(about).key("scope")
 }
 
-/// The settings below their headings, in Dungeon's order.
-fn groups(app: &App, k: &Kit, layer: &mut Vec<El>) -> Vec<El> {
-    let mut groups: Vec<(&str, Vec<El>)> = Vec::new();
-    for setting in app.settings.settings() {
-        let heading = setting
-            .key
-            .split_once('.')
-            .map_or("", |(heading, _)| heading);
+/// The sections, in this order. One that this app does not know comes last.
+const GROUPS: [&str; 5] = ["folder", "agents", "dungeons", "network", "limits"];
+
+/// In which section a setting is.
+fn group<'a>(of: &Of, key: &'a str) -> &'a str {
+    match key {
+        _ if matches!(of, Of::Folder(_)) => "folder",
+        "agent" | "agents" | "keep_running" | "git_identity" => "agents",
+        state::USUAL | "image" => "dungeons",
+        other => other.split_once('.').map_or("", |(group, _)| group),
+    }
+}
+
+/// The settings below their headings.
+fn groups(app: &App, k: &Kit, shown: &Shown, layer: &mut Vec<El>) -> Vec<El> {
+    let state = &app.settings;
+    let mut groups: Vec<(&str, Vec<El>, Vec<Place>)> =
+        GROUPS.map(|name| (name, Vec::new(), Vec::new())).into();
+    for setting in state.settings() {
+        let name = group(&state.of, &setting.key);
+        let at = groups.iter().position(|(other, ..)| *other == name);
+        let at = at.unwrap_or_else(|| {
+            groups.push((name, Vec::new(), Vec::new()));
+            groups.len() - 1
+        });
         let Some(row) = control::view(app, k, setting, layer) else {
             continue;
         };
-        let row = row.key(format!("setting-{}", setting.key));
-        match groups.iter_mut().find(|(other, _)| *other == heading) {
-            Some((_, rows)) => rows.push(row),
-            None => groups.push((heading, vec![row])),
-        }
+        let (_, rows, own) = &mut groups[at];
+        rows.push(row.key(format!("setting-{}", setting.key)));
+        let place = Place::new(app, state.of.clone(), &setting.key);
+        own.extend(place.filter(|place| state.own(place).is_some()));
     }
-    let reach = match &app.settings.of {
-        Of::Dungeon(name) => format!("What {} can reach", ui::line(name)),
-        _ => "What dungeons can reach".into(),
-    };
-    let groups = groups.into_iter().map(|(heading, rows)| {
-        let (title, about) = match heading {
-            "" => ("General".into(), ""),
-            "network" => (
-                reach.clone(),
-                "Everything, unless you turn something off. Turning off needs Podman.",
-            ),
-            "limits" => (
-                "Protection".into(),
-                "Each has a cost, so none is on by itself.",
-            ),
+    let is_every = state.of == Of::Every;
+    let groups = groups.into_iter().map(|(name, mut rows, own)| {
+        let starts = is_every && name == "dungeons";
+        if starts {
+            rows.push(boot(app, k, &shown.boot, shown.broken).key("boot"));
+        }
+        if rows.is_empty() {
+            return None;
+        }
+        let (title, about) = match name {
+            "" => ("More".into(), ""),
+            "folder" => ("What opens here".into(), ""),
+            "agents" => ("Agents".into(), ""),
+            "dungeons" => ("Dungeons".into(), ""),
+            "network" => (reach(&state.of), "Turning something off needs Podman"),
+            "limits" => ("Protection".into(), ""),
             other => (ui::sentence(&ui::line(other)), ""),
         };
-        let title = text(title).role("heading").font(k.ty.ui_medium);
-        let mut head = col().w_full().gap(HAIR).child(title.color(k.c.text_base));
-        if !about.is_empty() {
-            head = head.child(ui::note(k, about));
-        }
-        let rows = rows.into_iter().map(|row| col().w_full().child(row));
-        let group = col().w_full().gap(NEAR).child(head);
-        group
-            .child(ui::section(k, "", rows))
-            .key(format!("group-{heading}"))
+        let beside = match own.len() {
+            2.. if !is_every => reset_all(k, name, &title, own, shown.broken),
+            _ => ui::note(k, about),
+        };
+        let section = ui::section_with(k, &title, beside, rows);
+        let panel = starts.then(|| job::panel(app, k, BOOT));
+        let section = col().w_full().gap(NEAR).child(section);
+        Some(
+            section
+                .children(panel.flatten())
+                .key(format!("group-{name}")),
+        )
     });
-    groups.collect()
+    groups.flatten().collect()
+}
+
+fn reach(of: &Of) -> String {
+    match of {
+        Of::Dungeon(name) => format!("What {} can reach", ui::line(name)),
+        _ => "What dungeons can reach".into(),
+    }
+}
+
+/// As `network --reset` does for what one dungeon can reach, but without a restart at once.
+fn reset_all(k: &Kit, group: &str, title: &str, own: Vec<Place>, off: bool) -> El {
+    let reset = ui::quiet(k, "Reset all", off, move |app: &mut App, _: &mut Tx| {
+        state::unset_all(app, &own);
+    });
+    let about = "As for every dungeon";
+    let reset = reset.label(format!("Reset all in {title}. {about}"));
+    reset.help(about).key(format!("unset-all-{group}"))
 }
 
 fn edit_button(k: &Kit, label: &str, look: Look) -> El {
@@ -224,101 +271,102 @@ fn mistake(k: &Kit, shown: &Shown, error: &str) -> El {
         .font(k.ty.mono)
         .color(k.c.text_base);
     let error = error.wrap_anywhere().selectable(true).w_full();
-    Callout::danger()
+    let notice = Callout::danger()
         .title("Your settings file has a mistake")
         .description("You cannot change anything here until it is corrected.")
         .role("alert")
         .child(error)
         .action(edit_button(k, "Correct it", Look::Main).key("correct"))
-        .action(again(k))
-        .build(k)
-        .key("mistake")
+        .action(again(k));
+    ui::notice(k, notice).key("mistake")
 }
 
+/// Dungeon says what it runs for this, and asks.
 fn boot(app: &App, k: &Kit, boot: &Boot, off: bool) -> El {
-    let title = "Start dungeons again";
+    let title = "Start after a reboot";
+    let about = "For dungeons you leave running.";
     let (about, control) = match boot.on {
-        Some(true) => (
-            "On: dungeons you leave running start again by themselves.",
-            None,
-        ),
+        Some(true) => (about, ui::note(k, "On")),
         None => (
-            "The container engine decides this here. Docker starts them again by itself.",
-            None,
+            "The container engine decides this. Docker does it by itself.",
+            el(),
         ),
         Some(false) => {
-            let turn_on = ui::button("Turn on", Look::Plain);
+            let turn_on = ui::button("Turn on…", Look::Plain);
             let turn_on = turn_on
-                .disabled(off || job::is_working(app, GENERAL))
+                .disabled(off || job::is_working(app, BOOT))
                 .on_press(|app: &mut App, tx: &mut Tx| {
-                    app.settings.booting = true;
                     let task = Task {
-                        about: GENERAL.into(),
+                        about: BOOT.into(),
                         args: vec!["config".into(), "boot".into()],
-                        asks: "Start dungeons again after a restart?".into(),
-                        doing: "Turning on start after a restart".into(),
-                        done: "Dungeons you leave running start again by themselves.".into(),
+                        asks: "Start dungeons again after a reboot?".into(),
+                        doing: "Turning on start after a reboot".into(),
+                        done: "Dungeons you leave running start again after a reboot.".into(),
                     };
                     job::start(app, task, tx);
                 });
-            let about = "Off: dungeons stay stopped. Turning it on runs this on that computer:";
-            let about = match app.is_remote() {
-                true => about,
-                false => "Off: dungeons stay stopped. Turning it on runs this:",
-            };
-            (about, Some(turn_on.build(k).key("boot-on")))
+            (about, turn_on.build(k).key("boot-on"))
         }
     };
-    let mut rows = col()
-        .w_full()
-        .child(ui::item(k, title, about, control.unwrap_or_else(el)));
-    if boot.on == Some(false) && !boot.commands.is_empty() {
-        let commands: Vec<String> = boot.commands.iter().map(|line| ui::line(line)).collect();
-        let commands = text(commands.join("\n"))
-            .font(k.ty.mono)
-            .color(k.c.text_muted);
-        let commands = commands.wrap_anywhere().selectable(true).w_full();
-        rows = rows.child(
-            col()
-                .w_full()
-                .px(INSET)
-                .pb(INSET)
-                .child(commands.key("boot-runs")),
-        );
-    }
-    let section = ui::section(k, "After this computer restarts", [rows]);
-    let panel = app.settings.booting.then(|| job::panel(app, k, GENERAL));
-    col()
-        .w_full()
-        .gap(NEAR)
-        .child(section)
-        .children(panel.flatten())
+    ui::item(k, title, about, control)
 }
 
-/// Which folder opens what. New ones come from `dungeon` itself.
+/// Which folder opens what.
 fn folders(app: &App, k: &Kit, shown: &Shown) -> El {
-    let open = app.settings.folders_open;
-    let title = format!("Folders with their own settings ({})", shown.folders.len());
-    let folders = Collapsible::new(title, open)
-        .key("folders")
-        .arrow_always()
-        .on_toggle(|app: &mut App| app.settings.folders_open ^= true);
-    if !open {
-        return folders.build(k);
-    }
-    let rows = shown
-        .folders
-        .iter()
-        .take(ui::MOST)
-        .map(|entry| folder(app, k, entry, shown.broken));
-    let about = "What `dungeon` opens in these folders and those inside them. To add one, use \
-                 `dungeon config set` with `--folder` in a terminal.";
-    let body = col().w_full().gap(NEAR).pt(NEAR);
-    let body = body
-        .child(ui::section(k, "", rows))
-        .children(ui::more(k, shown.folders.len(), "folder"))
-        .child(ui::words(k, about));
-    folders.child(body).build(k)
+    let all = shown.folders.iter().take(ui::MOST);
+    let rows = all.map(|entry| folder(app, k, entry, shown.broken));
+    let mut rows: Vec<El> = rows.collect();
+    let more = ui::more(k, shown.folders.len(), "folder");
+    rows.extend(more.map(|more| ui::block([more])));
+    rows.push(match app.settings.folder.open {
+        true => new_folder(app, k, &app.settings.folder),
+        false => {
+            let open = ui::button("Choose a folder…", Look::Plain).disabled(shown.broken);
+            let open = open.on_press(|app: &mut App, tx: &mut Tx| {
+                app.settings.folder.open = true;
+                tx.focus("new-folder", true);
+            });
+            let line = row().w_full().py(INSET);
+            line.child(open.build(k).key("folder-open"))
+        }
+    });
+    let about = ui::note(k, "Also for the folders inside them");
+    ui::section_with(k, "Folders with their own settings", about, rows).key("folders")
+}
+
+/// The folder is written once something is set for it.
+fn new_folder(app: &App, k: &Kit, form: &NewFolder) -> El {
+    let folder = ui::folder_field(app, k, "new-folder", &form.typed, |app| {
+        &mut app.settings.folder.typed
+    });
+    let wrong = form.wrong.as_ref().map(|wrong| {
+        let wrong = text(wrong.clone()).font(k.ty.ui).color(k.c.danger.fg);
+        wrong.wrap().role("alert").key("new-folder-wrong")
+    });
+    let cancel = ui::button("Cancel", Look::Plain).on_press(|app: &mut App, tx: &mut Tx| {
+        app.settings.folder = NewFolder::default();
+        tx.focus("folder-open", true);
+    });
+    let go = ui::button("Next", Look::Plain);
+    let go = go.on_press(|app: &mut App, _: &mut Tx| {
+        let typed = &app.settings.folder.typed.text;
+        match app.typed_folder(typed) {
+            Ok(path) => {
+                let known = app.settings.folder(typed, &path);
+                let path = known.map_or(path, |folder| folder.path.clone());
+                state::choose(app, Of::Folder(path));
+            }
+            Err(wrong) => app.settings.folder.wrong = Some(wrong),
+        }
+    });
+    let buttons = row()
+        .w_full()
+        .justify_end()
+        .gap(NEAR)
+        .child(cancel.build(k).key("new-folder-cancel"))
+        .child(go.build(k).key("new-folder-go"));
+    let parts = [folder].into_iter().chain(wrong).chain([buttons]);
+    ui::block(parts).key("new-folder-form")
 }
 
 fn folder(app: &App, k: &Kit, entry: &Folder, off: bool) -> El {
@@ -348,14 +396,25 @@ fn folder(app: &App, k: &Kit, entry: &Folder, off: bool) -> El {
         forget(app, &gone)
     });
     let remove = remove.label(label).key(format!("forget-{}", entry.path));
-    let item = ui::item(k, &path, &ui::line(&about.join(" · ")), remove);
+    let (chosen, label) = (of.clone(), format!("Change what is set for {path}"));
+    let change = ui::button("Change", Look::Plain).disabled(off);
+    let change = change.on_press(move |app: &mut App, _: &mut Tx| {
+        state::choose(app, chosen.clone());
+    });
+    let change = change.build(k).label(label);
+    let buttons = row()
+        .gap(NEAR)
+        .center_y()
+        .child(remove.mr(0.0))
+        .child(change.key(format!("change-{}", entry.path)));
+    let item = ui::item(k, &path, &ui::line(&about.join(" · ")), buttons);
     let mut refused = state.refused.iter().filter(|(place, _)| place.of == of);
     let error = refused.next().map(|(_, refusal)| {
         let error = text(refusal.text.clone())
             .font(k.ty.ui)
             .color(k.c.danger.fg);
         let error = error.wrap_anywhere().w_full().role("alert");
-        col().w_full().px(INSET).pb(INSET).child(error)
+        col().w_full().pb(NEAR).child(error)
     });
     col().w_full().child(item).children(error)
 }
@@ -374,22 +433,53 @@ fn forget(app: &mut App, folder: &Folder) {
     }
 }
 
-fn file(k: &Kit, shown: &Shown) -> El {
-    let words = col().grow(1.0).min_w(0.0).gap(HAIR);
-    let title = text("Edit the file yourself").font(k.ty.ui_medium);
-    let words = words.child(title.color(k.c.text_base));
-    let about = "It explains every setting. Dungeon checks it when you close the editor.";
-    let words = words.child(ui::note(k, about));
-    let edit = edit_button(k, "Open in a terminal", Look::Plain).key("edit-file");
-    let line = row().w_full().gap(GAP).center_y().child(words).child(edit);
-    let path = ui::copyable(k, "copy-file", "where the file is", &shown.file);
-    let card = col()
-        .w_full()
-        .padding(INSET)
-        .gap(INSET)
-        .child(line)
-        .child(path);
-    ui::section(k, "Settings file", [card]).key("file")
+/// What is done outside this app.
+fn terminal(app: &App, k: &Kit, shown: &Shown) -> El {
+    let edit = edit_button(k, "Open", Look::Plain);
+    let edit = edit.label("Open the settings file in a terminal");
+    let file = ui::item(
+        k,
+        "Settings file",
+        &ui::line(&shown.file),
+        edit.key("edit-file"),
+    );
+    // There it only prints what to do, and the window closes at once.
+    let completion = if cfg!(windows) && !app.is_remote() {
+        let command = "dungeon completion install";
+        let item = ui::item(k, "Tab completion", "Run this in PowerShell:", el());
+        let command = ui::copyable(k, "completion-command", "the command", command);
+        col().w_full().child(item).child(command)
+    } else {
+        let busy = job::is_working(app, COMPLETION);
+        let set_up = ui::button("Set up…", Look::Plain).disabled(busy);
+        let set_up = set_up.on_press(set_up_completion).build(k);
+        let set_up = set_up.label("Set up tab completion").key("completion");
+        let about = elsewhere(app).map(|name| format!("For terminals on {name}, not here."));
+        ui::item(k, "Tab completion", &about.unwrap_or_default(), set_up)
+    };
+    let panel = job::panel(app, k, COMPLETION);
+    let section = ui::section(k, "Terminal", [file, completion]).key("terminal");
+    col().w_full().gap(NEAR).child(section).children(panel)
+}
+
+/// The chosen computer's name, if it is another one.
+fn elsewhere(app: &App) -> Option<String> {
+    let computer = app.computers.chosen().filter(|_| app.is_remote());
+    computer.map(|computer| ui::line(&computer.to_string()))
+}
+
+/// Dungeon shows what it adds to which file, and asks.
+fn set_up_completion(app: &mut App, tx: &mut Tx) {
+    let place = elsewhere(app).map(|name| format!(" on {name}"));
+    let place = place.unwrap_or_default();
+    let task = Task {
+        about: COMPLETION.into(),
+        args: ["completion", "install"].map(String::from).into(),
+        asks: "Set up tab completion?".into(),
+        doing: format!("Setting up tab completion{place}"),
+        done: format!("Tab completion is set up{place}. Open a new terminal to use it."),
+    };
+    job::start(app, task, tx);
 }
 
 /// Below the page, after a change that running dungeons do not have yet.
@@ -427,7 +517,7 @@ fn restarts(app: &App, k: &Kit) -> Option<El> {
             1 => "1 running dungeon needs a restart for this".into(),
             many => format!("{many} running dungeons need a restart for this"),
         };
-        let about = "Logins, sessions and files are kept.";
+        let about = "A restart stops running agents and shells.";
         let title = text(title).font(k.ty.ui_medium).color(k.c.text_base);
         let head = col().w_full().gap(HAIR).role("status");
         let head = head.child(title.wrap()).child(ui::note(k, about));
@@ -485,7 +575,10 @@ pub enum Scene {
     Refused,
     Restart,
     Broken,
-    Folders,
+    /// The settings of a folder.
+    Folder,
+    /// Both forms are open.
+    Forms,
     TooOld,
 }
 
@@ -539,7 +632,11 @@ pub fn scene(app: &mut App, scene: Scene) {
             let place = place(app, "network.internet").expect("a computer");
             state::flip(app, place);
         }
-        Scene::Folders => app.settings.folders_open = true,
+        Scene::Folder => state::choose(app, Of::Folder("/home/me/src/api".into())),
+        Scene::Forms => {
+            app.settings.folder.open = true;
+            app.settings.adding = place(app, "network.block");
+        }
         _ => {}
     }
     app.catch_up();

@@ -20,7 +20,6 @@ const FORMAT: u32 = 1;
 pub struct Facts {
     format: u32,
     pub state: Option<String>,
-    pub image: Image,
     pub restart: Restart,
     pub folders: Vec<FolderFacts>,
     pub network: Network,
@@ -32,14 +31,6 @@ pub struct Facts {
     pub ssh: Ssh,
     /// Why something is unknown.
     pub problems: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct Image {
-    pub name: Option<String>,
-    pub custom: Option<bool>,
-    pub present: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -56,6 +47,9 @@ pub struct FolderFacts {
     local_path: String,
     name: String,
     mode: String,
+    /// Where it is in the dungeon.
+    #[serde(default)]
+    pub inside: Option<String>,
     pub exists: bool,
     #[serde(default)]
     pub settings_folder: bool,
@@ -100,6 +94,8 @@ pub struct OpenCode {
     pub imported: Vec<String>,
     pub shared: Option<bool>,
     pub outdated: Option<bool>,
+    /// What the user has that can be copied. An older Dungeon does not say.
+    pub available: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -125,6 +121,13 @@ impl Facts {
             && self.restart.needed == listed.restart_needed
             && self.folders.len() == listed.folders.len()
             && listed.folders.iter().all(|f| self.folder(f).is_some())
+    }
+}
+
+impl Agent {
+    /// It is installed, or will be when it opens.
+    pub fn is_there(&self) -> bool {
+        self.installed.or(self.selected) == Some(true)
     }
 }
 
@@ -167,8 +170,7 @@ pub fn of_folder<'a>(app: &'a App, dungeon: &Dungeon, folder: &Folder) -> Option
 
 /// Read them again. The old ones stay until then.
 pub fn read(app: &mut App) {
-    app.dungeons.turn += 1;
-    let turn = app.dungeons.turn;
+    let turn = app.dungeons.next_turn();
     let name = app.dungeons.page.name.clone();
     let listed = app.list.iter().find(|dungeon| dungeon.name == name);
     let listed = listed.cloned();

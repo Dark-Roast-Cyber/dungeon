@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use rune::{El, ScrollSpec, Span, TextEdit, Tx, col, el, rich, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Callout, ControlSize, CopyButton, Dialog, IconButton, IconButtonVariant,
-    Kit, ScrollBar, Spinner, Switch, TextInput,
+    Button, ButtonVariant, Callout, CopyButton, Dialog, IconButton, IconButtonVariant, Kit, Loader,
+    ScrollBar, Switch, TextInput, glyphs,
 };
 
 use crate::app::App;
@@ -15,6 +15,10 @@ use crate::dungeon::Dungeon;
 use crate::icons;
 use crate::look::{EDGE, GAP, HAIR, INSET, NEAR, READABLE, ROW, TIGHT};
 
+/// The width of a label beside its value.
+const VALUE_LABEL: f32 = 112.0;
+/// Lines of a [`copyable`] that show before it scrolls.
+const LINES: usize = 6;
 /// Longest name or path that is shown.
 const MAX_LINE: usize = 300;
 
@@ -31,6 +35,14 @@ pub fn line(value: &str) -> String {
 
 /// [`line`] for text that may have several.
 pub fn clean(value: &str) -> String {
+    let mut parts = value.split('\u{1b}');
+    let mut value = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        match sequence(part) {
+            0 => value.push_str(&format!("?{part}")),
+            end => value.push_str(&part[end..]),
+        }
+    }
     let value = value.replace("\r\n", "\n").replace('\t', "    ");
     let clean = |c| match c {
         '\n' => c,
@@ -38,6 +50,15 @@ pub fn clean(value: &str) -> String {
         c => c,
     };
     value.chars().map(clean).collect()
+}
+
+/// The length of the color or cursor sequence of a terminal that `text` starts with, after its
+/// escape character. Without an end it is none: nothing else may go missing with it.
+fn sequence(text: &str) -> usize {
+    let parameters = text.strip_prefix('[').unwrap_or_default();
+    let end = parameters.find(|c| !matches!(c, ' '..='?'));
+    let end = end.filter(|end| matches!(parameters.as_bytes()[*end], b'@'..=b'~'));
+    end.map_or(0, |end| end + 2)
 }
 
 /// Characters without a shape, and those that change the order of the text around them.
@@ -65,6 +86,14 @@ pub fn sentence(text: &str) -> String {
     let mut letters = text.chars();
     let first = letters.next().into_iter().flat_map(char::to_uppercase);
     first.chain(letters).collect()
+}
+
+/// What the `help` of a setting says besides its `title`, which it starts with where the settings
+/// file needs that.
+pub fn caption(title: &str, help: &str) -> String {
+    let rest = help.strip_prefix(title);
+    let rest = rest.and_then(|rest| rest.strip_prefix([':', '.']));
+    sentence(rest.unwrap_or(help).trim())
 }
 
 // Pages
@@ -102,15 +131,23 @@ pub fn section_with(k: &Kit, title: &str, control: El, rows: impl IntoIterator<I
             .child(control);
         section = section.child(head);
     }
-    section.child(self::rows(k, rows))
+    section.child(self::rows(k, true, rows))
 }
 
-/// Rows with a line above each.
-fn rows(k: &Kit, rows: impl IntoIterator<Item = El>) -> El {
+/// The rows of a page that is a single [`section`]: its title says what they are.
+pub fn list(k: &Kit, rows: impl IntoIterator<Item = El>) -> El {
+    // Like the page's other edges, its top is close to the first row's words.
+    self::rows(k, false, rows).mt(-NEAR)
+}
+
+/// Rows with a line above each; above the first only if it is `apart` from a title.
+fn rows(k: &Kit, apart: bool, rows: impl IntoIterator<Item = El>) -> El {
     let mut all = col().w_full();
     for (at, row) in rows.into_iter().enumerate() {
         let line = el().w_full().h(1.0).fill(k.c.border_weak).a11y_hidden();
-        all = all.child(line.key(format!("line-{at}")));
+        if at > 0 || apart {
+            all = all.child(line.key(format!("line-{at}")));
+        }
         // A row with a key of its own is a new one when another was there.
         let row = col().w_full().child(row);
         all = all.child(row.key(format!("row-{at}")));
@@ -136,6 +173,39 @@ pub fn item(k: &Kit, label: &str, about: &str, control: El) -> El {
         .child(control)
 }
 
+/// The width of a label in a [`form_row`], and the least its control needs beside it.
+const LABEL: f32 = 128.0;
+const CONTROL: f32 = 360.0;
+
+/// A row of a form in a [`section`]: a label with a line about it, and `parts` beside them, or
+/// below where the window is narrow.
+pub fn form_row(k: &Kit, label: &str, about: &str, parts: impl IntoIterator<Item = El>) -> El {
+    let mut words = col().w(k.text_size(LABEL)).gap(HAIR);
+    if !label.is_empty() {
+        let label = text(label.to_owned()).font(k.ty.ui_medium);
+        // In line with the words in a field beside it.
+        let label = label.color(k.c.text_base).wrap().pt(TIGHT);
+        words = words.child(label);
+    }
+    if !about.is_empty() {
+        words = words.child(note(k, about));
+    }
+    let parts = col().gap(NEAR).children(parts);
+    let parts = parts.grow(1.0).flex_basis(CONTROL).min_w(0.0);
+    let row = row().w_full().flex_wrap().items_start().gap(NEAR);
+    let row = row.py(INSET).child(words).child(parts);
+    match label {
+        "" => row,
+        label => row.key(format!("form-{label}")),
+    }
+}
+
+/// What is wrong with what was typed, below the field.
+pub fn mistake(k: &Kit, wrong: &str) -> El {
+    let words = note(k, clean(wrong)).color(k.c.danger.fg);
+    words.role("alert").key("mistake")
+}
+
 /// Words in a page.
 pub fn prose(k: &Kit, words: impl Into<String>) -> El {
     text(words.into())
@@ -157,7 +227,8 @@ pub fn note(k: &Kit, words: impl Into<String>) -> El {
     words.color(k.c.text_faint).wrap()
 }
 
-fn note_font(k: &Kit) -> rune::TextStyle {
+/// The font of a [`note`].
+pub fn note_font(k: &Kit) -> rune::TextStyle {
     rune::TextStyle {
         line_height: k.ty.small.size * 1.4,
         ..k.ty.small
@@ -166,6 +237,11 @@ fn note_font(k: &Kit) -> rune::TextStyle {
 
 /// A [`note`] with `code` in backticks, as Dungeon's explanations have it.
 pub fn words(k: &Kit, words: &str) -> El {
+    coded(k, words, note_font(k), k.c.text_faint)
+}
+
+/// Text with `code` in backticks.
+pub fn coded(k: &Kit, words: &str, font: rune::TextStyle, color: rune::Color) -> El {
     let (mut shown, mut code) = (String::new(), Vec::new());
     for (at, part) in words.split('`').enumerate() {
         let start = shown.len();
@@ -174,7 +250,7 @@ pub fn words(k: &Kit, words: &str) -> El {
             code.push(Span::new(start, shown.len()).mono().color(k.c.text_muted));
         }
     }
-    rich(shown, code).font(note_font(k)).color(k.c.text_faint)
+    rich(shown, code).font(font).color(color)
 }
 
 /// A page with nothing to show: what this is, and what to do.
@@ -182,21 +258,17 @@ pub fn empty(k: &Kit, title: &str, about: &str, actions: impl IntoIterator<Item 
     let title = text(title.to_owned())
         .role("heading")
         .font(k.ty.body_medium);
-    let about = text(about.to_owned()).font(k.ty.ui).color(k.c.text_muted);
-    let content = col()
+    let words = col()
         .w_full()
-        .max_w(440.0)
-        .gap(GAP)
-        .items_center()
-        .child(title.color(k.c.text_base))
-        .child(about.align(rune::Align::Center).wrap().max_w_full())
-        .children(actions);
-    let page = col().w_full().grow(1.0).min_h(0.0).padding(EDGE).center();
-    page.child(content)
+        .gap(NEAR)
+        .child(title.color(k.c.text_base).wrap())
+        .child(prose(k, about));
+    let content = col().w_full().max_w(460.0).gap(GAP).items_start();
+    page(k, "empty", [content.child(words).children(actions)])
 }
 
 pub fn loading(k: &Kit, words: &str) -> El {
-    let spinner = Spinner::new().size(18.0).color(k.c.icon_muted).build(k);
+    let spinner = Loader::new().build(k);
     let page = col().w_full().grow(1.0).gap(NEAR).center().role("status");
     page.child(spinner).child(note(k, words))
 }
@@ -219,7 +291,10 @@ pub fn button(label: impl Into<String>, look: Look) -> Button {
         Look::Main => button
             .variant(ButtonVariant::Contrast)
             .skin_with(|skin| skin.sheen(None).shadows(Vec::new())),
-        Look::Plain => button.variant(ButtonVariant::Outline),
+        Look::Plain => button.variant(ButtonVariant::Outline).skin_with(|skin| {
+            let edge = skin.ink.alpha(0.22);
+            skin.ring(Some((1.0, edge)))
+        }),
         Look::Danger => button.variant(ButtonVariant::Danger).skin_with(|skin| {
             let edge = skin.ink.alpha(0.4);
             let skin = skin.fill(rune::Color::TRANSPARENT).shadows(Vec::new());
@@ -234,12 +309,33 @@ pub fn more_button(k: &Kit, label: String) -> El {
     button.help(label.clone()).build(k).label(label)
 }
 
+/// The room beside the words of a [`quiet`] button.
+const QUIET: f32 = 11.0;
+
 /// A quiet [`button`] for what few people need.
 pub fn quiet(k: &Kit, label: &str, off: bool, press: impl Fn(&mut App, &mut Tx) + 'static) -> El {
     let button = Button::new(label).variant(ButtonVariant::GhostMuted);
-    let button = button.control_size(ControlSize::Small).disabled(off);
+    let button = button.disabled(off);
     // Its box shows only under the pointer: line its words up with what is above.
-    button.on_press(press).build(k).mr(-NEAR)
+    button.on_press(press).build(k).mr(-QUIET)
+}
+
+/// A [`quiet`] button that shows and hides what is below it.
+pub fn disclosure(
+    k: &Kit,
+    label: &str,
+    open: bool,
+    press: impl Fn(&mut App, &mut Tx) + 'static,
+) -> El {
+    let arrow = if open {
+        &glyphs::CHEVRON_DOWN
+    } else {
+        &glyphs::CHEVRON_RIGHT
+    };
+    let button = Button::new(label).variant(ButtonVariant::GhostMuted);
+    let button = button.icon(arrow).on_press(press).build(k).expanded(open);
+    // Its box shows only under the pointer: line the arrow up with what is above.
+    button.ml(-GAP)
 }
 
 /// A switch for an [`item`], whose label it repeats for screen readers. `off`: not usable now.
@@ -264,8 +360,21 @@ pub fn field(
     typed: &TextEdit,
     access: impl Fn(&mut App) -> &mut TextEdit + 'static,
 ) -> El {
+    field_with(k, key, label, hint, typed, access, |input| input)
+}
+
+/// A [`field`] with what `more` adds, such as `on_submit`, for Enter.
+pub fn field_with(
+    k: &Kit,
+    key: &str,
+    label: &str,
+    hint: &str,
+    typed: &TextEdit,
+    access: impl Fn(&mut App) -> &mut TextEdit + 'static,
+    more: impl FnOnce(TextInput) -> TextInput,
+) -> El {
     let input = TextInput::new(typed).label(label).placeholder(hint);
-    let input = input.width(None).on_edit(access).build(k);
+    let input = more(input.width(None).on_edit(access)).build(k);
     col().grow(1.0).min_w(0.0).child(input.key(key.to_owned()))
 }
 
@@ -279,10 +388,38 @@ pub fn folder_field(
     access: impl Fn(&mut App) -> &mut TextEdit + Clone + 'static,
 ) -> El {
     let field = field(k, key, "Folder", "~/src/app", typed, access.clone());
+    with_dialog(app, k, key, field, move |app, tx| {
+        app.choose_folder(access.clone(), tx);
+    })
+}
+
+/// [`folder_field`] for a file whose name ends with `.` and `ending`.
+pub fn file_field(
+    app: &App,
+    k: &Kit,
+    key: &str,
+    [label, hint]: [&str; 2],
+    ending: &'static str,
+    typed: &TextEdit,
+    access: impl Fn(&mut App) -> &mut TextEdit + Clone + 'static,
+) -> El {
+    let field = field(k, key, label, hint, typed, access.clone());
+    with_dialog(app, k, key, field, move |app, tx| {
+        app.choose_file(ending, access.clone(), tx);
+    })
+}
+
+/// A path's `field`, with a button for the system's dialog where there is one.
+fn with_dialog(
+    app: &App,
+    k: &Kit,
+    key: &str,
+    field: El,
+    choose: impl Fn(&mut App, &mut Tx) + 'static,
+) -> El {
     let mut line = row().w_full().gap(NEAR).center_y().child(field);
     if !app.is_remote() {
-        let choose = button("Choose…", Look::Plain)
-            .on_press(move |app: &mut App, tx: &mut Tx| app.choose_folder(access.clone(), tx));
+        let choose = button("Choose…", Look::Plain).on_press(choose);
         line = line.child(choose.build(k).key(format!("{key}-choose")));
     }
     line
@@ -305,17 +442,19 @@ pub fn copyable(k: &Kit, key: &str, what: &str, value: &str) -> El {
         .grow(1.0)
         .min_w(0.0)
         .child(shown.wrap_anywhere().selectable(true).w_full());
-    if value.lines().count() > 6 {
+    let lines = value.lines().count();
+    if lines > LINES {
         shown = col()
             .key(format!("{key}-text"))
             .grow(1.0)
             .min_w(0.0)
-            .h(k.text_size(120.0))
+            // Whole lines, and what is around them.
+            .h(LINES as f32 * k.ty.mono.line_height + 2.0 * TIGHT)
             .scroll(ScrollSpec::default())
             .child(shown.grow(0.0))
             .scroll_bar(k);
     }
-    row()
+    let shown = row()
         .w_full()
         .gap(NEAR)
         .pl(INSET)
@@ -325,7 +464,36 @@ pub fn copyable(k: &Kit, key: &str, what: &str, value: &str) -> El {
         .fill(k.c.bg_deep)
         .border(1.0, k.c.border_weak)
         .child(shown.py(TIGHT))
-        .child(copy.build(k).key(key.to_owned()))
+        .child(copy.build(k).key(key.to_owned()));
+    let more =
+        (lines > LINES).then(|| note(k, format!("{}. Scroll to see all.", count(lines, "line"))));
+    col().w_full().gap(TIGHT).child(shown).children(more)
+}
+
+/// Short values to copy below each other: a key, a label and the value of each. One that
+/// cannot be shown as it is has no button.
+pub fn values<'a>(k: &Kit, values: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>) -> El {
+    let rows = values.into_iter().map(|(key, label, value)| {
+        let name = text(label.to_owned()).font(k.ty.ui).color(k.c.text_muted);
+        let shown = line(value);
+        let is_whole = shown == value;
+        let shown = text(shown).font(k.ty.mono).color(k.c.text_base);
+        let shown = shown.wrap_anywhere().selectable(true).grow(1.0).min_w(0.0);
+        let line = row()
+            .w_full()
+            .min_h(k.text_size(crate::look::SIDEBAR_ROW))
+            .gap(GAP)
+            .center_y()
+            .child(row().w(k.text_size(VALUE_LABEL)).child(name.truncate()))
+            .child(shown);
+        if !is_whole {
+            return line;
+        }
+        let what = format!("Copy: {label}");
+        let copy = CopyButton::new(value).label(what.clone()).help(what);
+        line.child(copy.build(k).key(key.to_owned()))
+    });
+    col().w_full().children(rows)
 }
 
 /// Most of a list that is shown, of dungeons or folders. Another computer says how many.
@@ -351,6 +519,8 @@ pub struct Output {
 pub enum Mark {
     Good,
     Bad,
+    /// A heading.
+    Title,
     /// Something is not shown.
     Cut,
 }
@@ -402,12 +572,18 @@ impl Output {
         Self { text, marks }
     }
 
+    #[cfg(test)]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     /// In a box that scrolls.
     pub fn view(&self, k: &Kit, key: &str) -> El {
         let marks = self.marks.iter().map(|(start, end, mark)| {
             Span::new(*start, *end).color(match mark {
                 Mark::Good => k.c.success.fg,
                 Mark::Bad => k.c.danger.fg,
+                Mark::Title => k.c.text_base,
                 Mark::Cut => k.c.warning.fg,
             })
         });
@@ -433,21 +609,31 @@ pub fn printed(k: &Kit, key: &str, words: El, height: f32, follows: bool) -> El 
         .scroll_bar(k)
 }
 
+/// Build a `callout` so that only its icon has the color of its tone: its title is to be read.
+pub fn notice(k: &Kit, callout: Callout) -> El {
+    let mut k = k.clone();
+    for tone in [&mut k.c.warning, &mut k.c.danger, &mut k.c.success] {
+        tone.fg = k.c.text_base;
+    }
+    callout.build(&k)
+}
+
 /// Something went wrong: what, why and what to do about it.
 pub fn banner(k: &Kit, title: &str, about: &str, actions: impl IntoIterator<Item = El>) -> El {
     let callout = Callout::danger().title(title).description(clean(about));
     let callout = callout.wrap_anywhere().role("alert");
-    actions.into_iter().fold(callout, Callout::action).build(k)
+    notice(k, actions.into_iter().fold(callout, Callout::action))
 }
 
-/// Whether it runs, as a dot. Put [`Dungeon::status`] beside it: color alone says nothing.
+/// Whether it runs, as a dot that is hollow when it does not. Put [`Dungeon::status`] beside it
+/// or in its label: color alone says nothing.
 pub fn dot(k: &Kit, dungeon: &Dungeon) -> El {
-    let color = match dungeon.state.as_deref() {
-        Some("running") => k.c.success.icon,
-        Some(_) => k.c.icon_faint,
-        None => k.c.danger.icon,
+    let dot = el().size(8.0, 8.0).radius(4.0).a11y_hidden();
+    let dot = match dungeon.state.as_deref() {
+        Some("running") => dot.fill(k.c.success.icon),
+        Some(_) => dot.border(1.5, k.c.icon_muted),
+        None => dot.fill(k.c.danger.icon),
     };
-    let dot = el().size(8.0, 8.0).radius(4.0).fill(color).a11y_hidden();
     el().size(16.0, 16.0).center().child(dot)
 }
 
@@ -473,7 +659,6 @@ pub fn confirm(k: &Kit, id: &str, confirm: &Confirm, layer: &mut Vec<El>) {
     let question = Ask {
         id,
         title: &confirm.title,
-        place: None,
         about: &confirm.about,
         cut: None,
         action: &confirm.action,
@@ -492,9 +677,8 @@ pub fn confirm(k: &Kit, id: &str, confirm: &Confirm, layer: &mut Vec<El>) {
 pub struct Ask<'a> {
     /// From [`App::asks`]. Another question is another dialog: its safe button gets the focus.
     pub id: &'a str,
+    /// Also whose question it is: the dungeon and the computer.
     pub title: &'a str,
-    /// Whose question it is, above everything else.
-    pub place: Option<&'a str>,
     pub about: &'a str,
     /// Says that `about` is not whole.
     pub cut: Option<&'a str>,
@@ -532,16 +716,14 @@ impl Ask<'_> {
             .child(cancel.build(k).key("question-refuse").autofocus())
             .child(agree.key("question-agree"));
         let mut body = col().w_full().gap(NEAR);
-        if let Some(place) = self.place {
-            let place = text(line(place)).font(k.ty.ui_medium).color(k.c.text_base);
-            body = body.child(place.wrap_anywhere().key("question-place"));
-        }
         if let Some(cut) = self.cut {
             let cut = text(cut.to_owned()).font(k.ty.ui_medium);
             body = body.child(cut.color(k.c.danger.fg).wrap().key("question-cut"));
         }
         let about = prose(k, clean(self.about)).wrap_anywhere();
-        Dialog::alert(self.id.to_owned(), line(self.title))
+        // Not cut: what comes last in it says where this happens.
+        let title = clean(self.title).replace('\n', " ");
+        Dialog::alert(self.id.to_owned(), title)
             .open(true)
             // Dungeon breaks its lines for a terminal of 80 columns.
             .width(580.0)
@@ -561,12 +743,17 @@ mod tests {
 
     #[test]
     fn hidden_and_reordering_characters_are_not_shown() {
-        assert_eq!(line("a\u{1b}[31m\u{202e}b\u{200b}c\nd"), "a?[31m?b?c d");
+        assert_eq!(line("a\u{1b}[31m\u{202e}b\u{200b}c\nd"), "a?b?c d");
+        // A sequence goes as a whole, if it is one.
+        assert_eq!(clean("\u{1b}[1;32mok\u{1b}[0m \u{1b}[2J\u{1b}[?25l"), "ok ");
+        assert_eq!(clean("a\u{1b}[31\nb\u{1b}[é\u{1b}"), "a?[31\nb?[é?");
         assert_eq!(clean("a\r\nb\tc\u{9b}"), "a\nb    c?");
         assert_eq!(line("naïve 日本語 مرحبا"), "naïve 日本語 مرحبا");
         assert_eq!(line(&"x".repeat(1000)).chars().count(), MAX_LINE + 1);
         assert_eq!(count(1, "line") + &count(2, "line"), "1 line2 lines");
         assert_eq!(sentence("élan"), "Élan");
+        assert_eq!(caption("The net", "The net: all of it."), "All of it.");
+        assert_eq!(caption("The net", "The network."), "The network.");
         assert_eq!(sentence("pids_limit is 1"), "pids_limit is 1");
     }
 

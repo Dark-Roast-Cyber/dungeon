@@ -87,6 +87,21 @@ pub(crate) fn source_dir() -> Result<PathBuf> {
     })
 }
 
+/// The user's settings that `import` can copy, for a program that lets them choose.
+pub(crate) fn available() -> Result<Vec<String>> {
+    let source = source_dir()?;
+    // Plugins from npm are only in the configuration files.
+    let packages = !host_packages(&source, &[]).wanted.is_empty();
+    let is_there = |entry: &str| {
+        let meta = fs::symlink_metadata(source.join(entry));
+        let dir = DIRS.contains(&entry);
+        meta.is_ok_and(|meta| if dir { meta.is_dir() } else { meta.is_file() })
+            || (packages && entry == PLUGINS)
+    };
+    let entries = FILES.iter().chain(DIRS).copied();
+    Ok(entries.filter(|e| is_there(e)).map(String::from).collect())
+}
+
 /// Names that are never copied, wherever they appear.
 fn excluded(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();

@@ -73,7 +73,8 @@ fn status_json_of_a_running_dungeon() {
                 agent("codex", "Codex", false, Value::Null, Value::Null),
             ],
             "running": ["claude (running 01:02)"],
-            "opencode": { "mode": "follow", "imported": [], "shared": false, "outdated": false },
+            "opencode": { "mode": "follow", "imported": [], "shared": false, "outdated": false,
+                "available": [] },
             "ssh": { "name": ssh_name("default"), "port": 42999, "user": "dungeon",
                 "key_file": f.env_dir().join("id_ed25519"), "host_key": "SHA256:synthetic",
                 "extra_keys": 0, "reachable": true },
@@ -81,6 +82,35 @@ fn status_json_of_a_running_dungeon() {
         })
     );
     assert!(seen["folders"][0]["inside"].is_string());
+}
+
+#[test]
+fn status_json_says_which_opencode_settings_there_are_to_copy() {
+    let f = Fixture::new();
+    f.init();
+    f.ok(&["up"]);
+    let source = f.home.join(".config/opencode");
+    for folder in ["agents", "plugin", "sessions"] {
+        fs::create_dir_all(source.join(folder)).unwrap();
+    }
+    fs::write(source.join("auth.json"), "{}").unwrap();
+    std::os::unix::fs::symlink("agents", source.join("skills")).unwrap();
+    assert_eq!(
+        status(&f)["opencode"]["available"],
+        json!(["agents", "plugin"])
+    );
+    // Those from npm are only named in this file, and nothing else of it is told.
+    let text = r#"{"key": "SECRET", "plugins": ["other"]}"#;
+    fs::write(source.join("opencode.json"), text).unwrap();
+    assert_eq!(
+        status(&f)["opencode"]["available"],
+        json!(["opencode.json", "agents", "plugin", "plugins"])
+    );
+    // All that are copied unasked are followed from then on, also if they are named.
+    f.ok(&["import", "opencode", "--yes", "--", "agents"]);
+    let seen = status(&f);
+    assert_eq!(seen["opencode"]["imported"], json!(["agents"]));
+    assert_eq!(seen["opencode"]["mode"], "follow");
 }
 
 #[test]

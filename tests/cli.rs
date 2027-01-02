@@ -112,9 +112,15 @@ fn bare_dungeon_creates_starts_and_opens_the_remembered_harness_without_sharing_
 
     f.ok(&["shell"]);
     f.ok(&["exec", "ls", "-d", "x"]);
+    // The desktop app runs what was typed like this.
+    f.ok(&["exec", "--", "bash", "-lc", "--", "-x | y"]);
     let calls = f.take_calls();
     assert!(calls.contains("sh -c shell=$(getent passwd"), "{calls}");
     assert!(calls.contains("dungeon-default ls -d x"), "{calls}");
+    assert!(
+        calls.contains("dungeon-default bash -lc -- -x | y"),
+        "{calls}"
+    );
     assert!(
         f.err(&["--agent", "codex", "status"])
             .contains("leave them out")
@@ -1878,7 +1884,7 @@ fn lifecycle_updates_status_and_destroy() {
     let sick = String::from_utf8_lossy(&sick.stderr);
     assert!(
         sick.contains("could not load the plugin host.js and keeps trying (25")
-            && sick.contains("changes are waiting for a restart")
+            && sick.contains("[failed] some changes are waiting for a restart")
             && sick.contains("2 problems found."),
         "{sick}"
     );

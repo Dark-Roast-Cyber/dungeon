@@ -60,6 +60,7 @@ impl Screen {
     pub fn toolbar(self, app: &App, k: &Kit, toolbar: Toolbar) -> Toolbar {
         match self {
             Self::Dungeons => dungeons::toolbar(app, k, toolbar),
+            Self::Updates => updates::toolbar(app, k, toolbar),
             _ => toolbar,
         }
     }
@@ -69,9 +70,9 @@ impl Screen {
         match self {
             Self::Dungeons => dungeons::view(app, k, layer),
             Self::Create => create::view(app, k),
-            Self::Updates => updates::view(app, k),
+            Self::Updates => updates::view(app, k, layer),
             Self::Settings => settings::view(app, k, layer),
-            Self::Computers => computers::view(app, k),
+            Self::Computers => computers::view(app, k, layer),
         }
     }
 }
@@ -130,8 +131,32 @@ pub const SCENES: &[Scene] = &[
     ("dungeon-changes", |app| {
         dungeons::scene(app, dungeons::Scene::Changes)
     }),
+    ("dungeon-run", |app| {
+        dungeons::scene(app, dungeons::Scene::Run)
+    }),
+    ("dungeon-preview", |app| {
+        dungeons::scene(app, dungeons::Scene::Preview)
+    }),
+    ("dungeon-previewing", |app| {
+        dungeons::scene(app, dungeons::Scene::Previewing)
+    }),
     ("dungeon-agents", |app| {
         dungeons::scene(app, dungeons::Scene::Agents)
+    }),
+    ("dungeon-agent-menu", |app| {
+        dungeons::scene(app, dungeons::Scene::AgentMenu)
+    }),
+    ("dungeon-opencode", |app| {
+        dungeons::scene(app, dungeons::Scene::OpenCode)
+    }),
+    ("dungeon-ssh", |app| {
+        dungeons::scene(app, dungeons::Scene::Ssh)
+    }),
+    ("dungeon-ssh-elsewhere", |app| {
+        dungeons::scene(app, dungeons::Scene::SshElsewhere)
+    }),
+    ("dungeon-key-remove", |app| {
+        dungeons::scene(app, dungeons::Scene::KeyRemove)
     }),
     ("dungeon-connect", |app| {
         dungeons::scene(app, dungeons::Scene::Connect)
@@ -145,11 +170,25 @@ pub const SCENES: &[Scene] = &[
     ("dungeon-stopped", |app| {
         dungeons::scene(app, dungeons::Scene::Stopped)
     }),
+    ("dungeon-stopped-folders", |app| {
+        dungeons::scene(app, dungeons::Scene::StoppedFolders)
+    }),
     ("dungeon-wrong", |app| {
         dungeons::scene(app, dungeons::Scene::Wrong)
     }),
+    ("dungeon-limits", |app| {
+        dungeons::scene(app, dungeons::Scene::Limits)
+    }),
+    ("dungeon-unmeasured", |app| {
+        dungeons::scene(app, dungeons::Scene::Unmeasured)
+    }),
     ("create", |app| on(app, Screen::Create)),
     ("create-more", |app| create::scene(app, create::Scene::More)),
+    ("create-first", |app| {
+        fake::show(app, Fake::new().lists(Ok("[]")));
+        app.open(Screen::Create);
+    }),
+    ("create-copy", |app| create::scene(app, create::Scene::Copy)),
     ("create-wrong", |app| {
         create::scene(app, create::Scene::Wrong)
     }),
@@ -167,6 +206,15 @@ pub const SCENES: &[Scene] = &[
     }),
     ("updates-errors", |app| {
         updates::scene(app, updates::Scene::Errors)
+    }),
+    ("updates-menu", |app| {
+        updates::scene(app, updates::Scene::Menu)
+    }),
+    ("updates-question", |app| {
+        updates::scene(app, updates::Scene::Question)
+    }),
+    ("updates-working", |app| {
+        updates::scene(app, updates::Scene::Working)
     }),
     ("updates-restart", |app| {
         updates::scene(app, updates::Scene::OldApp)
@@ -189,13 +237,23 @@ pub const SCENES: &[Scene] = &[
     ("settings-broken", |app| {
         settings::scene(app, settings::Scene::Broken)
     }),
-    ("settings-folders", |app| {
-        settings::scene(app, settings::Scene::Folders)
+    ("settings-folder", |app| {
+        settings::scene(app, settings::Scene::Folder)
+    }),
+    ("settings-forms", |app| {
+        settings::scene(app, settings::Scene::Forms)
     }),
     ("settings-old", |app| {
         settings::scene(app, settings::Scene::TooOld)
     }),
     ("computers", |app| on(app, Screen::Computers)),
+    ("computers-several", computers::several),
+    ("no-computer", |app| {
+        fake::show(app, Fake::new());
+        app.cli = None;
+        let prefs = rune::prefs::Prefs::memory();
+        app.computers = crate::computers::Computers::new(prefs, None, false);
+    }),
 ];
 
 #[cfg(feature = "tooling")]

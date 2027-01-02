@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use rune::{El, TextEdit, Tx, col, row, text};
-use rune_kit::{Checkbox, Kit, SegmentedControl};
+use rune_kit::{Checkbox, IconButton, IconButtonVariant, Kit, SegmentedControl, glyphs};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -13,8 +13,9 @@ use crate::app::App;
 use crate::cli::{Printed, Problem};
 use crate::dungeon::{self, Dungeon};
 use crate::job::{self, Next, Sequence, Step, Then};
-use crate::look::{EDGE, GAP, INSET, NEAR, TIGHT};
+use crate::look::{EDGE, FIELD, GAP, HAIR, NEAR, TIGHT};
 use crate::screens::Screen;
+use crate::screens::dungeons::folders::{ACCESS, Access};
 use crate::ui::{self, Look};
 
 pub const TITLE: &str = "New dungeon";
@@ -28,6 +29,11 @@ const LIMITS: [(&str, &str); 2] = [
     ("limits.git_guard", "--git-guard"),
     ("limits.no_nested_containers", "--no-nested-containers"),
 ];
+const PROCESSES: &str = "limits.pids_limit";
+/// The width of a field for a number.
+const SHORT: f32 = 120.0;
+/// The fewest that Dungeon takes.
+const LEAST_PROCESSES: u32 = 64;
 
 pub struct State {
     name: TextEdit,
@@ -38,6 +44,7 @@ pub struct State {
     more: bool,
     /// By key of the setting, those the user flipped.
     switches: BTreeMap<&'static str, bool>,
+    processes: TextEdit,
     engine: Engine,
     image: TextEdit,
     port: TextEdit,
@@ -51,18 +58,14 @@ pub struct State {
 struct Folder {
     id: u32,
     path: TextEdit,
-    read_only: bool,
+    access: Access,
 }
 
 impl Folder {
     fn new(id: u32) -> Self {
         let path = TextEdit::default();
-        let read_only = false;
-        Self {
-            id,
-            path,
-            read_only,
-        }
+        let access = Access::Edit;
+        Self { id, path, access }
     }
 }
 
@@ -74,6 +77,7 @@ impl Default for State {
             agents: None,
             more: false,
             switches: BTreeMap::new(),
+            processes: TextEdit::default(),
             engine: Engine::Auto,
             image: TextEdit::default(),
             port: TextEdit::default(),
@@ -147,20 +151,22 @@ impl State {
     }
 
     /// What the settings file gives the new dungeon, before the user flips anything.
-    fn usual(&self, key: &str) -> Option<bool> {
+    fn usual(&self, key: &str) -> Option<&Value> {
         let name = self.name.text.trim();
         let mut own = self.config()?.dungeons.iter();
         let own = own.find(|own| own.name == name);
         let own = own.and_then(|own| own.settings.iter().find(|setting| setting.key == key));
         let value = own.map(|setting| &setting.effective);
-        value
-            .or_else(|| Some(&self.setting(key)?.effective))?
-            .as_bool()
+        value.or_else(|| Some(&self.setting(key)?.effective))
+    }
+
+    fn usually_on(&self, key: &str) -> Option<bool> {
+        self.usual(key)?.as_bool()
     }
 
     fn is_on(&self, key: &str) -> Option<bool> {
         let flipped = self.switches.get(key).copied();
-        flipped.or_else(|| self.usual(key))
+        flipped.or_else(|| self.usually_on(key))
     }
 
     /// In the order of [`AGENTS`]. The user's own unless changed; without one, the first, as
@@ -197,6 +203,7 @@ enum Field {
     Name,
     Folder(u32),
     Internet,
+    Processes,
     Engine,
     Image,
     Port,
@@ -209,6 +216,7 @@ impl Field {
             Self::Name => "create-name".into(),
             Self::Folder(id) => format!("create-folder-{id}"),
             Self::Internet => INTERNET.into(),
+            Self::Processes => "create-processes".into(),
             Self::Engine => "create-engine".into(),
             Self::Image => "create-image".into(),
             Self::Port => "create-port".into(),
@@ -239,6 +247,32 @@ fn is_image(image: &str) -> bool {
     image.len() <= 255 && !image.starts_with('-') && image.chars().all(known)
 }
 
+/// Whether the last step can make this safe `copy`: it opens one agent in the `first` one.
+fn check_copy(
+    app: &App,
+    shares: &[(String, Access)],
+    (copy, _): &(String, Access),
+    first: Option<&String>,
+) -> Result<(), String> {
+    if app.create.agents().is_empty() {
+        return Err("A copy is made when an agent opens in it, so choose an agent below.".into());
+    }
+    if first != Some(copy) {
+        return Err("One copy can be made here. Make others once the dungeon exists.".into());
+    }
+    // Dungeon refuses it: agents reach the real files.
+    let real = |(path, access): &&(String, Access)| {
+        *access != Access::Copy && Path::new(copy).starts_with(path)
+    };
+    match shares.iter().find(real) {
+        Some((path, _)) => {
+            let shared = app.tilde(Path::new(path));
+            Err(format!("Agents already see this folder, in {shared}."))
+        }
+        None => Ok(()),
+    }
+}
+
 /// The commands for what is in the form, or everything that is wrong with it.
 fn plan(app: &App) -> Result<Sequence, Vec<(Field, String)>> {
     let state = &app.create;
@@ -248,7 +282,8 @@ fn plan(app: &App) -> Result<Sequence, Vec<(Field, String)>> {
         wrong.push((Field::Name, why));
     }
 
-    let mut shares: Vec<(String, bool)> = Vec::new();
+    let mut shares: Vec<(String, Access)> = Vec::new();
+    let mut ids = Vec::new();
     for folder in &state.folders {
         if folder.path.text.trim().is_empty() {
             continue;
@@ -260,8 +295,22 @@ fn plan(app: &App) -> Result<Sequence, Vec<(Field, String)>> {
                     "This folder is here twice.".into(),
                 ));
             }
-            Ok(path) => shares.push((path, folder.read_only)),
+            Ok(path) => {
+                shares.push((path, folder.access));
+                ids.push(folder.id);
+            }
             Err(why) => wrong.push((Field::Folder(folder.id), why)),
+        }
+    }
+    let is_copy = |(_, access): &&(String, Access)| *access == Access::Copy;
+    let copy = shares.iter().find(is_copy).map(|(path, _)| path.clone());
+    for (at, share) in shares
+        .iter()
+        .enumerate()
+        .filter(|(_, share)| is_copy(share))
+    {
+        if let Err(why) = check_copy(app, &shares, share, copy.as_ref()) {
+            wrong.push((Field::Folder(ids[at]), why));
         }
     }
 
@@ -283,6 +332,13 @@ fn plan(app: &App) -> Result<Sequence, Vec<(Field, String)>> {
         Engine::Auto if !is_limited => None,
         Engine::Auto | Engine::Podman => Some("--engine=podman"),
     };
+    let processes = state.processes.text.trim();
+    let most = processes.parse().ok();
+    let most = most.filter(|most: &u32| *most >= LEAST_PROCESSES);
+    if most.is_none() && !processes.is_empty() {
+        let why = format!("Use a number from {LEAST_PROCESSES}, or leave it empty.");
+        wrong.push((Field::Processes, why));
+    }
     let image = state.image.text.trim();
     if !is_image(image) {
         let why = "This is not the name of an image, such as localhost/my-dungeon:dev.";
@@ -315,10 +371,11 @@ fn plan(app: &App) -> Result<Sequence, Vec<(Field, String)>> {
         init.push(format!("--image={image}"));
     }
     init.extend(number.map(|port| format!("--ssh-port={port}")));
+    init.extend(most.map(|most| format!("--pids-limit={most}")));
     let mut settings = Vec::new();
     let changed = |key: &str| {
         let chosen = state.switches.get(key).copied();
-        chosen.filter(|chosen| Some(*chosen) != state.usual(key))
+        chosen.filter(|chosen| Some(*chosen) != state.usually_on(key))
     };
     for (key, option) in LIMITS {
         match changed(key) {
@@ -333,7 +390,7 @@ fn plan(app: &App) -> Result<Sequence, Vec<(Field, String)>> {
     }
     let mut steps = vec![step(
         init,
-        format!("Create {name}?"),
+        format!("Create \u{201c}{name}\u{201d}?"),
         format!("Creating {name}"),
         format!("Created {name}"),
     )];
@@ -342,21 +399,25 @@ fn plan(app: &App) -> Result<Sequence, Vec<(Field, String)>> {
         let on = if on { "on" } else { "off" };
         steps.push(step(
             ["config", "set", key, on].map(String::from).into(),
-            format!("Change a setting of {name}?"),
+            format!("Change a setting of \u{201c}{name}\u{201d}?"),
             format!("Turning {on} \u{201c}{title}\u{201d}"),
             format!("Turned {on} \u{201c}{title}\u{201d}"),
         ));
     }
-    for (path, read_only) in &shares {
+    for (path, access) in &shares {
         let shown = app.tilde(Path::new(path));
         let mut args = vec!["share".to_owned(), path.clone()];
-        if *read_only {
-            args.push("--read-only".into());
-        }
-        let access = if *read_only { ", only to read" } else { "" };
+        let access = match access {
+            Access::Edit => "",
+            Access::Read => {
+                args.push("--read-only".into());
+                ", read-only"
+            }
+            Access::Copy => continue,
+        };
         steps.push(step(
             args,
-            format!("Share {shown}?"),
+            format!("Share {shown} with \u{201c}{name}\u{201d}?"),
             format!("Sharing {shown}{access}"),
             format!("Shared {shown}{access}"),
         ));
@@ -366,24 +427,41 @@ fn plan(app: &App) -> Result<Sequence, Vec<(Field, String)>> {
     // Either way this builds the system image, if there is none yet.
     steps.push(if agents.is_empty() {
         let (doing, done) = (format!("Starting {name}"), format!("Started {name}"));
-        step(vec!["up".into()], format!("Start {name}?"), doing, done)
+        step(
+            vec!["up".into()],
+            format!("Start \u{201c}{name}\u{201d}?"),
+            doing,
+            done,
+        )
     } else {
         let words = ["update", "agent"].into_iter().chain(agents);
         step(
             words.map(String::from).collect(),
-            format!("Install {called}?"),
+            format!("Install {called} in \u{201c}{name}\u{201d}?"),
             format!("Starting {name} and installing {called}"),
             format!("Started {name} and installed {called}"),
         )
     });
-    let next = state.first_agent().map(|agent| Next {
-        about: format!(
-            "{} opens in a terminal window. The first time, you sign in there.",
-            dungeon::agent(agent)
-        ),
-        action: format!("Open {}", dungeon::agent(agent)),
-        args: vec![format!("--dungeon={name}"), format!("--agent={agent}")],
-        folder: shares.first().map(|(path, _)| PathBuf::from(path)),
+    let next = state.first_agent().map(|agent| {
+        let called = dungeon::agent(agent);
+        let mut args = vec![format!("--dungeon={name}"), format!("--agent={agent}")];
+        let mut about = format!("{called} opens in a terminal window.");
+        if let Some(copy) = &copy {
+            args.push("--safe".into());
+            let shown = app.tilde(Path::new(copy));
+            about = format!(
+                "{called} opens in a terminal window, where Dungeon asks before it makes the \
+                 safe copy of {shown}."
+            );
+        }
+        about.push_str(" The first time, you sign in there.");
+        let first = shares.first().map(|(path, _)| path);
+        Next {
+            about,
+            action: format!("Open {called}"),
+            args,
+            folder: copy.as_ref().or(first).map(PathBuf::from),
+        }
     });
     Ok(Sequence {
         about: name.into(),
@@ -453,29 +531,31 @@ pub fn view(app: &App, k: &Kit) -> El {
 
 /// `parts`: what comes first.
 fn progress(app: &App, k: &Kit, name: &str, mut parts: Vec<El>) -> El {
-    if job::is_working(app, name) {
-        parts.push(ui::prose(
-            k,
-            "The first dungeon takes several minutes, because its system image has to be \
-             built. Keep this window open; you can use the rest of it meanwhile.",
-        ));
-    }
     parts.extend(job::panel(app, k, name));
-    let has_begun = job::of(app, name).is_some_and(|job| job.steps_done() > 0);
-    let about = name.to_owned();
-    if has_begun && app.list.iter().any(|dungeon| dungeon.name == name) {
-        if !job::is_working(app, name) {
-            let words = format!("{name} exists already, with everything that is done above.");
-            let words = ui::prose(k, words).grow(1.0).min_w(0.0);
-            let go = ui::button(format!("Go to {name}"), Look::Plain);
-            let go = go.on_press(move |app: &mut App, _: &mut Tx| {
-                app.create = State::default();
-                show(app, &about);
-            });
-            let go = go.build(k).key("create-show");
-            parts.push(row().w_full().gap(GAP).center_y().child(words).child(go));
+    if job::is_working(app, name) {
+        let others = app.list.iter().filter(|dungeon| dungeon.name != name);
+        let mut words = String::new();
+        if is_first(others) {
+            words.push_str(FIRST);
+            words.push(' ');
         }
-    } else if !job::is_working(app, name) {
+        words.push_str("Keep this window open. You can use the rest of it meanwhile.");
+        parts.push(ui::note(k, words));
+        return ui::page(k, "creating", parts);
+    }
+    let about = name.to_owned();
+    let has_begun = job::of(app, name).is_some_and(|job| job.steps_done() > 0);
+    if has_begun && app.list.iter().any(|dungeon| dungeon.name == name) {
+        let words = format!("{name} exists already, with everything that is done above.");
+        let words = ui::prose(k, words).grow(1.0).min_w(0.0);
+        let go = ui::button(format!("Go to {name}"), Look::Plain);
+        let go = go.on_press(move |app: &mut App, _: &mut Tx| {
+            app.create = State::default();
+            show(app, &about);
+        });
+        let go = go.build(k).key("create-show");
+        parts.push(row().w_full().gap(GAP).center_y().child(words).child(go));
+    } else {
         let back = ui::button("Back to the form", Look::Plain);
         let back = back.on_press(|app: &mut App, _: &mut Tx| app.create.creating = None);
         parts.push(row().child(back.build(k).key("create-back")));
@@ -483,25 +563,11 @@ fn progress(app: &App, k: &Kit, name: &str, mut parts: Vec<El>) -> El {
     ui::page(k, "creating", parts)
 }
 
-/// A control below its label, if it needs one, and what is wrong below that.
-fn stacked(k: &Kit, label: &str, about: &str, control: El, wrong: Option<&str>) -> El {
-    let mut parts = col().w_full().padding(INSET).gap(NEAR);
-    if !label.is_empty() {
-        let label = text(label.to_owned()).font(k.ty.ui_medium);
-        parts = parts.child(label.color(k.c.text_base));
-    }
-    parts = parts.child(control);
-    if let Some(wrong) = wrong {
-        parts = parts.child(mistake(k, wrong));
-    } else if !about.is_empty() {
-        parts = parts.child(ui::note(k, about));
-    }
-    parts
-}
+const FIRST: &str = "The first dungeon takes several minutes, because its system image is built.";
 
-fn mistake(k: &Kit, wrong: &str) -> El {
-    let words = ui::note(k, ui::clean(wrong)).color(k.c.danger.fg);
-    words.role("alert").key("mistake")
+/// Whether none of `dungeons` was ever started: then there is no system image yet.
+fn is_first<'a>(mut dungeons: impl Iterator<Item = &'a Dungeon>) -> bool {
+    !dungeons.any(|dungeon| matches!(dungeon.state.as_deref(), Some("running" | "stopped")))
 }
 
 fn form(app: &App, k: &Kit, mut parts: Vec<El>) -> El {
@@ -512,32 +578,9 @@ fn form(app: &App, k: &Kit, mut parts: Vec<El>) -> El {
     };
     let wrong = |field: Field| {
         let mut wrong = wrong.iter();
-        wrong.find_map(|(at, why)| (*at == field).then_some(why.as_str()))
+        let why = wrong.find_map(|(at, why)| (*at == field).then_some(why.as_str()));
+        why.map(|why| ui::mistake(k, why))
     };
-    let name = ui::field(k, "create-name", "Name", "work", &state.name, |app| {
-        &mut app.create.name
-    });
-    let about = "Lowercase letters, digits and dashes.";
-    parts.extend([
-        ui::prose(
-            k,
-            "A dungeon is a container for your coding agents. They see only the folders you \
-             share with it, and it keeps their logins and sessions.",
-        ),
-        ui::section(
-            k,
-            "",
-            [stacked(
-                k,
-                "Name",
-                about,
-                row().w_full().child(name),
-                wrong(Field::Name),
-            )],
-        ),
-        folders(app, k, &wrong),
-        ui::section(k, "Agents to install", [agents(state, k)]),
-    ]);
     let problem = match &state.config {
         Some(Err(problem)) => Some(super::computers::explain(problem).1),
         Some(Ok(config)) => config.error.clone(),
@@ -547,36 +590,38 @@ fn form(app: &App, k: &Kit, mut parts: Vec<El>) -> El {
         let title = "Your settings cannot be read";
         parts.push(ui::banner(k, title, &problem, []).key("create-settings"));
     }
-    let label = if state.more {
-        "Fewer options"
-    } else {
-        "More options"
-    };
-    let more = ui::button(label, Look::Plain).expanded(state.more);
-    let more = more.on_press(|app: &mut App, _: &mut Tx| app.create.more = !app.create.more);
-    parts.push(row().child(more.build(k).key("create-more")));
+    let name = ui::field(k, "create-name", "Name", "work", &state.name, |app| {
+        &mut app.create.name
+    });
+    let name = [Some(row().w_full().child(name)), wrong(Field::Name)];
+    let more = ui::disclosure(k, "More options", state.more, |app, _| {
+        app.create.more = !app.create.more;
+    });
+    let more = row().child(more.key("create-more"));
+    let mut rows = vec![
+        ui::form_row(k, "Name", "", name.into_iter().flatten()),
+        folders(app, k, &wrong),
+        ui::form_row(k, "Agents", "", [agents(state, k)]),
+        ui::form_row(k, "", "", [more]).key("form-more"),
+    ];
     if state.more {
-        parts.extend(options(state, k, &wrong));
+        rows.extend(options(state, k, &wrong));
     }
     // Without the user's settings it would choose another agent than theirs.
     let go = ui::button("Create", Look::Main).disabled(state.config.is_none());
-    let go = go.on_press(create);
-    let about = "The first dungeon takes several minutes, because its system image has to be \
-                 built. Later ones are quicker. Dungeon asks you before it shares a folder.";
-    parts.push(
-        row()
-            .w_full()
-            .gap(GAP)
-            .center_y()
-            .child(ui::note(k, about).grow(1.0).min_w(0.0))
-            .child(go.build(k).key("create-go")),
-    );
+    let go = go.on_press(create).build(k).key("create-go");
+    let mut go = row().w_full().gap(GAP).center_y().child(go);
+    if is_first(app.list.iter()) {
+        go = go.child(ui::note(k, FIRST).grow(1.0).min_w(0.0));
+    }
+    let go = ui::form_row(k, "", "", [go]).key("form-create");
+    parts.push(col().w_full().child(ui::list(k, rows)).child(go));
     ui::page(k, "create", parts)
 }
 
-fn folders<'a>(app: &App, k: &Kit, wrong: &impl Fn(Field) -> Option<&'a str>) -> El {
+fn folders(app: &App, k: &Kit, wrong: &impl Fn(Field) -> Option<El>) -> El {
     let state = &app.create;
-    let mut rows: Vec<El> = Vec::new();
+    let mut parts: Vec<El> = Vec::new();
     for folder in &state.folders {
         let id = folder.id;
         let key = Field::Folder(id).key();
@@ -590,34 +635,31 @@ fn folders<'a>(app: &App, k: &Kit, wrong: &impl Fn(Field) -> Option<&'a str>) ->
             });
             &mut folders[at].path
         });
-        let choices = ["Read and write", "Only read"];
-        let access = SegmentedControl::new(&choices, Some(usize::from(folder.read_only)))
+        let chosen = ACCESS.iter().position(|(one, ..)| *one == folder.access);
+        let access = SegmentedControl::new(&ACCESS.map(|(_, name, _)| name), chosen)
             .key(format!("create-access-{id}"))
             .label("What agents can do there")
             .fit()
             .on_pick(move |app: &mut App, at, _: &mut Tx| {
                 let mut folders = app.create.folders.iter_mut();
                 if let Some(folder) = folders.find(|folder| folder.id == id) {
-                    folder.read_only = at == 1;
+                    folder.access = ACCESS[at].0;
                 }
             });
-        let mut line = row().w_full().gap(NEAR).center_y().child(access.build(k));
+        let mut line = row().w_full().justify_between().center_y();
+        line = line.child(access.build(k));
         if state.folders.len() > 1 {
-            let remove = ui::button("Remove", Look::Plain);
+            let remove = IconButton::new(&glyphs::CLOSE).variant(IconButtonVariant::GhostMuted);
+            let remove = remove.help("Remove this folder from the list");
             let remove = remove.on_press(move |app: &mut App, _: &mut Tx| {
                 app.create.folders.retain(|folder| folder.id != id);
             });
-            let remove = remove.build(k).key(format!("create-remove-{id}"));
-            line = line.child(row().grow(1.0)).child(remove);
+            line = line.child(remove.build(k).key(format!("create-remove-{id}")));
         }
-        let about = if folder.read_only {
-            "Agents can read your files there, not change them."
-        } else {
-            "Agents edit your real files there, not a copy."
-        };
-        let control = col().w_full().gap(NEAR).child(path).child(line);
-        let wrong = wrong(Field::Folder(id));
-        rows.push(stacked(k, "", about, control, wrong));
+        let about = wrong(Field::Folder(id));
+        let about = about.or_else(|| chosen.map(|at| ui::note(k, ACCESS[at].2)));
+        let folder = col().w_full().gap(NEAR).child(path).child(line);
+        parts.push(folder.children(about).pb(NEAR).key(format!("folder-{id}")));
     }
     let add = ui::button("Add another folder", Look::Plain);
     let add = add.on_press(|app: &mut App, tx: &mut Tx| {
@@ -626,14 +668,8 @@ fn folders<'a>(app: &App, k: &Kit, wrong: &impl Fn(Field) -> Option<&'a str>) ->
         app.create.folders.push(Folder::new(id));
         tx.focus_when_shown_and_reveal(Field::Folder(id).key(), true);
     });
-    let about = "Leave it empty to share none. You can share folders later too.";
-    let about = ui::note(k, about).grow(1.0).min_w(0.0);
-    let last = row().w_full().padding(INSET).gap(GAP).center_y();
-    rows.push(
-        last.child(about)
-            .child(add.build(k).key("create-add-folder")),
-    );
-    ui::section(k, "Folders agents can see", rows)
+    parts.push(row().child(add.build(k).key("create-add-folder")));
+    ui::form_row(k, "Folders (optional)", "", parts)
 }
 
 fn agents(state: &State, k: &Kit) -> El {
@@ -652,32 +688,69 @@ fn agents(state: &State, k: &Kit) -> El {
         });
         check.build(k).key(format!("create-agent-{agent}"))
     });
-    row().w_full().padding(INSET).gap(EDGE).children(boxes)
+    row().w_full().py(TIGHT).gap(EDGE).children(boxes)
 }
 
-fn options<'a>(state: &State, k: &Kit, wrong: &impl Fn(Field) -> Option<&'a str>) -> Vec<El> {
+fn options(state: &State, k: &Kit, wrong: &impl Fn(Field) -> Option<El>) -> Vec<El> {
     // What each does is told in Dungeon's own words.
     let switch = |key: &'static str| {
         let (setting, on) = (state.setting(key)?, state.is_on(key)?);
-        let (title, help) = (ui::line(&setting.title), ui::clean(&setting.help));
+        let title = ui::line(&setting.title);
+        let help = ui::caption(&title, &ui::line(&setting.help));
         let toggle = ui::toggle(k, key, &title, on, false, move |app: &mut App| {
             app.create.switches.insert(key, !on);
         });
-        let line = ui::item(k, &title, &help, toggle);
+        let title = text(title).font(k.ty.ui).color(k.c.text_base).wrap();
+        let words = col().grow(1.0).min_w(0.0).gap(HAIR).child(title);
+        let words = words.child(ui::note(k, help));
+        let line = row().w_full().gap(GAP).child(words).child(toggle);
         let wrong = (key == INTERNET).then(|| wrong(Field::Internet)).flatten();
-        let wrong = wrong.map(|why| col().px(INSET).pb(INSET).child(mistake(k, why)));
-        Some(col().w_full().child(line).children(wrong))
+        Some(
+            col()
+                .w_full()
+                .gap(TIGHT)
+                .py(TIGHT)
+                .child(line)
+                .children(wrong),
+        )
     };
-    let mut parts = Vec::new();
+    let mut rows = Vec::new();
     let network: Vec<El> = NETWORK.into_iter().filter_map(switch).collect();
     if !network.is_empty() {
-        parts.push(ui::section(k, "What it can reach", network));
+        rows.push(ui::form_row(k, "What it can reach", "", network));
     }
     let limits: Vec<El> = LIMITS.iter().filter_map(|(key, _)| switch(key)).collect();
     if !limits.is_empty() {
-        parts.push(ui::section(k, "Extra protection", limits));
+        rows.push(ui::form_row(k, "Protection", "", limits));
     }
 
+    // A control, and what is wrong with it or else what it is for.
+    let option = |label: &str, width: f32, control: El, field: Field, about: &str| {
+        let about = wrong(field).unwrap_or_else(|| ui::note(k, about));
+        let control = row().w(k.text_size(width)).child(control);
+        ui::form_row(k, label, "", [control, about])
+    };
+    if state.setting(PROCESSES).is_some() {
+        let usual = state.usual(PROCESSES).and_then(Value::as_u64);
+        let hint = usual.map_or_else(|| "Engine's own".into(), |most| most.to_string());
+        let most = &state.processes;
+        let most = ui::field(
+            k,
+            "create-processes",
+            "Most processes",
+            &hint,
+            most,
+            |app| &mut app.create.processes,
+        );
+        let about = "Programs and their threads at once, at least 64.";
+        rows.push(option(
+            "Most processes",
+            SHORT,
+            most,
+            Field::Processes,
+            about,
+        ));
+    }
     const ENGINES: [(Engine, &str); 3] = [
         (Engine::Auto, "Automatic"),
         (Engine::Podman, "Podman"),
@@ -691,48 +764,39 @@ fn options<'a>(state: &State, k: &Kit, wrong: &impl Fn(Field) -> Option<&'a str>
         .fit()
         .on_pick(|app: &mut App, at, _: &mut Tx| app.create.engine = ENGINES[at].0)
         .build(k);
+    let about = "Automatic takes Podman if it works here, otherwise Docker.";
+    rows.push(option(
+        "Container engine",
+        FIELD,
+        engine,
+        Field::Engine,
+        about,
+    ));
     let hint = state.setting("image").and_then(|s| s.effective.as_str());
     let hint = hint.map_or_else(|| "Dungeon's own".into(), ui::line);
     let image = ui::field(k, "create-image", "Image", &hint, &state.image, |app| {
         &mut app.create.image
     });
-    let port = ui::field(k, "create-port", "SSH port", "Any", &state.port, |app| {
-        &mut app.create.port
-    });
-    let line = || row().w_full();
-    parts.push(ui::section(
+    let about = "One that you built from Dungeon's.";
+    rows.push(option("System image", FIELD, image, Field::Image, about));
+    let port = ui::field(
         k,
-        "Container",
-        [
-            stacked(
-                k,
-                "Container engine",
-                "Automatic takes Podman if it works here, otherwise Docker.",
-                line().child(engine),
-                wrong(Field::Engine),
-            ),
-            stacked(
-                k,
-                "Your own system image",
-                "One that you built from Dungeon's. Most people leave this empty.",
-                line().child(image),
-                wrong(Field::Image),
-            ),
-            stacked(
-                k,
-                "SSH port",
-                "Apps reach the dungeon on this port of this computer. Dungeon picks a free one.",
-                line().gap(TIGHT).child(port),
-                wrong(Field::Port),
-            ),
-        ],
-    ));
-    parts
+        "create-port",
+        "SSH port",
+        "Any free one",
+        &state.port,
+        |app| &mut app.create.port,
+    );
+    let about = "Apps reach the dungeon on this port.";
+    rows.push(option("SSH port", SHORT, port, Field::Port, about));
+    rows
 }
 
 #[cfg(feature = "tooling")]
 pub enum Scene {
     More,
+    /// A safe copy and a second folder, before Create.
+    Copy,
     Wrong,
     Question,
     Working,
@@ -743,7 +807,7 @@ pub enum Scene {
 #[cfg(feature = "tooling")]
 pub fn scene(app: &mut App, scene: Scene) {
     use crate::cli::Kind;
-    use crate::fake::{Fake, LIST, Reply, show};
+    use crate::fake::{Fake, LIST, Reply, STATUS, show};
     let line = |text: &str| Reply::Line(text.into());
     let question = vec![
         line("Share ~/src/app (read/write) with dungeon \"play\"."),
@@ -771,7 +835,7 @@ pub fn scene(app: &mut App, scene: Scene) {
         ];
         fake = fake.on("update", output, 1);
     }
-    if !matches!(scene, Scene::More | Scene::Wrong) {
+    if !matches!(scene, Scene::More | Scene::Copy | Scene::Wrong) {
         let folders = r#""folders":[{"path":"/home/me/src/app","name":"app","mode":"live"},
             {"path":"/home/me/src/docs","name":"docs","mode":"readonly"}],"agents":["claude"]"#;
         let new = LIST
@@ -785,7 +849,12 @@ pub fn scene(app: &mut App, scene: Scene) {
                     "\"not started yet\""
                 },
             );
+        let status = STATUS
+            .replace("\"name\":\"work\"", "\"name\":\"play\"")
+            .replace("dungeon-work", "dungeon-play")
+            .replacen("\"needed\":true", "\"needed\":false", 1);
         fake = fake.lists(Ok(&new));
+        fake = fake.answers("--dungeon=play status --json", &status);
     }
     show(app, fake);
     app.open(Screen::Create);
@@ -795,6 +864,13 @@ pub fn scene(app: &mut App, scene: Scene) {
     }
     app.create.name = TextEdit::new("play");
     app.create.folders[0].path = TextEdit::new("~/src/app");
+    if let Scene::Copy = scene {
+        app.create.folders[0].access = Access::Copy;
+        let mut second = Folder::new(1);
+        second.path = TextEdit::new("/srv/docs");
+        app.create.folders.push(second);
+        return;
+    }
     if let Scene::Wrong = scene {
         app.create.name = TextEdit::new("My Project");
         app.create.folders[0].path = TextEdit::new("src/app");
@@ -802,7 +878,7 @@ pub fn scene(app: &mut App, scene: Scene) {
         app.create.folders.push(Folder {
             id: 1,
             path: TextEdit::new("~/src/docs"),
-            read_only: true,
+            access: Access::Read,
         });
     }
     // After the settings have been read, as Create waits for them.
@@ -828,6 +904,13 @@ mod tests {
 
     /// The form with a name and folders, and for each whether it is only to read.
     fn filled(fake: Fake, name: &str, folders: &[(&str, bool)]) -> Runtime<App> {
+        let access = |read_only| {
+            if read_only {
+                Access::Read
+            } else {
+                Access::Edit
+            }
+        };
         let mut runtime = runtime(app(fake));
         show(&mut runtime, Screen::Create);
         runtime.update(|app, _| {
@@ -838,7 +921,7 @@ mod tests {
                 .map(|(at, (path, read_only))| Folder {
                     id: at as u32,
                     path: TextEdit::new(*path),
-                    read_only: *read_only,
+                    access: access(*read_only),
                 });
             app.create.folders = folders.collect();
         });
@@ -897,7 +980,9 @@ mod tests {
         press(&mut runtime, "create-go");
         // Windows joins the home and the rest with its own separator.
         let slashes = |text: String| text.replace('\\', "/");
-        assert!(slashes(says(&runtime)).contains("Step 3 of 5: sharing ~/src/my app"));
+        assert_eq!(job::steps_told(&runtime).len(), 5);
+        let now = slashes(job::steps_told(&runtime)[2].clone());
+        assert_eq!(now, "Sharing ~/src/my app: now");
         runtime.state.fake().set_list(Ok(&with_play()));
         press(&mut runtime, "question-agree");
         press(&mut runtime, "question-agree");
@@ -948,7 +1033,7 @@ mod tests {
             app.create.folders.push(Folder {
                 id: 2,
                 path: TextEdit::new("/b"),
-                read_only: false,
+                access: Access::Edit,
             });
             app.create.switches.insert(INTERNET, false);
             app.create.engine = Engine::Docker;
@@ -992,16 +1077,16 @@ mod tests {
         let before = changes(&runtime);
         assert_eq!(before.last().unwrap(), "--dungeon=play share /b");
         let shown = says(&runtime);
-        for words in [
-            "You said no",
-            "Created play | Done",
-            "Shared /a | Done",
-            "Sharing /b | Not done",
-            "installing Claude Code | Not done",
-            "play exists already",
-        ] {
+        for words in ["Cancelled; nothing changed", "play exists already"] {
             assert!(shown.contains(words), "{words}: {shown}");
         }
+        let wanted = [
+            "Created play: done",
+            "Shared /a: done",
+            "Sharing /b: not done",
+            "Starting play and installing Claude Code: not done",
+        ];
+        assert_eq!(job::steps_told(&runtime), wanted);
         // It is there, with what was done.
         assert!(runtime.find("dungeon-play").is_some());
         press(&mut runtime, "job-again");
@@ -1085,5 +1170,114 @@ mod tests {
         press(&mut runtime, "create-go");
         let wanted = ["--dungeon=play init", "--dungeon=play up"];
         assert_eq!(changes(&runtime), wanted);
+    }
+
+    #[test]
+    fn a_limit_on_processes_is_set_before_it_exists() {
+        for (typed, works) in [
+            ("4096", true),
+            (" 64 ", true),
+            ("63", false),
+            ("many", false),
+        ] {
+            let mut runtime = filled(Fake::new(), "play", &[("", false)]);
+            runtime.update(|app, _| app.create.processes = TextEdit::new(typed));
+            press(&mut runtime, "create-go");
+            let limit = format!("--dungeon=play init --pids-limit={}", typed.trim());
+            assert_eq!(changes(&runtime).first() == Some(&limit), works, "{typed}");
+            let told = says(&runtime).contains("Use a number from 64");
+            assert_eq!(told, !works, "{typed}");
+        }
+    }
+
+    #[test]
+    fn a_safe_copy_is_not_shared_and_is_made_when_the_agent_opens() {
+        let folders = [("/srv/docs", true), ("~/src/app", false)];
+        let mut runtime = filled(Fake::new(), "play", &folders);
+        runtime.update(|app, _| app.create.folders[1].access = Access::Copy);
+        runtime.state.fake().set_list(Ok(&with_play()));
+        press(&mut runtime, "create-go");
+        let wanted = [
+            "--dungeon=play init",
+            "--dungeon=play share /srv/docs --read-only",
+            "--dungeon=play update agent claude",
+        ];
+        assert_eq!(changes(&runtime), wanted);
+        assert!(says(&runtime).contains("asks before it makes the safe copy"));
+        press(&mut runtime, "job-next");
+        let launch = &launched(&runtime)[0];
+        let wanted = ["--dungeon=play", "--agent=claude", "--safe"];
+        assert_eq!(launch.args, wanted);
+        assert!(launch.folder.ends_with("src/app"));
+    }
+
+    #[test]
+    fn a_copy_that_dungeon_could_not_make_is_told_before_anything_runs() {
+        let copies = |folders: &[(&str, Access)], agents: bool| {
+            let mut app = app(Fake::new());
+            app.create.name = TextEdit::new("play");
+            let folders = folders.iter().enumerate();
+            let folders = folders.map(|(id, (path, access))| Folder {
+                id: id as u32,
+                path: TextEdit::new(*path),
+                access: *access,
+            });
+            app.create.folders = folders.collect();
+            app.create.agents = (!agents).then(Vec::new);
+            plan(&app).err().unwrap_or_default()
+        };
+        let (edit, copy) = (Access::Edit, Access::Copy);
+        for (folders, agents, at, says) in [
+            (vec![("/a", copy)], false, 0, "choose an agent"),
+            (vec![("/a", copy), ("/b", copy)], true, 1, "One copy"),
+            (
+                vec![("/a", edit), ("/a/b", copy)],
+                true,
+                1,
+                "see this folder",
+            ),
+        ] {
+            let wrong = copies(&folders, agents);
+            assert_eq!(wrong.len(), 1, "{wrong:?}");
+            assert_eq!(wrong[0].0, Field::Folder(at));
+            assert!(wrong[0].1.contains(says), "{wrong:?}");
+        }
+        assert!(copies(&[("/a", edit), ("/ab", copy)], true).is_empty());
+    }
+
+    #[test]
+    fn that_it_takes_long_is_told_for_the_first() {
+        for (list, told) in [("[]", true), (LIST, false)] {
+            let mut runtime = runtime(app(Fake::new().lists(Ok(list))));
+            show(&mut runtime, Screen::Create);
+            let shown = says(&runtime);
+            assert_eq!(shown.contains("takes several minutes"), told, "{shown}");
+        }
+    }
+
+    #[test]
+    fn tab_goes_through_the_form_from_top_to_bottom() {
+        let mut runtime = filled(Fake::new(), "play", &[("", false)]);
+        runtime.update(|_, tx| tx.focus("create-folder-0-choose", true));
+        settle(&mut runtime);
+        let mut keys = Vec::new();
+        for _ in 0..8 {
+            keys.extend(key_of_focus(&runtime));
+            runtime.key(rune::Key::Tab.into());
+            settle(&mut runtime);
+        }
+        let at = |key: &str| keys.iter().position(|other| other == key);
+        let wanted = [
+            "create-folder-0-choose",
+            "create-add-folder",
+            "create-agent-opencode",
+            "create-agent-claude",
+            "create-agent-codex",
+            "create-more",
+            "create-go",
+        ];
+        let found: Vec<_> = wanted.iter().map(|key| at(key)).collect();
+        assert!(found.iter().all(Option::is_some), "{keys:?}");
+        assert!(found.is_sorted(), "{keys:?}");
     }
 }

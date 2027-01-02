@@ -5,53 +5,67 @@ use rune_kit::{Checkbox, Kit, Select, SelectAppearance, SelectOption, SelectStat
 use serde_json::Value;
 
 use super::list;
-use super::state::{self, Kind, Of, Place, Setting, plain};
+use super::state::{self, Kind, Of, Place, Setting, USUAL, plain};
 use crate::app::App;
 use crate::dungeon;
-use crate::look::{GAP, HAIR, INSET, NEAR, ROW, TIGHT};
+use crate::look::{GAP, HAIR, NEAR, ROW, TIGHT};
 use crate::ui;
 
 const NUMBER: f32 = 110.0;
 const CHOICE: f32 = 180.0;
-const USUAL: &str = "default_dungeon";
+/// The least room for the words. With less, the control goes below them.
+const WORDS: f32 = 220.0;
+/// Their title and their choices say it all.
+const CLEAR: [&str; 2] = ["agent", "agents"];
+/// What holds for this one without a number, or with 0.
+const PROCESSES: &str = "limits.pids_limit";
+const ENGINE: &str = "Engine's own";
 
 pub fn view(app: &App, k: &Kit, setting: &Setting, layer: &mut Vec<El>) -> Option<El> {
     let state = &app.settings;
     let place = Place::new(app, state.of.clone(), &setting.key)?;
     let off = state.shown.as_ref().is_none_or(|shown| shown.broken);
-    let title = text(ui::line(&setting.title)).font(k.ty.ui_medium);
-    let mut words = col().grow(1.0).min_w(0.0).gap(HAIR);
-    words = words.child(title.color(k.c.text_base).wrap());
-    words = words.child(ui::words(k, &ui::line(&setting.help)));
-    let (mut beside, mut below) = (None, None);
-    match setting.kind {
-        Kind::Bool => beside = Some(toggle(app, k, setting, &place, off)),
-        Kind::Choice => beside = Some(choice(app, k, setting, &place, off, layer)),
-        Kind::Text if setting.key == USUAL => {
-            beside = Some(choice(app, k, setting, &place, off, layer));
-        }
-        Kind::Number => beside = Some(row().w(NUMBER).child(field(app, k, setting, &place, off))),
-        Kind::Text => beside = Some(row().w(CHOICE).child(field(app, k, setting, &place, off))),
-        Kind::Choices => below = Some(checkboxes(app, k, setting, &place, off)),
-        Kind::Addresses => below = Some(list::view(app, k, setting, &place, off)),
-        Kind::Unknown => {
-            let about = "This app is older than this setting. Change it in the file below.";
-            below = Some(ui::note(k, about));
-        }
+    let (title, about) = words(app, setting, &place);
+    let label = text(title.clone()).font(k.ty.ui_medium);
+    let mut words = col().grow(1.0).flex_basis(WORDS).min_w(0.0).gap(HAIR);
+    words = words.child(label.color(k.c.text_base).wrap());
+    if !about.is_empty() {
+        words = words.child(ui::words(k, &about));
     }
-    let head = row().w_full().gap(GAP).center_y().child(words);
+    let mut below = None;
+    let control = match setting.kind {
+        Kind::Bool => Some(toggle(app, k, setting, &place, off)),
+        Kind::Choice => Some(choice(app, k, setting, &title, &place, off, layer)),
+        Kind::Text if setting.key == USUAL => {
+            Some(choice(app, k, setting, &title, &place, off, layer))
+        }
+        Kind::Number => Some(row().w(NUMBER).child(field(app, k, setting, &place, off))),
+        Kind::Text => Some(row().w(CHOICE).child(field(app, k, setting, &place, off))),
+        Kind::Choices => Some(checkboxes(app, k, setting, &place, off)),
+        Kind::Addresses => {
+            below = list::view(app, k, setting, &place, off);
+            list::add_button(app, k, setting, &place, off)
+        }
+        Kind::Unknown => None,
+    };
+    let reset = reset(app, k, setting, &title, &place, off);
+    // Alone at the end, its words line up with the edge of the page.
+    let reset = reset.map(|reset| match control.is_some() {
+        true => reset.mr(0.0),
+        false => reset,
+    });
+    let beside = row().gap(NEAR).center_y();
+    let beside = beside.children(reset).children(control);
+    let head = row().w_full().flex_wrap().justify_end();
+    let head = head.gap(NEAR).center_y();
     let mut all = col()
         .w_full()
         .min_h(k.text_size(ROW))
-        .px(INSET)
-        .py(INSET)
+        .py(NEAR)
         .gap(NEAR)
-        .child(head.children(beside).key("head"))
+        .justify_center()
+        .child(head.child(words.key("words")).child(beside.key("beside")))
         .children(below.map(|below| below.key("below")));
-    if setting.key == "network.internet" && state.value(&place) == Value::Bool(false) {
-        let about = "While this is off, agents cannot reach their models or be installed.";
-        all = all.child(ui::prose(k, about).key("internet-off"));
-    }
     if let Some(refusal) = state.refused.get(&place) {
         let error = text(refusal.text.clone())
             .font(k.ty.ui)
@@ -59,63 +73,68 @@ pub fn view(app: &App, k: &Kit, setting: &Setting, layer: &mut Vec<El>) -> Optio
         let error = error.wrap_anywhere().w_full().role("alert");
         all = all.child(error.key(format!("error-{}", setting.key)));
     }
-    Some(all.children(origin(app, k, setting, &place, off)))
+    Some(all)
 }
 
-/// Where the value comes from if the user has set it here, the way back, and when it counts.
-fn origin(app: &App, k: &Kit, setting: &Setting, place: &Place, off: bool) -> Option<El> {
+/// Its title and the line below, which also says when a change counts, once there is one.
+fn words(app: &App, setting: &Setting, place: &Place) -> (String, String) {
     let state = &app.settings;
-    let counts = match setting.applies.as_str() {
-        "next_open" => "Counts from the next time you open an agent.",
-        "new_dungeons" => "Only new dungeons use this. Those you have keep their image.",
-        _ => "",
-    };
-    let mut about = match state.was_changed(place) {
-        true => counts.to_owned(),
-        false => String::new(),
-    };
-    let is_set = state.own(place).is_some();
-    if is_set {
-        let is_list = matches!(setting.kind, Kind::Addresses | Kind::Choices);
-        let without = ui::line(&plain(Some(&state.inherited(place))));
-        about = match &place.of {
-            Of::Dungeon(name) if is_list => {
-                format!(
-                    "{} has its own, on top of the general ones.",
-                    ui::line(name)
-                )
-            }
-            Of::Dungeon(name) if without.is_empty() => {
-                format!("Only for {}. In general it is not set.", ui::line(name))
-            }
-            Of::Dungeon(name) => {
-                format!("Only for {}. In general it is {without}.", ui::line(name))
-            }
-            _ if about.is_empty() && !is_list && !without.is_empty() => {
-                format!("You have set this. The default is {without}.")
-            }
-            _ if about.is_empty() => "You have set this.".into(),
-            _ => about,
-        };
+    let title = ui::line(&setting.title);
+    if setting.kind == Kind::Unknown {
+        let about = "This app is older than this setting. Change it in the settings file.";
+        return (title, about.into());
     }
-    if about.is_empty() && !is_set {
+    if matches!(place.of, Of::Folder(_)) && setting.key == USUAL {
+        return ("Dungeon".into(), String::new());
+    }
+    if setting.key == "network.internet" && state.value(place) == Value::Bool(false) {
+        let about = "While this is off, agents cannot reach their models or be installed.";
+        return (title, about.into());
+    }
+    let mut about = match CLEAR.contains(&setting.key.as_str()) {
+        true => String::new(),
+        false => ui::caption(&title, &ui::line(&setting.help)),
+    };
+    if setting.applies == "next_open" && state.was_changed(place) {
+        about.push_str(" Your change counts from the next time you open an agent.");
+    }
+    (title, about.trim_start().into())
+}
+
+/// The way back for what was set here. Its help says what holds then.
+fn reset(
+    app: &App,
+    k: &Kit,
+    setting: &Setting,
+    title: &str,
+    place: &Place,
+    off: bool,
+) -> Option<El> {
+    let state = &app.settings;
+    let own = state.own(place)?;
+    let without = state.inherited(place);
+    if place.of == Of::Every && own == without {
         return None;
     }
-    let mut line = row().w_full().gap(NEAR).center_y();
-    line = line.child(ui::note(k, about).grow(1.0).min_w(0.0));
-    if is_set {
-        let gone = place.clone();
-        let words = match place.of {
-            Of::Dungeon(_) => "Use the general setting",
-            _ => "Back to default",
-        };
-        let back = ui::quiet(k, words, off, move |app: &mut App, _: &mut Tx| {
-            state::unset(app, gone.clone());
-        });
-        let label = format!("{words}: {}", ui::line(&setting.title));
-        line = line.child(back.label(label).key(format!("unset-{}", setting.key)));
-    }
-    Some(line.key("origin"))
+    let is_list = matches!(setting.kind, Kind::Addresses | Kind::Choices);
+    let shown = match setting.kind {
+        Kind::Choice => dungeon::agent(&plain(Some(&without))),
+        _ if setting.key == PROCESSES && without.is_null() => ENGINE.into(),
+        _ => ui::line(&plain(Some(&without))),
+    };
+    let about = match place.of {
+        Of::Every if is_list || shown.is_empty() => "Back to the default, which is none".into(),
+        Of::Every => format!("Back to the default: {shown}"),
+        _ if is_list => "Only what is set for every dungeon".into(),
+        _ if shown.is_empty() => "As for every dungeon: not set".into(),
+        _ => format!("As for every dungeon: {shown}"),
+    };
+    let gone = place.clone();
+    let reset = ui::quiet(k, "Reset", off, move |app: &mut App, _: &mut Tx| {
+        state::unset(app, gone.clone());
+    });
+    let reset = reset.label(format!("Reset {title}. {about}")).help(about);
+    Some(reset.key(format!("unset-{}", setting.key)))
 }
 
 fn toggle(app: &App, k: &Kit, setting: &Setting, place: &Place, off: bool) -> El {
@@ -131,6 +150,7 @@ fn choice(
     app: &App,
     k: &Kit,
     setting: &Setting,
+    title: &str,
     place: &Place,
     off: bool,
     layer: &mut Vec<El>,
@@ -174,7 +194,7 @@ fn choice(
     let closed = SelectState::default();
     let (menu, place) = (setting.key.clone(), place.clone());
     let select = Select::options(key, options)
-        .label(ui::line(&setting.title))
+        .label(title)
         .placeholder(without)
         .current((!chosen.is_empty()).then_some(chosen.as_str()))
         .appearance(SelectAppearance::Field)
@@ -195,6 +215,7 @@ fn choice(
 fn field(app: &App, k: &Kit, setting: &Setting, place: &Place, off: bool) -> El {
     let inherited = plain(Some(&app.settings.inherited(place)));
     let hint = match inherited.as_str() {
+        "" | "0" if setting.key == PROCESSES => ENGINE,
         "" => "Not set",
         other => other,
     };
@@ -256,7 +277,7 @@ fn checkboxes(app: &App, k: &Kit, setting: &Setting, place: &Place, off: bool) -
         Of::Every => vec![],
         _ => state::entries(Some(&app.settings.inherited(place))),
     };
-    let mut boxes = row().w_full().gap(GAP).py(TIGHT);
+    let mut boxes = row().flex_wrap().gap(GAP).py(TIGHT);
     for choice in setting.choices.iter().flatten() {
         let inherited = general.contains(choice);
         let (place, entry) = (place.clone(), choice.clone());

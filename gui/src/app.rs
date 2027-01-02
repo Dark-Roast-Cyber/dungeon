@@ -9,9 +9,12 @@ use std::time::{Duration, Instant};
 
 use rune::prefs::Prefs;
 use rune::{
-    AppSpec, Chrome, CloseResponse, Cx, El, QuitResponse, TextEdit, Tx, Waker, col, row, text,
+    AppSpec, Chrome, CloseResponse, Cx, El, Key, KeyEvent, QuitResponse, TextEdit, Tx, Waker, col,
+    el, row, text,
 };
-use rune_kit::shell::{PaneState, RowStatus, Sidebar, SidebarRow, SplitView, Toolbar};
+use rune_kit::shell::{
+    PaneState, RowStatus, Sidebar, SidebarRow, SplitView, Toolbar, is_sidebar_toggle,
+};
 use rune_kit::{Kit, Select, SelectOption, SelectState, glyphs};
 
 use crate::cli::{Cli, Printed, Problem};
@@ -27,9 +30,11 @@ use crate::ui::{self, Confirm};
 const APP_ID: &str = "io.darkroastcyber.dungeon";
 /// Seconds between reads of the list, here and over SSH.
 const EVERY: [f64; 2] = [5.0, 15.0];
-const SIDEBAR_WIDTHS: [f32; 2] = [220.0, 360.0];
-/// In the list of computers, what opens the screen that adds one. No SSH name has a space.
-const ADD: &str = "add a computer";
+const SIDEBAR_WIDTHS: [f32; 2] = [200.0, 360.0];
+/// In a window narrower than this, the sidebar is as narrow as it can be.
+const NARROW: f32 = 860.0;
+/// In the list of computers, what opens their screen. No SSH name has a space.
+const COMPUTERS: &str = "all computers";
 
 /// What may wait for the window. A command that prints more has to wait.
 const QUEUE: usize = 256;
@@ -100,6 +105,8 @@ pub struct App {
     /// Counts changes of the computer: an answer from the one before is dropped.
     turn: u32,
     sidebar: PaneState,
+    /// The sidebar's width in a wider window, while this one is [`NARROW`].
+    wide: Option<f32>,
     switcher: SelectState,
     /// Terminals that would have opened.
     #[cfg(any(test, feature = "tooling"))]
@@ -136,6 +143,7 @@ impl App {
             next_read: 0.0,
             turn: 0,
             sidebar: PaneState::new(260.0).range(least, most),
+            wide: None,
             switcher: SelectState::default(),
             #[cfg(any(test, feature = "tooling"))]
             launched: Vec::new(),
@@ -227,6 +235,18 @@ impl App {
         screen.load(self);
     }
 
+    /// The window has this width now.
+    fn resized(&mut self, width: f32) {
+        if width >= NARROW {
+            if let Some(wide) = self.wide.take() {
+                self.sidebar.set_width(wide);
+            }
+        } else if self.wide.is_none() {
+            self.wide = Some(self.sidebar.width());
+            self.sidebar.set_width(SIDEBAR_WIDTHS[0]);
+        }
+    }
+
     /// The window has the focus again. What was done in a terminal meanwhile is not reported.
     pub fn came_back(&mut self) {
         if std::mem::take(&mut self.left) {
@@ -278,6 +298,12 @@ impl App {
         self.open(Screen::Dungeons);
     }
 
+    /// Show the dungeons of another computer.
+    pub fn choose(&mut self, computer: Computer) {
+        self.problem = self.computers.choose(computer).err();
+        self.computer_changed();
+    }
+
     /// Seconds from one list to the next.
     pub fn reads_every(remote: bool) -> f64 {
         EVERY[usize::from(remote)]
@@ -287,10 +313,15 @@ impl App {
         matches!(self.computers.chosen(), Some(Computer::Other(_)))
     }
 
-    /// A path on the chosen computer, short if it is in the user's home here.
+    /// A path on the chosen computer, short if it is in the user's home here or was typed so for
+    /// another one: see [`App::typed_folder`].
     pub fn tilde(&self, path: &Path) -> String {
         if self.is_remote() {
-            return path.display().to_string();
+            let path = path.to_string_lossy();
+            return match path.strip_prefix("./") {
+                Some(below) => format!("~/{below}"),
+                None => path.into_owned(),
+            };
         }
         crate::dungeon::tilde(path, &self.home)
     }
@@ -315,15 +346,21 @@ impl App {
         access: impl Fn(&mut App) -> &mut TextEdit + 'static,
         tx: &mut Tx,
     ) {
-        let options = rune::FileDialogOptions::default();
-        tx.open_folder(options, move |app: &mut App, answer, _| match answer {
-            Ok(Some(folder)) => *access(app) = TextEdit::new(folder.to_string_lossy()),
-            Ok(None) => {}
-            Err(e) => {
-                let text = format!("The dialog did not open: {e}. You can type the folder.");
-                app.problem = Some(text);
-            }
-        });
+        tx.open_folder(rune::FileDialogOptions::default(), chosen(access));
+    }
+
+    /// The same for a file whose name ends with `.` and `ending`.
+    pub fn choose_file(
+        &mut self,
+        ending: &str,
+        access: impl Fn(&mut App) -> &mut TextEdit + 'static,
+        tx: &mut Tx,
+    ) {
+        let options = rune::FileDialogOptions {
+            filters: vec![(format!("*.{ending}"), vec![ending.to_owned()])],
+            ..rune::FileDialogOptions::default()
+        };
+        tx.open_file(options, chosen(access));
     }
 
     /// Run `dungeon` with `args` in a terminal window, in `folder` or else the home.
@@ -331,6 +368,17 @@ impl App {
         if let Some(cli) = &self.cli {
             let launch = cli.in_terminal(args, folder);
             self.launch(launch);
+        }
+    }
+
+    /// [`App::terminal`] for what may only print something and end: the window stays.
+    pub fn terminal_to_read(&mut self, args: &[String], folder: Option<&Path>) {
+        if let Some(cli) = &self.cli {
+            let launch = cli.in_terminal(args, folder);
+            self.launch(Launch {
+                stays: true,
+                ..launch
+            });
         }
     }
 
@@ -343,15 +391,16 @@ impl App {
                 .map(Into::into)
                 .into(),
             folder: self.home.clone(),
+            stays: false,
         };
         self.launch(launch);
     }
 
     fn launch(&mut self, launch: Launch) {
         self.left = true;
-        // Made-up dungeons never open a terminal.
+        // Tests and made-up dungeons never open a terminal.
         #[cfg(any(test, feature = "tooling"))]
-        if matches!(self.cli, Some(Cli::Fake(_))) {
+        if cfg!(test) || matches!(self.cli, Some(Cli::Fake(_))) {
             return self.launched.push(launch);
         }
         self.problem = None;
@@ -408,6 +457,20 @@ impl App {
         // They can change in an editor or another window too.
         if self.screen == Screen::Settings {
             settings::load(self);
+        }
+    }
+}
+
+/// Takes the answer of a system dialog into a field.
+fn chosen(
+    access: impl Fn(&mut App) -> &mut TextEdit + 'static,
+) -> impl FnOnce(&mut App, rune::FileDialogResult, &mut Tx) {
+    move |app, answer, _| match answer {
+        Ok(Some(path)) => *access(app) = TextEdit::new(path.to_string_lossy()),
+        Ok(None) => {}
+        Err(e) => {
+            let text = format!("The dialog did not open: {e}. You can type it instead.");
+            app.problem = Some(text);
         }
     }
 }
@@ -489,23 +552,26 @@ fn sidebar(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     };
     let mut sidebar = Sidebar::new()
         .label("Dungeons")
-        .row_gap(look::HAIR)
-        .header(switcher(app, k, layer));
+        .row_gap(HAIR)
+        .header_padding(0.0, INSET)
+        .header(match app.computers.all().is_empty() {
+            true => link(Screen::Computers, "Add a computer", &glyphs::PLUS),
+            false => switcher(app, k, layer),
+        });
     if app.cli.is_some() {
+        // Above the list, so that a long one does not push it away.
+        sidebar = sidebar.header(link(Screen::Create, "New dungeon", &glyphs::PLUS));
         for row in dungeons::sidebar(app, k) {
             sidebar = sidebar.child(row);
         }
-        sidebar = sidebar.child(link(Screen::Create, "New dungeon", &glyphs::PLUS));
         sidebar = sidebar
             .footer(link(Screen::Updates, "Updates", &icons::UPDATES))
             .footer(link(Screen::Settings, "Settings", &icons::SETTINGS));
     }
-    sidebar
-        .footer(link(Screen::Computers, "Computers", &icons::COMPUTER))
-        .build(k)
+    sidebar.build(k)
 }
 
-/// Whose dungeons these are.
+/// Whose dungeons these are, and the way to the list of computers.
 fn switcher(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let id = |computer: &Computer| match computer {
         Computer::Here => String::new(),
@@ -516,25 +582,51 @@ fn switcher(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .iter()
         .map(|computer| SelectOption::new(id(computer), computer.to_string()))
         .collect();
-    options.push(SelectOption::new(ADD, "Add a computer…"));
+    options.push(SelectOption::new(COMPUTERS, "Add or remove computers…"));
     let current = app.computers.chosen().map(id);
-    let select = Select::options("computer", options)
+    Select::options("computer", options)
         .label("Computer")
-        .placeholder("No computer yet")
+        .placeholder("Choose a computer")
         .icon(&icons::COMPUTER)
         .current(current.as_deref())
         .fill()
         .open_state(&app.switcher, |app: &mut App| &mut app.switcher)
         .on_choose(move |app: &mut App, chosen, _: &mut Tx| {
-            if chosen == ADD {
+            if chosen == COMPUTERS {
                 app.open(Screen::Computers);
             } else if let Some(computer) = all.iter().find(|computer| id(computer) == chosen) {
-                app.problem = app.computers.choose(computer.clone()).err();
-                app.computer_changed();
+                app.choose(computer.clone());
             }
         })
-        .build(k, layer);
-    col().w_full().pb(NEAR).child(select)
+        .build(k, layer)
+}
+
+/// Shortcuts of the whole window; `gui/README.md` lists them.
+fn on_key(app: &mut App, key: &KeyEvent, _: &mut Tx) -> bool {
+    // A question waits for its answer.
+    if app.asks().is_some() {
+        return false;
+    }
+    if is_sidebar_toggle(key) {
+        app.sidebar.toggle();
+        return true;
+    }
+    if key.mods.shift || key.mods.alt {
+        return false;
+    }
+    let screen = match key {
+        key if key.key == Key::Function(5) || key.is_command('r') => {
+            app.try_again();
+            return true;
+        }
+        // As the sidebar has nothing but computers then.
+        _ if app.cli.is_none() => return false,
+        key if key.is_command('n') => Screen::Create,
+        key if key.is_command(',') => Screen::Settings,
+        _ => return false,
+    };
+    app.open(screen);
+    true
 }
 
 fn view(app: &App, cx: &mut Cx<App>) -> El {
@@ -549,6 +641,8 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     let heading = row().min_w(0.0).pl(EDGE - INSET + HAIR).child(heading);
     let toolbar = Toolbar::new().label(title).leading(heading);
     let toolbar = app.screen.toolbar(app, k, toolbar);
+    // Its own edge is half as wide as that of the page, and there is a gap before this.
+    let toolbar = toolbar.trailing(el().w(EDGE - 2.0 * NEAR).a11y_hidden());
     let mut main = col().w_full().h_full().min_h(0.0);
     if let Some(problem) = &app.problem {
         let close = ui::button("Close", ui::Look::Plain);
@@ -564,15 +658,22 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         (Some(id), None) => job::dialog(app, k, &id, &mut layer),
         _ => {}
     }
+    // Room for a Mac's window buttons. Pictures and tests would have it everywhere.
+    let inset = if cfg!(target_os = "macos") {
+        cx.titlebar_inset()
+    } else {
+        0.0
+    };
     let shell = SplitView::new(main.child(content))
         .sidebar(&app.sidebar, |app: &mut App| &mut app.sidebar, sidebar)
         .toolbar(toolbar)
-        .titlebar_inset(cx.titlebar_inset())
+        .titlebar_inset(inset)
         .main_min_width(420.0)
         .flat_main(true)
         .reduced_motion(cx.is_reduced_motion())
         .build(k);
     let root = rune_kit::root(shell, layer);
+    let root = root.on_layout(|app: &mut App, [_, _, width, _]| app.resized(width));
     root.on_window_focus(|app: &mut App, focused, _: &mut Tx| {
         if focused {
             app.came_back();
@@ -584,6 +685,7 @@ fn spec() -> AppSpec<App> {
     AppSpec {
         min_size: Some((720.0, 480.0)),
         poll: Some(poll),
+        on_key: Some(on_key),
         #[cfg(feature = "tooling")]
         scenes: crate::screens::SCENES,
         setup: Some(|app, waker| {
@@ -733,6 +835,91 @@ mod tests {
     }
 
     #[test]
+    fn the_sidebar_has_words_for_what_needs_the_user() {
+        let runtime = runtime(app(Fake::new()));
+        let row = |name: &str| {
+            let elements = runtime.elements();
+            let key = format!("dungeon-{name}");
+            let row = elements.iter().find(|e| e.key.as_ref() == Some(&key));
+            let row = row.unwrap();
+            let inside = elements.iter().filter(|e| e.path.starts_with(&row.path));
+            let words: Vec<String> = inside.filter_map(|e| e.text.clone()).collect();
+            (words.join(" "), row.accessible_name.clone().unwrap())
+        };
+        for (name, words, read) in [
+            ("work", "work Restart needed", "work, Restart needed"),
+            ("scratch", "scratch", "scratch, Stopped"),
+            ("broken", "broken Not usable", "broken, Not usable"),
+        ] {
+            assert_eq!(row(name), (words.into(), read.into()));
+        }
+    }
+
+    #[test]
+    fn a_narrow_window_has_a_narrow_sidebar_until_it_is_wide_again() {
+        let mut app = app(Fake::new());
+        app.sidebar.set_width(300.0);
+        for (window, wanted) in [
+            (1000.0, 300.0),
+            (720.0, 200.0),
+            (700.0, 200.0),
+            (900.0, 300.0),
+        ] {
+            app.resized(window);
+            assert_eq!(app.sidebar.width(), wanted, "{window}");
+        }
+    }
+
+    #[test]
+    fn shortcuts_work_but_not_past_a_question() {
+        let mut runtime = runtime(app(Fake::new()));
+        let command = |c| {
+            let cmd = rune::Mods {
+                cmd: true,
+                ..rune::Mods::default()
+            };
+            KeyEvent {
+                key: Key::Command(c),
+                mods: cmd,
+            }
+        };
+        runtime.key(command('n'));
+        settle(&mut runtime);
+        assert_eq!(runtime.state.screen, Screen::Create);
+        // Also while a field has the focus.
+        runtime.update(|_, tx| tx.focus("create-name", true));
+        settle(&mut runtime);
+        runtime.key(command(','));
+        settle(&mut runtime);
+        assert_eq!(runtime.state.screen, Screen::Settings);
+        let before = reads(&runtime);
+        for key in [command('r'), Key::Function(5).into()] {
+            runtime.key(key);
+            settle(&mut runtime);
+        }
+        assert_eq!(reads(&runtime), before + 2);
+        let mut hide = command('b');
+        hide.mods.shift = true;
+        runtime.key(hide);
+        settle(&mut runtime);
+        assert!(!runtime.state.sidebar.is_open());
+
+        runtime.update(|app, _| {
+            app.confirm = Some(Confirm {
+                title: "Sure?".into(),
+                about: String::new(),
+                action: "Yes".into(),
+                refuse: "No",
+                run: Rc::new(|_, _| {}),
+            });
+        });
+        settle(&mut runtime);
+        runtime.key(command('n'));
+        settle(&mut runtime);
+        assert_eq!(runtime.state.screen, Screen::Settings);
+    }
+
+    #[test]
     fn a_flood_neither_fills_the_memory_nor_stops_the_window() {
         let mut runtime = runtime(app(Fake::new()));
         let ui = runtime.state.ui();
@@ -766,6 +953,7 @@ mod tests {
         assert!(app.typed_folder("").is_err() && app.typed_folder("src").is_err());
         app.computers.add(Host::new("box").unwrap()).unwrap();
         assert_eq!(app.typed_folder("~/a b").unwrap(), "./a b");
+        assert_eq!(app.tilde("./a b".as_ref()), "~/a b");
         assert_eq!(app.typed_folder("/srv/x").unwrap(), "/srv/x");
         assert_eq!(app.tilde("/home/me/x".as_ref()), "/home/me/x");
     }

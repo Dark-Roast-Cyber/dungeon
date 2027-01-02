@@ -51,14 +51,16 @@ pub(crate) fn run() -> Result<i32> {
     if let Some(Cmd::Help { all, command }) = &cli.command {
         return help(*all, command);
     }
-    if let Some(Cmd::Completion { shell, yes }) = &cli.command {
-        if shell == "install" {
-            return install_completion(*yes);
-        }
+    if let Some(Cmd::Completion { shell, .. }) = &cli.command
+        && shell != "install"
+    {
         return completion(shell);
     }
     ui::init(cli.verbose);
     question::init(cli.ask)?;
+    if let Some(Cmd::Completion { yes, .. }) = &cli.command {
+        return install_completion(*yes);
+    }
     if let Some(Cmd::Config {
         change: Some(ConfigCmd::Edit),
         json: false,
@@ -550,10 +552,9 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
                 shared = shared.display(),
             );
             if !on_path("code") {
-                ui::say(&format!(
+                return Err(Error::new(format!(
                     "VS Code's `code` command is not on PATH, so nothing was opened.\n{setup}"
-                ));
-                return Ok(1);
+                )));
             }
             let status = std::process::Command::new("code")
                 .arg("--remote")

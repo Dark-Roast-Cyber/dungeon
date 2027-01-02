@@ -4,33 +4,44 @@
 //! | To change | Look in |
 //! | --- | --- |
 //! | What is known about the dungeon, and when it is read | `facts.rs` |
-//! | Shared folders, safe copies, opening an agent or a shell | `folders.rs` |
+//! | Shared folders, opening an agent or a shell | `folders.rs` |
+//! | What changed in a safe copy, applying and deleting it | `changes.rs` |
+//! | VS Code, running a command, previewing a web app | `run.rs` |
 //! | Charts of what it uses | `usage.rs` |
-//! | Signing in and installing agents | `agents.rs` |
+//! | Signing in, installing and updating agents | `agents.rs` |
+//! | The user's OpenCode settings in the dungeon | `opencode.rs` |
 //! | Desktop apps and other computers | `connect.rs` |
-//! | SSH, limits, checks, deleting | `details.rs` |
+//! | SSH values, configuration and keys | `ssh.rs` |
+//! | Limits, deleting | `details.rs` |
+//! | The check for problems | `check.rs` |
+//! | What it keeps on disk | `disk.rs` |
 //! | Starting, stopping, changes that wait | here |
 
 mod agents;
+mod changes;
+mod check;
 mod connect;
 mod details;
+mod disk;
 mod facts;
-mod folders;
+pub(crate) mod folders;
+mod opencode;
+mod run;
+mod ssh;
 mod usage;
 
 use std::rc::Rc;
 
 use rune::{El, Tx, col, row, text};
-use rune_kit::shell::{RowStatus, SidebarRow, Toolbar};
-use rune_kit::{Callout, Kit, SegmentedControl, SegmentedLook};
+use rune_kit::shell::{SidebarRow, Toolbar};
+use rune_kit::{Callout, Kit, Loader, Menu, MenuItem, Placement, SegmentedControl, SegmentedLook};
 
 use crate::app::App;
-use crate::cli::Problem;
 use crate::dungeon::Dungeon;
 use crate::job::{self, Task};
-use crate::look::{EDGE, HAIR, INSET, NEAR, SIDEBAR_ROW};
+use crate::look::{EDGE, HAIR, INSET, NEAR, SIDEBAR_ROW, TIGHT};
 use crate::screens::Screen;
-use crate::ui::{self, Confirm, Look, Output};
+use crate::ui::{self, Confirm, Look};
 
 #[derive(Default)]
 pub struct State {
@@ -40,6 +51,7 @@ pub struct State {
     pub agent: Option<String>,
     page: Page,
     usage: usage::State,
+    disk: disk::State,
     /// Counts what was asked about dungeons.
     turn: u32,
 }
@@ -54,10 +66,14 @@ struct Page {
     menu: Option<String>,
     form: folders::Form,
     /// The safe copy whose changes are shown.
-    changes: Option<(String, Shown)>,
+    changes: Option<changes::Changes>,
+    /// It shows below the folders, where that for sharing one does.
+    run: run::Form,
     guide: Option<connect::Guide>,
+    opencode: opencode::State,
+    ssh: ssh::State,
     /// What the check for problems said.
-    checked: Option<Shown>,
+    checked: Option<check::Checked>,
 }
 
 /// A part of the page.
@@ -77,24 +93,30 @@ const TABS: [(Tab, &str); 4] = [
     (Tab::Details, "Details"),
 ];
 
-/// Text of a command that only reads.
-enum Shown {
-    Reading,
-    Text(Output),
-    Failed(Problem),
-}
+impl Page {
+    /// A command has ended: what was printed before it can be wrong.
+    fn changed(&mut self) {
+        self.checked = None;
+        self.ssh.changed();
+    }
 
-impl Shown {
-    fn view(&self, k: &Kit, key: &str) -> El {
-        match self {
-            Self::Reading => ui::note(k, "One moment …").role("status"),
-            Self::Text(text) => text.view(k, key),
-            Self::Failed(problem) => ui::banner(k, "That did not work", &job::told(problem), []),
+    /// Whether a form is open, which has the main button then.
+    fn asks(&self, dungeon: &Dungeon) -> bool {
+        match self.tab {
+            Tab::Work => self.form.open || self.run.is_open(dungeon),
+            Tab::Agents => self.opencode.asks(),
+            Tab::Connect => self.ssh.asks(),
+            Tab::Details => false,
         }
     }
 }
 
 impl State {
+    fn next_turn(&mut self) -> u32 {
+        self.turn += 1;
+        self.turn
+    }
+
     /// The list was read. The first time, show the first dungeon.
     pub fn listed(&mut self, dungeons: &[Dungeon], first: bool) {
         if self.selected.is_none() && first {
@@ -103,8 +125,11 @@ impl State {
     }
 }
 
-/// The screen was opened or a command has ended: read about the chosen dungeon.
+/// The screen was opened, a command has ended or the user asks: read about the chosen dungeon.
 pub fn load(app: &mut App) {
+    let every = App::reads_every(app.is_remote());
+    app.dungeons.usage.resumed(every);
+    app.dungeons.disk.changed();
     let Some(name) = app.dungeons.selected.clone() else {
         return;
     };
@@ -114,9 +139,14 @@ pub fn load(app: &mut App) {
             ..Page::default()
         };
     }
+    app.dungeons.page.changed();
     // It may have been deleted.
     if !app.ready || app.list.iter().any(|dungeon| dungeon.name == name) {
         facts::read(app);
+        changes::read_again(app);
+        if app.dungeons.page.tab == Tab::Details {
+            disk::read(app, &name);
+        }
     }
 }
 
@@ -130,7 +160,7 @@ pub fn list_read(app: &mut App) {
     if page.name != dungeon.name || page.reading.is_old(dungeon) {
         load(app);
     }
-    if let Some(name) = running {
+    if let Some(name) = running.filter(|_| app.dungeons.page.tab == Tab::Work) {
         usage::read(app, &name);
     }
 }
@@ -166,11 +196,13 @@ pub fn sidebar(app: &App, k: &Kit) -> Vec<El> {
                 app.open(Screen::Dungeons);
             });
         if job::is_working(app, &dungeon.name) {
-            row = row.status(RowStatus::Busy);
-        } else {
+            row = row.trailing(Loader::new().build(k));
+        } else if waiting || dungeon.state.is_none() {
+            // The dot tells the usual states apart.
             row = row.detail(ui::line(&status));
         }
-        k.focus_ring(row.build(k), 2.0, -2.0).label(label).key(key)
+        let row = k.focus_ring(row.build(k), 2.0, -2.0).label(label);
+        row.help(ui::line(&status)).key(key)
     });
     rows.chain(ui::more(k, app.list.len(), "dungeon")).collect()
 }
@@ -180,7 +212,7 @@ fn task(name: &str, args: &[&str], verb: [&str; 3]) -> Task {
     Task {
         about: name.into(),
         args: args.iter().map(ToString::to_string).collect(),
-        asks: format!("{ask} {name}?"),
+        asks: format!("{ask} \u{201c}{name}\u{201d}?"),
         doing: format!("{doing} {name}"),
         done: format!("{done} {name}."),
     }
@@ -205,7 +237,7 @@ fn stop(app: &mut App, name: &str, _: &mut Tx) {
     }
     let task = task(name, &["stop"], ["Stop", "Stopping", "Stopped"]);
     app.confirm = Some(Confirm {
-        title: format!("Stop {name}?"),
+        title: task.asks.clone(),
         about,
         action: "Stop".into(),
         refuse: "Cancel",
@@ -228,6 +260,9 @@ fn running(app: &App, dungeon: &Dungeon) -> Option<String> {
     (dungeon.is_running() && !running.is_empty()).then(|| ui::line(&running.join(", ")))
 }
 
+/// Changes that are listed before a restart. Dungeon lists all when it asks.
+const WAITING: usize = 5;
+
 type Press = fn(&mut App, &str, &mut Tx);
 
 fn act(k: &Kit, name: &str, label: &str, look: Look, off: bool, press: Press) -> El {
@@ -235,6 +270,45 @@ fn act(k: &Kit, name: &str, label: &str, look: Look, off: bool, press: Press) ->
     let button = ui::button(label, look).disabled(off);
     let button = button.on_press(move |app: &mut App, tx: &mut Tx| press(app, &about, tx));
     button.build(k).key(label.to_lowercase())
+}
+
+/// A menu of what is done seldom, behind three dots.
+struct More {
+    menu: Menu,
+    off: bool,
+}
+
+impl More {
+    /// `id` is this menu's alone. `off`: nothing in it can be chosen now.
+    fn new(app: &App, k: &Kit, id: &str, label: &str, off: bool) -> Self {
+        let trigger = ui::more_button(k, label.to_owned()).key(format!("more-{id}"));
+        let toggled = id.to_owned();
+        let menu = Menu::new(format!("menu-{id}"))
+            .label(label)
+            .placement(Placement::BottomEnd)
+            .open(app.dungeons.page.menu.as_deref() == Some(id))
+            .on_toggle(move |app: &mut App| {
+                let menu = &mut app.dungeons.page.menu;
+                *menu = (menu.as_ref() != Some(&toggled)).then(|| toggled.clone());
+            })
+            .on_close(|app: &mut App| app.dungeons.page.menu = None)
+            .trigger(trigger);
+        Self { menu, off }
+    }
+
+    fn item(mut self, key: &str, label: &str, pick: impl Fn(&mut App, &mut Tx) + 'static) -> Self {
+        let item = MenuItem::new(label).key(key).disabled(self.off);
+        let item = item.on_select_tx(move |app: &mut App, tx: &mut Tx| {
+            app.dungeons.page.menu = None;
+            pick(app, tx);
+        });
+        self.menu = self.menu.item(item);
+        self
+    }
+
+    fn build(self, k: &Kit, layer: &mut Vec<El>) -> El {
+        self.menu.build(k, layer)
+    }
 }
 
 pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
@@ -278,21 +352,17 @@ fn detail(app: &App, k: &Kit, dungeon: &Dungeon, mut parts: Vec<El>, layer: &mut
     let busy = job::is_working(app, name);
     let page = &app.dungeons.page;
     if let Some(problem) = &app.unreadable {
-        let (title, about) = super::computers::explain(problem);
+        let title = super::computers::title(app, problem);
+        let (_, about) = super::computers::explain(problem);
         let about = format!("{about}\nWhat you see here may be out of date.");
-        let again = ui::button("Try again", Look::Plain);
-        let again = again.on_press(|app: &mut App, _: &mut Tx| app.try_again());
-        let again = again.build(k).key("try-again");
-        parts.push(ui::banner(k, title, &about, [again]).key("unreadable"));
+        parts.push(ui::banner(k, &title, &about, [try_again(k)]).key("unreadable"));
     }
     parts.extend(job::panel(app, k, name));
     if let Some(error) = &dungeon.error {
-        let title = "Dungeon cannot use this one";
-        parts.push(ui::banner(k, title, error, []).key("dungeon-error"));
+        parts.push(unusable(k, name, error));
     }
-    parts.extend(details::warning(app, k, dungeon, busy));
-    if dungeon.needs_restart() && !busy {
-        parts.push(waiting(app, k, dungeon));
+    if !busy {
+        parts.extend(restart_notice(app, k, dungeon));
     }
     // Without a state, every command would only repeat the error.
     if dungeon.state.is_some() {
@@ -302,9 +372,9 @@ fn detail(app: &App, k: &Kit, dungeon: &Dungeon, mut parts: Vec<El>, layer: &mut
                 .gap(EDGE)
                 .child(folders::view(app, k, dungeon, busy, layer))
                 .children(usage::view(app, k, dungeon)),
-            Tab::Agents => agents::view(app, k, dungeon, busy),
-            Tab::Connect => connect::view(app, k, dungeon, busy),
-            Tab::Details => details::view(app, k, dungeon, busy),
+            Tab::Agents => several(agents::view(app, k, dungeon, busy, layer)),
+            Tab::Connect => several(connect::view(app, k, dungeon, busy, layer)),
+            Tab::Details => several(details::view(app, k, dungeon, busy)),
         });
     }
     parts.extend(details::less(app, k, dungeon));
@@ -319,6 +389,42 @@ fn detail(app: &App, k: &Kit, dungeon: &Dungeon, mut parts: Vec<El>, layer: &mut
         .min_h(0.0)
         .child(tabs(k, page.tab))
         .child(content)
+}
+
+fn try_again(k: &Kit) -> El {
+    let again = ui::button("Try again", Look::Plain);
+    let again = again.on_press(|app: &mut App, _: &mut Tx| app.try_again());
+    again.build(k).key("try-again")
+}
+
+/// Why Dungeon can do nothing with it, and what the user can.
+fn unusable(k: &Kit, name: &str, error: &str) -> El {
+    let mut about = error.to_owned();
+    // No command repairs this file, and its error starts with where it is.
+    if error.contains("config.json") {
+        about.push_str("\nCorrect this file, or put back a copy of it.");
+    }
+    let title = format!("Dungeon cannot use \u{201c}{}\u{201d}", ui::line(name));
+    ui::banner(k, &title, &about, [try_again(k)]).key("dungeon-error")
+}
+
+/// The sections of a tab.
+fn several(parts: Vec<El>) -> El {
+    col().w_full().gap(EDGE).children(parts)
+}
+
+fn show_tab(app: &mut App, tab: Tab) {
+    app.dungeons.page.tab = tab;
+    app.dungeons.page.menu = None;
+    let every = App::reads_every(app.is_remote());
+    match tab {
+        Tab::Work => app.dungeons.usage.resumed(every),
+        Tab::Details => {
+            let name = app.dungeons.page.name.clone();
+            disk::read(app, &name);
+        }
+        Tab::Agents | Tab::Connect => {}
+    }
 }
 
 fn tabs(k: &Kit, chosen: Tab) -> El {
@@ -341,7 +447,7 @@ fn tabs(k: &Kit, chosen: Tab) -> El {
         tabs.label("About this dungeon")
             .as_tabs()
             .on_pick(|app: &mut App, at, _: &mut Tx| {
-                app.dungeons.page.tab = TABS[at].0;
+                show_tab(app, TABS[at].0);
             });
     // The words start where the page does.
     row()
@@ -351,26 +457,54 @@ fn tabs(k: &Kit, chosen: Tab) -> El {
         .child(tabs.build(k))
 }
 
-/// Changes that wait for a restart, and what a restart would stop.
-fn waiting(app: &App, k: &Kit, dungeon: &Dungeon) -> El {
-    let changes = facts::of(app, dungeon).map(|facts| facts.restart.changes.as_slice());
-    let mut about: String = changes
-        .unwrap_or_default()
-        .iter()
-        .map(|change| format!("• {}\n", ui::line(change)))
-        .collect();
-    about.push_str("Logins, sessions and files are kept.");
-    if let Some(running) = running(app, dungeon) {
-        about.push_str(&format!("\nA restart stops: {running}"));
+/// Why it should be restarted, and what that would change and stop: limits that it does not have,
+/// which are for safety, and changes that wait. Dungeon says what is kept before it restarts. A
+/// new version can have made the changes, so they are not called the user's.
+fn restart_notice(app: &App, k: &Kit, dungeon: &Dungeon) -> Option<El> {
+    let missing = details::missing(app, dungeon);
+    let waits = dungeon.needs_restart();
+    let (callout, title) = match missing {
+        Some(_) => (
+            Callout::danger().role("alert"),
+            "Some limits are not in effect",
+        ),
+        None if waits => (Callout::warning(), "Changes are waiting for a restart"),
+        None => return None,
+    };
+    let words = |words: &str, color| {
+        let words = text(words.to_owned()).font(k.ty.ui).color(color);
+        words.wrap_anywhere().w_full()
+    };
+    let mut lines = col().w_full().gap(TIGHT);
+    if let Some(about) = missing {
+        let also = if waits { ", with these changes:" } else { "." };
+        let about = format!("{about} A restart sets them again{also}");
+        lines = lines.child(words(&about, k.c.text_base));
     }
+    let changes = facts::of(app, dungeon).map(|facts| facts.restart.changes.as_slice());
+    let changes = changes.filter(|_| waits).unwrap_or_default();
+    let shown = changes.iter().take(WAITING);
+    lines = lines.children(shown.map(|change| words(&ui::line(change), k.c.text_base)));
+    if let Some(more) = changes.len().checked_sub(WAITING).filter(|more| *more > 0) {
+        lines = lines.child(words(&format!("and {more} more"), k.c.text_base));
+    }
+    lines = lines.children(stops(app, dungeon).map(|stops| words(&stops, k.c.text_muted)));
     let restart = act(k, &dungeon.name, "Restart", Look::Plain, false, restart);
-    Callout::warning()
-        .title("Restart it to apply your changes")
-        .description(about)
-        .wrap_anywhere()
-        .trailing(restart)
-        .build(k)
-        .key("waiting")
+    let callout = callout.title(title).child(lines).trailing(restart);
+    Some(ui::notice(k, callout).key("restart-notice"))
+}
+
+/// What a restart would end.
+fn stops(app: &App, dungeon: &Dungeon) -> Option<String> {
+    let stops = "A restart stops running agents and shells";
+    match facts::of(app, dungeon).map(|facts| &facts.running) {
+        _ if !dungeon.is_running() => None,
+        Some(Some(running)) if running.is_empty() => None,
+        _ => Some(match running(app, dungeon) {
+            Some(running) => format!("{stops}: {running}"),
+            None => format!("{stops}."),
+        }),
+    }
 }
 
 /// How the chosen dungeon is, and starting and stopping it.
@@ -393,8 +527,8 @@ pub fn toolbar(app: &App, k: &Kit, toolbar: Toolbar) -> Toolbar {
     if dungeon.state.is_none() {
         toolbar
     } else if dungeon.is_running() {
-        // With changes that wait, the button is beside them.
-        if dungeon.needs_restart() {
+        // When it is needed, the button is beside the reason.
+        if dungeon.needs_restart() || details::missing(app, dungeon).is_some() {
             return toolbar.trailing(stop());
         }
         let restart = act(k, name, "Restart", Look::Plain, busy, restart);
@@ -404,7 +538,11 @@ pub fn toolbar(app: &App, k: &Kit, toolbar: Toolbar) -> Toolbar {
         // Dungeon starts it only together with its changes.
         toolbar
     } else {
-        toolbar.trailing(act(k, name, "Start", Look::Main, busy, start))
+        let look = match app.dungeons.page.asks(dungeon) {
+            true => Look::Plain,
+            false => Look::Main,
+        };
+        toolbar.trailing(act(k, name, "Start", look, busy, start))
     }
 }
 
@@ -413,6 +551,7 @@ pub enum Scene {
     Usual,
     /// As most are: nothing waits.
     Calm,
+    StoppedFolders,
     Working,
     Question,
     /// More than is kept of it.
@@ -425,26 +564,47 @@ pub enum Scene {
     Menu,
     Share,
     Changes,
+    /// The form for a command.
+    Run,
+    Preview,
+    /// The preview was opened.
+    Previewing,
     Agents,
+    /// Codex is signed in, and its menu is open.
+    AgentMenu,
+    /// Choosing which OpenCode settings to copy.
+    OpenCode,
     Connect,
     ConnectRemote,
+    /// The values, the configuration and adding a key.
+    Ssh,
+    /// Adding a key on another computer.
+    SshElsewhere,
+    KeyRemove,
     Details,
     Stopped,
     /// Everything that can be wrong at once.
     Wrong,
+    /// Limits are not in effect, and nothing else waits.
+    Limits,
+    /// The size of the disk cannot be read.
+    Unmeasured,
 }
 
 #[cfg(feature = "tooling")]
 pub fn scene(app: &mut App, scene: Scene) {
-    use crate::cli::Kind;
+    use crate::cli::{Kind, Problem};
     use crate::fake::{Fake, LIST, Reply, STATUS, show};
     const WORK: &str = "--dungeon=work status --json";
-    const DIFF: &str = "modified  src/main.rs\n@@ -1,4 +1,5 @@\n fn main() {\n-    println!(\"hi\");\n\
-        +    let name = std::env::args().nth(1);\n+    println!(\"hi {name:?}\");\n }\n\nadded  \
+    const DIFF: &str = "== modified: src/main.rs\n@@ -1,4 +1,5 @@\n fn main() {\n-    println!(\"hi\");\n\
+        +    let name = std::env::args().nth(1);\n+    println!(\"hi {name:?}\");\n }\n\n== added: \
         notes.md\n@@ -0,0 +1 @@\n+Ideas\n\nM\tsrc/main.rs\nA\tnotes.md\n";
-    const CHECKED: &str = "-- This computer\n[ok] ssh is installed\n[ok] your settings can be read\n\n\
-        -- Dungeon \"work\"\n[ok] podman works\n[failed] the dungeon runs with your current settings\n\
-        \u{20}   Some changes are waiting for a restart.\n\n[failed] 1 problem found.\n";
+    const CHECKED: &str = "-- This computer\n[ok] `ssh` is installed\n[ok] your settings can be read\n\n\
+        -- Dungeon \"work\"\n[ok] podman works\n[failed] some changes are waiting for a restart\n\
+        \u{20}   Review and apply them with `dungeon -d work reload`.\n\n[failed] 1 problem found.\n";
+    const CONFIG: &str = "Host dungeon-work.desk dungeon-work\n  HostName 127.0.0.1\n  Port 42022\n  \
+        User dungeon\n  IdentityFile \"/home/me/.config/dungeon/envs/work/id_ed25519\"\n  \
+        IdentitiesOnly yes\n  StrictHostKeyChecking yes\n";
     let line = |text: &str| Reply::Line(text.into());
     let output = |text: &str| Reply::Output(text.into());
     let calm = (
@@ -504,8 +664,15 @@ pub fn scene(app: &mut App, scene: Scene) {
             Fake::new().answers(WORK, &wrong)
         }
         Scene::Changes => {
-            let long = format!("{DIFF}+{}\n", "let packed=1;".repeat(200));
+            let packed = format!("+{}\n\nM\t", "let packed=1;".repeat(200));
+            let long = DIFF.replacen("\nM\t", &packed, 1);
             quiet().answers("diff -- trial", &long)
+        }
+        Scene::Limits => {
+            let status = calm
+                .1
+                .replace("\"in_effect\":true", "\"in_effect\":false");
+            quiet().answers(WORK, &status)
         }
         Scene::Connect => {
             let lines = [
@@ -540,12 +707,31 @@ pub fn scene(app: &mut App, scene: Scene) {
             ];
             quiet().on("connect", lines, 0)
         }
+        Scene::AgentMenu => {
+            let codex = calm.1.replace(
+                "\"selected\":false,\"installed\":false,\"version\":null,\n      \"signed_in\":null",
+                "\"selected\":true,\"installed\":true,\"version\":\"0.180.0\",\"signed_in\":true",
+            );
+            quiet().answers(WORK, &codex)
+        }
         Scene::Details => quiet().answers("doctor", CHECKED),
-        Scene::Calm | Scene::Menu | Scene::Share | Scene::Agents | Scene::Stopped => quiet(),
+        Scene::Ssh => quiet().answers("ssh-config", CONFIG),
+        Scene::Unmeasured => {
+            let why = Problem::Said("podman did not answer within a minute".into());
+            quiet().refuses("usage --json --disk", why)
+        }
+        _ => quiet(),
     };
+    if let Scene::SshElsewhere = scene {
+        let host = crate::computers::Host::new("me@workstation").expect("a good name");
+        // Not the user's own list.
+        let prefs = rune::prefs::Prefs::memory();
+        app.computers = crate::computers::Computers::new(prefs, None, true);
+        let _ = app.computers.add(host);
+    }
     show(app, fake);
     let name = match scene {
-        Scene::Stopped => "scratch",
+        Scene::Stopped | Scene::StoppedFolders => "scratch",
         _ => "work",
     };
     app.dungeons.selected = Some(name.into());
@@ -554,7 +740,7 @@ pub fn scene(app: &mut App, scene: Scene) {
     let tx = &mut Tx::default();
     let page = &mut app.dungeons.page;
     match scene {
-        Scene::Usual | Scene::Calm => {}
+        Scene::Usual | Scene::Calm | Scene::Limits | Scene::StoppedFolders => {}
         Scene::Question | Scene::LongQuestion => delete(app, name, tx),
         Scene::Elsewhere => delete(app, "play", tx),
         Scene::Working | Scene::Failed => restart(app, name, tx),
@@ -562,21 +748,48 @@ pub fn scene(app: &mut App, scene: Scene) {
         Scene::Wrong => page.tab = Tab::Connect,
         Scene::Menu => page.menu = Some("live-app".into()),
         Scene::Share => page.form.open = true,
-        Scene::Changes => folders::see_changes(app, name, "trial"),
+        Scene::Changes => changes::read(app, name, "trial"),
+        Scene::Run => {
+            let list: Vec<Dungeon> = serde_json::from_str(LIST).unwrap_or_default();
+            run::ask(app, list.first().and_then(|work| work.folders.first()), tx);
+        }
+        Scene::Preview => run::ask_port(app, tx),
+        Scene::Previewing => run::scene(app, name, tx),
         Scene::Agents | Scene::Stopped => page.tab = Tab::Agents,
+        Scene::AgentMenu => {
+            page.tab = Tab::Agents;
+            page.menu = Some("agent-codex".into());
+        }
+        Scene::OpenCode => {
+            page.tab = Tab::Agents;
+            page.opencode = opencode::State::choosing(&["AGENTS.md", "agents", "commands"]);
+        }
         Scene::Connect | Scene::ConnectRemote => {
             page.tab = Tab::Connect;
             connect::connect(app, name, matches!(scene, Scene::ConnectRemote), false, tx);
         }
+        Scene::Ssh => {
+            page.tab = Tab::Connect;
+            page.ssh.open = true;
+            ssh::ask_key(app, false, tx);
+            ssh::read_config(app, name);
+        }
+        Scene::SshElsewhere | Scene::KeyRemove => {
+            page.tab = Tab::Connect;
+            page.ssh.open = true;
+            ssh::scene(app, name, matches!(scene, Scene::KeyRemove), tx);
+        }
+        Scene::Unmeasured => show_tab(app, Tab::Details),
         Scene::Details => {
-            page.tab = Tab::Details;
-            details::check(app, name);
+            show_tab(app, Tab::Details);
+            check::start(app, name);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::folders::Access;
     use super::*;
     use crate::app::testing::{app, key_of_focus, launched, runtime, says, settle};
     use crate::cli::{Kind, Problem};
@@ -594,8 +807,10 @@ mod tests {
             "list --json",
             "status --json",
             "usage --json",
+            "usage --json --disk",
             " diff ",
             " doctor",
+            " ssh-config",
         ];
         ran.into_iter()
             .filter(|args| !reads.iter().any(|read| args.contains(read)))
@@ -603,7 +818,7 @@ mod tests {
     }
 
     fn open(runtime: &mut rune::Runtime<App>, tab: Tab) {
-        runtime.update(|app, _| app.dungeons.page.tab = tab);
+        runtime.update(|app, _| show_tab(app, tab));
         settle(runtime);
     }
 
@@ -638,7 +853,7 @@ mod tests {
         for (name, offered, missing) in [
             (
                 "work",
-                &["stop", "open-2", "waiting", "changes-1"][..],
+                &["stop", "open-2", "restart-notice", "changes-1"][..],
                 &["start"][..],
             ),
             (
@@ -661,7 +876,52 @@ mod tests {
                 assert!(runtime.find(key).is_none(), "{name}: {key}");
             }
         }
-        assert!(!says(&runtime).contains('\u{1b}'));
+        let shown = says(&runtime);
+        assert!(
+            shown.contains("Dungeon cannot use \u{201c}broken\u{201d}"),
+            "{shown}"
+        );
+        assert!(shown.contains("envs/broken/config.json: EOF"), "{shown}");
+        assert!(shown.contains("Correct this file"), "{shown}");
+        assert!(
+            !shown.contains('\u{1b}') && !shown.contains("[2J"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_failure_is_called_by_what_failed() {
+        let fails = vec![Reply::Error("no space left".into())];
+        let mut runtime = runtime(app(Fake::new().on("reload", fails, 1)));
+        runtime.click("restart");
+        settle(&mut runtime);
+        let shown = says(&runtime);
+        assert!(
+            shown.contains("Could not restart \u{201c}work\u{201d}"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn changes_hide_with_the_button_that_shows_them_and_are_read_again_after_a_command() {
+        let mut runtime = runtime(app(Fake::new().answers("diff", "M\tx\n")));
+        let read = |runtime: &rune::Runtime<App>| {
+            let fake = runtime.state.fake();
+            fake.count("--dungeon=work diff -- trial")
+        };
+        runtime.click("changes-1");
+        settle(&mut runtime);
+        assert!(says(&runtime).contains("Hide changes"));
+        runtime.state.fake().set_answer("diff", "M\tx\nA\ty\n");
+        runtime.update(|app, _| app.changed());
+        settle(&mut runtime);
+        assert!(says(&runtime).contains("1 file added, 1 changed"));
+        runtime.click("changes-1");
+        settle(&mut runtime);
+        assert!(runtime.find("changes").is_none());
+        runtime.update(|app, _| app.changed());
+        settle(&mut runtime);
+        assert_eq!(read(&runtime), 2);
     }
 
     #[test]
@@ -688,7 +948,7 @@ mod tests {
         open(&mut runtime, Tab::Details);
         press(&mut runtime, "delete");
         settle(&mut runtime);
-        assert!(says(&runtime).contains("Delete work?"));
+        assert!(says(&runtime).contains("Delete \u{201c}work\u{201d} on this computer?"));
         assert!(says(&runtime).contains("Delete it"));
         let others = LIST.replacen("\"work\"", "\"other\"", 1);
         runtime.state.fake().set_list(Ok(&others));
@@ -743,9 +1003,12 @@ mod tests {
     fn a_restart_says_what_changes_and_what_it_stops() {
         let mut runtime = runtime(app(Fake::new()));
         let shown = says(&runtime);
-        assert!(shown.contains("• The safe copy trial is added"), "{shown}");
         assert!(
-            shown.contains("A restart stops: claude (running 01:02)"),
+            shown.contains("| The safe copy trial is added |"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("A restart stops running agents and shells: claude (running 01:02)"),
             "{shown}"
         );
         runtime.click("stop");
@@ -762,7 +1025,7 @@ mod tests {
         let old = Fake::new().refuses("status --json", Problem::TooOld);
         let mut runtime = runtime(app(old));
         assert!(runtime.find("less").is_some());
-        assert!(runtime.find("waiting").is_some());
+        assert!(runtime.find("restart-notice").is_some());
         runtime.click("open-0");
         assert_eq!(launched(&runtime).len(), 1);
         open(&mut runtime, Tab::Agents);
@@ -774,8 +1037,11 @@ mod tests {
     #[test]
     fn a_folder_is_shared_for_editing_reading_or_as_a_copy() {
         for (access, wanted) in [
-            (0, "--dungeon=work share -- /srv/-a b"),
-            (1, "--dungeon=work share --read-only -- /srv/-a b"),
+            (Access::Edit, "--dungeon=work share -- /srv/-a b"),
+            (
+                Access::Read,
+                "--dungeon=work share --read-only -- /srv/-a b",
+            ),
         ] {
             let mut runtime = runtime(app(Fake::new()));
             runtime.click("share");
@@ -792,7 +1058,7 @@ mod tests {
             assert!(runtime.find("share-go").is_none());
         }
         let mut runtime = runtime(app(Fake::new()));
-        runtime.update(|app, _| app.dungeons.page.form = form("/srv/new", 2));
+        runtime.update(|app, _| app.dungeons.page.form = form("/srv/new", Access::Copy));
         settle(&mut runtime);
         runtime.click("share-go");
         let args = "--dungeon=work --agent=opencode --safe".to_owned();
@@ -800,17 +1066,168 @@ mod tests {
         assert_eq!(changes(&runtime), [""; 0]);
     }
 
-    fn form(folder: &str, access: usize) -> folders::Form {
+    fn form(folder: &str, access: Access) -> folders::Form {
         let mut form = folders::Form::new(access);
         form.folder = rune::TextEdit::new(folder);
         form
     }
 
     #[test]
+    fn a_shared_folder_can_have_its_own_name() {
+        let mut runtime = runtime(app(Fake::new()));
+        runtime.click("share");
+        settle(&mut runtime);
+        press(&mut runtime, "share-name-it");
+        settle(&mut runtime);
+        runtime.update(|app, _| {
+            let form = &mut app.dungeons.page.form;
+            form.folder = rune::TextEdit::new("/srv/app");
+            form.name = Some(rune::TextEdit::new(" -app 2 "));
+        });
+        settle(&mut runtime);
+        press(&mut runtime, "share-go");
+        settle(&mut runtime);
+        let wanted = ["--dungeon=work share --name=-app 2 -- /srv/app"];
+        assert_eq!(changes(&runtime), wanted);
+        // The access of a folder changes without touching its name.
+        pick(&mut runtime, 0, "access");
+        assert!(!changes(&runtime)[1].contains("--name"));
+    }
+
+    fn type_in(runtime: &mut rune::Runtime<App>, key: &str, words: &str) {
+        press(runtime, key);
+        runtime.paste(words);
+        settle(runtime);
+    }
+
+    #[test]
+    fn a_command_runs_in_the_chosen_folder_as_it_was_typed() {
+        let mut runtime = runtime(app(Fake::new()));
+        pick(&mut runtime, 2, "run-here");
+        assert!(says(&runtime).contains("Command to run in ~/src/docs:"));
+        press(&mut runtime, "run-go");
+        settle(&mut runtime);
+        assert!(says(&runtime).contains("Type a command."));
+        let typed = "grep \"a  b\" * | wc -l";
+        type_in(&mut runtime, "run-command", typed);
+        runtime.key(rune::Key::Enter.into());
+        settle(&mut runtime);
+        let launch = launched(&runtime)[0].clone();
+        let wanted = ["--dungeon=work", "exec", "--", "bash", "-lc", "--", typed];
+        assert_eq!(launch.args, wanted);
+        assert!(launch.stays && launch.folder.ends_with("src/docs"));
+        assert!(runtime.find("run-go").is_none());
+        // Another Enter must not press what is beside it.
+        assert_eq!(key_of_focus(&runtime).as_deref(), Some("run-more"));
+        // In no folder, and an agent that is not there.
+        runtime.click("run-more");
+        settle(&mut runtime);
+        runtime.click("run");
+        settle(&mut runtime);
+        type_in(&mut runtime, "run-command", "codex exec hi");
+        press(&mut runtime, "run-go");
+        settle(&mut runtime);
+        assert!(says(&runtime).contains("Codex is not installed in this dungeon."));
+        assert_eq!(launched(&runtime).len(), 1);
+    }
+
+    fn open_preview(runtime: &mut rune::Runtime<App>, port: &str, here: &str) {
+        runtime.click("run-more");
+        settle(runtime);
+        runtime.click("preview");
+        settle(runtime);
+        type_in(runtime, "preview-port", port);
+        type_in(runtime, "preview-here", here);
+        press(runtime, "run-go");
+        settle(runtime);
+    }
+
+    #[test]
+    fn a_web_app_is_previewed_on_this_computer() {
+        for (port, here, args, address) in [
+            (
+                "3000",
+                "",
+                "--dungeon=work tunnel 3000",
+                "http://127.0.0.1:3000",
+            ),
+            (
+                "3000",
+                "13000",
+                "--dungeon=work tunnel 3000 --local-port=13000",
+                "http://127.0.0.1:13000",
+            ),
+        ] {
+            let mut runtime = runtime(app(Fake::new()));
+            open_preview(&mut runtime, port, here);
+            assert_eq!(opened(&runtime)[0].0, args);
+            assert!(says(&runtime).contains(address));
+            press(&mut runtime, "preview-browse");
+            assert_eq!(runtime.take_url_requests(), [address]);
+        }
+        for (port, here) in [("", ""), ("0", ""), ("70000", ""), ("3000", "x")] {
+            let mut runtime = runtime(app(Fake::new()));
+            open_preview(&mut runtime, port, here);
+            assert!(
+                says(&runtime).contains("A port is a number"),
+                "{port} {here}"
+            );
+            assert!(opened(&runtime).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_dungeon_that_is_stopped_has_nothing_to_preview() {
+        let mut runtime = runtime(app(Fake::new()));
+        choose(&mut runtime, "scratch");
+        runtime.click("run-more");
+        settle(&mut runtime);
+        runtime.click("preview");
+        settle(&mut runtime);
+        assert!(runtime.find("run-form").is_none());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_folder_or_a_copy_opens_in_vs_code_on_this_computer() {
+        let why = Reply::Error("VS Code's `code` command is not on PATH".into());
+        let mut missing = runtime(app(Fake::new().on("code", vec![why], 1)));
+        pick(&mut missing, 0, "in-code");
+        assert!(says(&missing).contains("command is not on PATH"));
+        let mut runtime = runtime(app(Fake::new()));
+        pick(&mut runtime, 0, "in-code");
+        assert!(says(&runtime).contains("set it up once: see Connect"));
+        pick(&mut runtime, 1, "in-code");
+        let wanted = [
+            "--dungeon=work code -- /home/me/src/app",
+            "--dungeon=work code -- /workspace/trial",
+        ];
+        assert_eq!(changes(&runtime), wanted);
+    }
+
+    #[test]
+    fn what_opens_only_on_this_computer_is_not_offered_for_another() {
+        let mut runtime = runtime(app(Fake::new()));
+        runtime.update(|app, _| {
+            let host = crate::computers::Host::new("box").unwrap();
+            app.computers.add(host).unwrap();
+        });
+        settle(&mut runtime);
+        runtime.click("more-0");
+        settle(&mut runtime);
+        assert!(runtime.find("run-here").is_some() && runtime.find("in-code").is_none());
+        runtime.update(|app, _| app.dungeons.page.menu = None);
+        settle(&mut runtime);
+        runtime.click("run-more");
+        settle(&mut runtime);
+        assert!(runtime.find("run").is_some() && runtime.find("preview").is_none());
+    }
+
+    #[test]
     fn a_folder_that_did_not_get_shared_stays_typed() {
         let fails = vec![Reply::Error("no such folder".into())];
         let mut runtime = runtime(app(Fake::new().on("share", fails, 1)));
-        runtime.update(|app, _| app.dungeons.page.form = form("/srv/typo", 0));
+        runtime.update(|app, _| app.dungeons.page.form = form("/srv/typo", Access::Edit));
         settle(&mut runtime);
         runtime.click("share-go");
         settle(&mut runtime);
@@ -861,11 +1278,11 @@ mod tests {
         let ask = vec![Reply::Ask(Kind::Confirm, "share it")];
         let mut runtime = runtime(app(Fake::new().on("share", ask, 0)));
         pick(&mut runtime, 0, "access");
-        assert!(says(&runtime).contains("Let agents only read ~/src/app?"));
+        assert!(says(&runtime).contains("Let agents only read ~/src/app in"));
         runtime.click("question-agree");
         settle(&mut runtime);
         pick(&mut runtime, 2, "access");
-        assert!(says(&runtime).contains("Let agents edit ~/src/docs?"));
+        assert!(says(&runtime).contains("Let agents edit ~/src/docs in"));
         let wanted = [
             "--dungeon=work share --read-only -- /home/me/src/app",
             "--dungeon=work share -- /home/me/src/docs",
@@ -906,7 +1323,7 @@ mod tests {
         runtime.click("changes-1");
         settle(&mut runtime);
         assert_eq!(runtime.state.fake().count("--dungeon=work diff -- -y"), 1);
-        assert!(says(&runtime).contains("M    src/main.rs"));
+        assert!(says(&runtime).contains("1 file changed | Apply changes…"));
         runtime.click("changes-apply");
         settle(&mut runtime);
         // What it says at the end matters.
@@ -948,7 +1365,7 @@ mod tests {
     fn a_shared_folder_is_not_offered_to_be_copied() {
         let mut runtime = runtime(app(Fake::new()));
         runtime.update(|app, _| {
-            app.dungeons.page.form = form("/home/me/src/docs/more", 2);
+            app.dungeons.page.form = form("/home/me/src/docs/more", Access::Copy);
         });
         settle(&mut runtime);
         press(&mut runtime, "share-go");
@@ -973,7 +1390,7 @@ mod tests {
         let mut runtime = runtime(app(Fake::new()));
         open(&mut runtime, Tab::Agents);
         let shown = says(&runtime);
-        assert!(shown.contains("Version 2.1.358, not signed in"), "{shown}");
+        assert!(shown.contains("Not signed in, version 2.1.358"), "{shown}");
         press(&mut runtime, "login-claude");
         assert_eq!(opened(&runtime)[0].0, "--dungeon=work login claude");
         let read = "--dungeon=work status --json";
@@ -986,6 +1403,221 @@ mod tests {
         press(&mut runtime, "install-codex");
         settle(&mut runtime);
         assert_eq!(changes(&runtime), ["--dungeon=work update agent codex"]);
+    }
+
+    /// Choose `item` from the menu of `id`.
+    fn choose_from(runtime: &mut rune::Runtime<App>, id: &str, item: &str) {
+        press(runtime, &format!("more-{id}"));
+        settle(runtime);
+        runtime.click(item);
+        settle(runtime);
+    }
+
+    #[test]
+    fn an_agent_can_be_updated_and_signed_in_again_or_without_a_code() {
+        let codex = STATUS.replace(
+            "\"selected\":false,\"installed\":false",
+            "\"selected\":true,\"installed\":true",
+        );
+        let codex = codex.replace("\"signed_in\":false", "\"signed_in\":true");
+        let mut runtime = runtime(app(Fake::new().answers("work status", &codex)));
+        open(&mut runtime, Tab::Agents);
+        // Who is signed in is not asked to do it.
+        assert!(runtime.find("login-claude").is_none());
+        choose_from(&mut runtime, "agent-claude", "login-again");
+        choose_from(&mut runtime, "agent-codex", "login-browser");
+        let opened: Vec<String> = opened(&runtime).into_iter().map(|(args, _)| args).collect();
+        let wanted = [
+            "--dungeon=work login claude",
+            "--dungeon=work login codex --browser",
+        ];
+        assert_eq!(opened, wanted);
+        choose_from(&mut runtime, "agent-codex", "update-agent");
+        assert_eq!(changes(&runtime), ["--dungeon=work update agent codex"]);
+        assert!(says(&runtime).contains("Codex is up to date."));
+    }
+
+    #[test]
+    fn opencode_settings_are_chosen_by_name_and_dungeon_asks() {
+        let review = vec![
+            Reply::Line("Agents can read everything listed here.".into()),
+            Reply::Ask(Kind::Confirm, "copy these settings"),
+            Reply::Line("An agent is still working:".into()),
+            Reply::Ask(Kind::Loss, "stop it and restart the dungeon"),
+        ];
+        let mut runtime = runtime(app(Fake::new().on("import", review, 0)));
+        open(&mut runtime, Tab::Agents);
+        press(&mut runtime, "opencode-copy");
+        settle(&mut runtime);
+        // It follows, so what is new is ticked too, but never what has to be asked for.
+        press(&mut runtime, "opencode-plugins");
+        press(&mut runtime, "opencode-agents");
+        settle(&mut runtime);
+        press(&mut runtime, "opencode-go");
+        settle(&mut runtime);
+        let args = "--dungeon=work import opencode -- AGENTS.md commands plugins";
+        assert_eq!(changes(&runtime), [args]);
+        assert!(says(&runtime).contains("Agents can read everything listed here."));
+        runtime.click("question-agree");
+        settle(&mut runtime);
+        assert!(says(&runtime).contains("An agent is still working:"));
+        assert!(runtime.find("opencode-go").is_some());
+        runtime.click("question-agree");
+        settle(&mut runtime);
+        assert!(runtime.find("opencode-go").is_none());
+        assert!(says(&runtime).contains("Copied your OpenCode settings."));
+    }
+
+    #[test]
+    fn the_copy_of_opencode_settings_is_removed_only_after_a_question() {
+        let mut runtime = runtime(app(Fake::new()));
+        open(&mut runtime, Tab::Agents);
+        press(&mut runtime, "more-opencode");
+        settle(&mut runtime);
+        // It follows already.
+        assert!(runtime.find("opencode-follow").is_none());
+        runtime.click("opencode-remove");
+        settle(&mut runtime);
+        assert_eq!(changes(&runtime), [""; 0]);
+        runtime.click("question-agree");
+        settle(&mut runtime);
+        let args = "--dungeon=work import opencode --remove";
+        assert_eq!(changes(&runtime), [args]);
+    }
+
+    #[test]
+    fn a_copy_that_is_kept_can_follow_again_in_a_terminal() {
+        let kept = STATUS.replace("\"mode\":\"follow\"", "\"mode\":\"copy\"");
+        let mut runtime = runtime(app(Fake::new().answers("work status", &kept)));
+        open(&mut runtime, Tab::Agents);
+        assert!(says(&runtime).contains("It stays as it is when yours change."));
+        choose_from(&mut runtime, "opencode", "opencode-follow");
+        let args = "--dungeon=work --agent=opencode --config=follow";
+        assert_eq!(opened(&runtime)[0].0, args);
+    }
+
+    #[test]
+    fn opencode_settings_are_offered_only_where_dungeon_can_copy_them() {
+        let now =
+            "\"available\":[\"AGENTS.md\",\"opencode.json\",\"agents\",\"commands\",\"plugins\"]";
+        let shows = |status: &str| {
+            let mut runtime = runtime(app(Fake::new().answers("work status", status)));
+            open(&mut runtime, Tab::Agents);
+            runtime
+        };
+        assert!(STATUS.contains(now));
+        // One before this was known: it takes the usual ones.
+        let mut old = shows(&STATUS.replace(now, "\"other\":1"));
+        press(&mut old, "opencode-copy");
+        settle(&mut old);
+        assert_eq!(changes(&old), ["--dungeon=work import opencode"]);
+        let none = shows(&STATUS.replace(now, "\"available\":[]"));
+        assert!(none.find("opencode-copy").is_none());
+        let shared = shows(&STATUS.replace("\"shared\":false", "\"shared\":true"));
+        assert!(says(&shared).contains("Your settings folder is shared"));
+        assert!(shared.find("opencode-copy").is_none() && shared.find("more-opencode").is_none());
+        let without = STATUS.replacen(
+            "\"selected\":true,\"installed\":true",
+            "\"selected\":false,\"installed\":false",
+            1,
+        );
+        assert!(!says(&shows(&without)).contains("OpenCode settings"));
+    }
+
+    #[test]
+    fn ssh_values_and_the_configuration_are_there_to_copy() {
+        let config = "Host dungeon-work\n  Port 42022\n";
+        let mut runtime = runtime(app(Fake::new().answers("ssh-config", config)));
+        open(&mut runtime, Tab::Connect);
+        assert!(!says(&runtime).contains("42022"));
+        press(&mut runtime, "ssh-trigger");
+        settle(&mut runtime);
+        let shown = says(&runtime);
+        for value in [
+            "dungeon-work.desk",
+            "127.0.0.1",
+            "42022",
+            "SHA256:synthetic",
+        ] {
+            assert!(shown.contains(value), "{value}: {shown}");
+        }
+        if cfg!(windows) {
+            // Its `ssh` cannot use it.
+            assert!(runtime.find("ssh-config").is_none());
+            return;
+        }
+        press(&mut runtime, "ssh-config");
+        settle(&mut runtime);
+        assert_eq!(runtime.state.fake().count("--dungeon=work ssh-config"), 1);
+        assert!(says(&runtime).contains(config.trim_end()));
+        assert!(runtime.find("ssh-hosts").is_some());
+    }
+
+    /// The form for a key, with a file typed.
+    fn name_key(runtime: &mut rune::Runtime<App>, removes: bool, file: &str) {
+        runtime.update(|app, tx| ssh::ask_key(app, removes, tx));
+        settle(runtime);
+        runtime.paste(file);
+        settle(runtime);
+        press(runtime, "ssh-go");
+        settle(runtime);
+    }
+
+    #[test]
+    fn a_key_is_added_from_its_public_file_only() {
+        let mut runtime = runtime(app(Fake::new()));
+        open(&mut runtime, Tab::Connect);
+        press(&mut runtime, "ssh-trigger");
+        settle(&mut runtime);
+        press(&mut runtime, "key-add");
+        settle(&mut runtime);
+        assert!(says(&runtime).contains("Whoever has this key can use the dungeon's logins"));
+        for wrong in ["", "~/.ssh/id_ed25519", "id.pub"] {
+            name_key(&mut runtime, false, wrong);
+            assert!(runtime.find("ssh-wrong").is_some(), "{wrong}");
+        }
+        assert_eq!(changes(&runtime), [""; 0]);
+        name_key(&mut runtime, false, "/home/me/.ssh/id.pub");
+        let args = "--dungeon=work key --add /home/me/.ssh/id.pub";
+        assert_eq!(changes(&runtime), [args]);
+        assert!(says(&runtime).contains("This key can connect now."));
+        assert!(runtime.find("ssh-go").is_none());
+    }
+
+    #[test]
+    fn taking_access_away_is_asked_first_because_dungeon_does_not() {
+        let keys = STATUS.replace("\"extra_keys\":0", "\"extra_keys\":2");
+        let said = Reply::Line("Key SHA256:synthetic was not allowed.".into());
+        let fake = Fake::new().answers("work status", &keys);
+        let mut runtime = runtime(app(fake.on("--remove", vec![said], 0)));
+        open(&mut runtime, Tab::Connect);
+        press(&mut runtime, "ssh-trigger");
+        settle(&mut runtime);
+        let mut wanted = Vec::new();
+        for (item, args) in [
+            ("key-remove", "--remove /home/me/.ssh/id.pub"),
+            ("key-clear", "--clear-extra"),
+            ("key-rotate", "--rotate"),
+        ] {
+            choose_from(&mut runtime, "ssh-keys", item);
+            if item == "key-remove" {
+                name_key(&mut runtime, true, "/home/me/.ssh/id.pub");
+            }
+            assert_eq!(changes(&runtime), wanted, "{item}");
+            if item == "key-remove" {
+                let shown = says(&runtime);
+                assert!(shown.contains("Remove this key from “work”?"), "{shown}");
+                assert!(shown.contains("/home/me/.ssh/id.pub\n"), "{shown}");
+            }
+            runtime.click("question-agree");
+            settle(&mut runtime);
+            wanted.push(format!("--dungeon=work key {args}"));
+            assert_eq!(changes(&runtime), wanted);
+            if item == "key-remove" {
+                let said = "Key SHA256:synthetic was not allowed.";
+                assert!(says(&runtime).contains(said), "{}", says(&runtime));
+            }
+        }
     }
 
     #[test]
@@ -1018,27 +1650,154 @@ mod tests {
     #[test]
     fn details_check_for_problems_and_lead_to_the_settings() {
         // It fails when it finds one.
-        let found = Problem::Said("[failed] ssh is installed".into());
+        let found =
+            Problem::Said("-- This computer\n[failed] some changes wait\n    Restart it.".into());
         let mut runtime = runtime(app(Fake::new().refuses("doctor", found)));
         open(&mut runtime, Tab::Details);
         press(&mut runtime, "check");
         settle(&mut runtime);
         assert_eq!(runtime.state.fake().count("--dungeon=work doctor"), 1);
         let shown = says(&runtime);
-        assert!(shown.contains("[failed] ssh is installed"), "{shown}");
-        assert!(
-            shown.contains("dungeon-work.desk") && shown.contains("42022"),
-            "{shown}"
-        );
+        assert!(shown.contains("Some changes wait | Restart it."), "{shown}");
+        assert!(shown.contains("The internet | Allowed"), "{shown}");
         press(&mut runtime, "settings…");
         assert_eq!(runtime.state.screen, Screen::Settings);
     }
 
     #[test]
+    fn what_was_printed_before_a_command_goes_when_it_ends() {
+        let fake = Fake::new()
+            .answers("doctor", "-- This computer\n[ok] podman works\n")
+            .answers("ssh-config", "Host dungeon-work\n");
+        let mut runtime = runtime(app(fake));
+        open(&mut runtime, Tab::Connect);
+        press(&mut runtime, "ssh-trigger");
+        settle(&mut runtime);
+        runtime.update(|app, _| ssh::read_config(app, "work"));
+        settle(&mut runtime);
+        assert!(says(&runtime).contains("Host dungeon-work"));
+        open(&mut runtime, Tab::Details);
+        press(&mut runtime, "check");
+        settle(&mut runtime);
+        assert!(says(&runtime).contains("Podman works"));
+        runtime.update(|app, tx| restart(app, "work", tx));
+        settle(&mut runtime);
+        assert!(!says(&runtime).contains("Podman works"));
+        open(&mut runtime, Tab::Connect);
+        assert!(!says(&runtime).contains("Host dungeon-work"));
+    }
+
+    #[test]
+    fn enter_runs_nothing_while_a_command_changes_the_dungeon() {
+        let mut runtime = runtime(app(Fake::new().on("reload", vec![Reply::Hang], 0)));
+        pick(&mut runtime, 0, "run-here");
+        type_in(&mut runtime, "run-command", "npm test");
+        runtime.update(|app, tx| restart(app, "work", tx));
+        settle(&mut runtime);
+        runtime.key(rune::Key::Enter.into());
+        settle(&mut runtime);
+        assert!(opened(&runtime).is_empty());
+        assert!(runtime.find("run-go").is_some());
+    }
+
+    #[test]
+    fn keys_of_another_computer_are_told_apart_from_those_of_this_one() {
+        let keys = STATUS.replace("\"extra_keys\":0", "\"extra_keys\":1");
+        let mut runtime = runtime(app(Fake::new().answers("work status", &keys)));
+        runtime.update(|app, _| {
+            let host = crate::computers::Host::new("box").unwrap();
+            app.computers.add(host).unwrap();
+        });
+        settle(&mut runtime);
+        open(&mut runtime, Tab::Connect);
+        press(&mut runtime, "ssh-trigger");
+        settle(&mut runtime);
+        press(&mut runtime, "key-add");
+        settle(&mut runtime);
+        let shown = says(&runtime);
+        assert!(shown.contains("Public key on box"), "{shown}");
+        assert!(shown.contains("use “From another computer”"), "{shown}");
+        choose_from(&mut runtime, "ssh-keys", "key-clear");
+        let shown = says(&runtime);
+        assert!(shown.contains("includes this computer"), "{shown}");
+        assert!(shown.contains("for apps on box."), "{shown}");
+    }
+
+    #[test]
+    fn a_late_answer_of_the_file_dialog_does_not_open_the_form_again() {
+        let mut runtime = runtime(app(Fake::new()));
+        open(&mut runtime, Tab::Connect);
+        press(&mut runtime, "ssh-trigger");
+        settle(&mut runtime);
+        let mut form = |close: bool| {
+            press(&mut runtime, "key-add");
+            settle(&mut runtime);
+            press(&mut runtime, "ssh-file-choose");
+            if close {
+                press(&mut runtime, "ssh-cancel");
+            }
+            let file = Some("/home/me/.ssh/id.pub".into());
+            runtime.resolve_file_dialog(file).unwrap();
+            settle(&mut runtime);
+            says(&runtime).contains("/home/me/.ssh/id.pub")
+        };
+        assert!(!form(true));
+        assert!(form(false));
+    }
+
+    #[test]
+    fn a_copy_without_changes_has_nothing_to_apply() {
+        let mut runtime = runtime(app(Fake::new().answers("diff", "")));
+        runtime.click("changes-1");
+        settle(&mut runtime);
+        assert!(says(&runtime).contains("No files changed"));
+        assert!(runtime.find("changes-apply").is_none());
+    }
+
+    #[test]
+    fn a_configuration_that_windows_cannot_use_is_not_offered() {
+        let file = "/home/me/.config/dungeon/envs/work/id_ed25519";
+        assert!(STATUS.contains(file));
+        let windows = STATUS.replace(file, r"C:\\Users\\Me\\.ssh\\dungeon\\default");
+        let mut runtime = runtime(app(Fake::new().answers("work status", &windows)));
+        open(&mut runtime, Tab::Connect);
+        press(&mut runtime, "ssh-trigger");
+        settle(&mut runtime);
+        assert!(says(&runtime).contains(r"C:\Users\Me\.ssh\dungeon\default"));
+        assert!(runtime.find("key-add").is_some() && runtime.find("ssh-config").is_none());
+    }
+
+    #[test]
+    fn an_open_form_has_the_only_main_button() {
+        let mut runtime = runtime(app(Fake::new()));
+        choose(&mut runtime, "scratch");
+        let asks = |app: &App| app.dungeons.page.asks(selected(app).unwrap());
+        assert!(!asks(&runtime.state));
+        runtime.click("run-more");
+        settle(&mut runtime);
+        runtime.click("run");
+        settle(&mut runtime);
+        assert!(asks(&runtime.state));
+        open(&mut runtime, Tab::Connect);
+        assert!(!asks(&runtime.state));
+    }
+
+    #[test]
     fn limits_that_are_not_in_effect_are_told_first() {
         let status = STATUS.replace("\"in_effect\":true", "\"in_effect\":false");
-        let runtime = runtime(app(Fake::new().answers("work status", &status)));
-        assert!(runtime.find("limits-warning").is_some());
+        let calm = LIST.replacen("\"restart_needed\":true", "\"restart_needed\":false", 1);
+        for list in [LIST, &calm] {
+            let fake = Fake::new().lists(Ok(list)).answers("work status", &status);
+            let mut runtime = runtime(app(fake));
+            let shown = says(&runtime);
+            assert!(shown.contains("Some limits are not in effect"), "{shown}");
+            // One notice and one button, with what waits if something does.
+            assert!(!shown.contains("Changes are waiting"), "{shown}");
+            assert_eq!(shown.contains("The safe copy trial is added"), list == LIST);
+            assert!(shown.contains("A restart stops running agents and shells"));
+            runtime.click("restart");
+            assert_eq!(changes(&runtime), ["--dungeon=work reload"]);
+        }
     }
 
     #[test]

@@ -46,8 +46,9 @@ does not apply.
 | Tab completion | Bash and Zsh; fish on Ubuntu 26.04 | – | 2026-12-27, PowerShell 5.1 |
 | Comes back without anyone starting it | Podman 4.9.3 system, 2026-12-27 | Docker service restart, 2026-12-27 | `wsl --terminate`, then the sign-in command, 2026-12-23 |
 | Stays online for days | 5 days, 2026-12-28 | No | 2 days 20 hours, 2026-12-26 |
-| Desktop app, a dungeon's whole life (`gui/src/live.rs`): create, share, safe copy, settings, restart, delete | 2027-01-01, here and over SSH to the same computer | No | No |
-| Desktop app in a window: installed with `install-local.sh --gui`, opens a shell in kitty | 2027-01-01, under Xvfb | – | No; on macOS neither |
+| `usage`: processor time, memory, processes and disk space (`scripts/live-check.sh`) | In CI | In CI | No |
+| Desktop app, a dungeon's whole life (`gui/src/live.rs`): create, share, safe copy, settings, restart, delete | 2027-01-01, here and over SSH to the same computer | 2027-01-01, also SSH keys, OpenCode settings, disk space and the check for problems | No |
+| Desktop app in a window: installed with `install-local.sh --gui`, opens a shell in kitty | 2027-01-01, only under Xvfb | – | No |
 | `destroy` leaves nothing behind | 2026-12-28 | 2026-12-27 | No |
 
 ### Reaching a dungeon from another computer
@@ -74,6 +75,7 @@ every row has tried both.
 
 ## Not tried anywhere
 
+- The desktop app in a window on a real desktop: Fedora, macOS or Windows.
 - Whether a completed sign-in survives `reload` and `update`; completing one for OpenCode or Codex.
 - `keep_running` with a signed-in Claude Code or Codex, and logging out of the computer with it on.
 - Restarting a physical computer, and signing in to Windows after a restart.

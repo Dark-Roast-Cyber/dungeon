@@ -24,8 +24,8 @@ const PROGRAM: &str = if cfg!(windows) {
 } else {
     "dungeon"
 };
-/// `list` waits up to 20 seconds for each engine.
-const READ_LIMIT: Duration = Duration::from_secs(60);
+/// `list` waits up to 20 seconds for each engine, and `usage --disk` measures for a minute.
+const READ_LIMIT: Duration = Duration::from_secs(90);
 /// What is read of a command that only reads. More is cut off and told.
 const MAX_OUTPUT: u64 = 16 * 1024 * 1024;
 const MAX_LINE: u64 = 64 * 1024;
@@ -278,6 +278,7 @@ impl Cli {
                 program: program.clone(),
                 args: args.iter().map(Into::into).collect(),
                 folder: folder.map_or(home, Path::to_path_buf),
+                stays: false,
             },
             Self::Other { ssh, host } => {
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -289,6 +290,7 @@ impl Cli {
                         .map(Into::into)
                         .into(),
                     folder: home,
+                    stays: false,
                 }
             }
             #[cfg(any(test, feature = "tooling"))]
