@@ -570,7 +570,7 @@ pub fn scene(app: &mut App, scene: Scene) {
         Scene::Nothing => current(),
         Scene::Errors => unreachable_sites(),
         Scene::OldApp => VERSIONS
-            .replace("\"0.4.4\"", "\"0.5.0\"")
+            .replace(&format!("\"{OWN_VERSION}\""), "\"99.1.0\"")
             .replacen("true", "false", 1),
     };
     show(app, Fake::new().answers("update --check", &json));
@@ -579,14 +579,14 @@ pub fn scene(app: &mut App, scene: Scene) {
     if let Scene::OldApp = scene {
         // After the answer, which would clear it.
         app.ui()
-            .send(|app, _| app.updates.replaced = Some("0.5.0".into()));
+            .send(|app, _| app.updates.replaced = Some("99.1.0".into()));
     }
 }
 
 /// Everything is the newest.
 #[cfg(any(test, feature = "tooling"))]
 fn current() -> String {
-    let json = crate::fake::VERSIONS.replace("0.5.0", OWN_VERSION);
+    let json = crate::fake::VERSIONS.replace("99.1.0", OWN_VERSION);
     let json = json.replace("2.6.7", "2.7.0");
     let json = json.replace("\"available\":true", "\"available\":false");
     json.replace("\"restart_needed\":true", "\"restart_needed\":false")
@@ -601,8 +601,8 @@ fn unreachable_sites() -> String {
         )
     };
     let json = crate::fake::VERSIONS
-        .replace("\"newest\":\"0.5.0\",\"available\":true", "\"newest\":null,\"available\":null")
-        .replace("v0.5.0\",\"error\":null", &format!("v0.5.0\",{}", error("GitHub")))
+        .replace("\"newest\":\"99.1.0\",\"available\":true", "\"newest\":null,\"available\":null")
+        .replace("v99.1.0\",\"error\":null", &format!("v99.1.0\",{}", error("GitHub")))
         .replace("\"available\":true", "\"available\":null")
         .replace("\"available\":false", "\"available\":null")
         .replace(
@@ -692,7 +692,7 @@ mod tests {
         let mut runtime = open(Fake::new());
         let shown = says(&runtime);
         for words in [
-            "0.5.0 is available",
+            "99.1.0 is available",
             "OpenCode 2.6.7 \u{2192} 2.7.0",
             "Claude Code 2.1.358, the newest",
             "only while it runs",
@@ -743,7 +743,7 @@ mod tests {
     fn whats_new_opens_only_dungeons_own_page() {
         let mut runtime = open(Fake::new());
         press(&mut runtime, "whats-new");
-        let wanted = format!("{NOTES}tag/v0.5.0");
+        let wanted = format!("{NOTES}tag/v99.1.0");
         assert_eq!(runtime.take_url_requests(), [wanted]);
         let elsewhere = VERSIONS.replace("https://github.com/", "https://github.com.evil/");
         let runtime = open(Fake::new().answers(CHECK, &elsewhere));
@@ -758,7 +758,7 @@ mod tests {
         let mut runtime = open(Fake::new().answers(CHECK, &source));
         let shown = says(&runtime);
         assert!(
-            shown.contains("Built from source. The newest release is 0.5.0."),
+            shown.contains("Built from source. The newest release is 99.1.0."),
             "{shown}"
         );
         assert!(shown.contains("Rebuild from your checkout"), "{shown}");
@@ -822,8 +822,8 @@ mod tests {
     #[test]
     fn an_app_of_another_version_says_so_and_restarts_once_it_is_replaced() {
         let newer = VERSIONS.replace(
-            "\"installed\":\"0.4.4\",\"newest\":\"0.5.0\",\"available\":true",
-            "\"installed\":\"0.5.0\",\"newest\":\"0.5.0\",\"available\":false",
+            &format!("\"installed\":\"{OWN_VERSION}\",\"newest\":\"99.1.0\",\"available\":true"),
+            "\"installed\":\"99.1.0\",\"newest\":\"99.1.0\",\"available\":false",
         );
         let hang = Fake::new()
             .answers(CHECK, &newer)
@@ -831,7 +831,7 @@ mod tests {
         let mut runtime = open(hang);
         assert!(says(&runtime).contains("made for each other at the same version"));
         assert!(runtime.find("restart-app").is_none());
-        runtime.update(|app, _| app.updates.replaced = Some("0.5.0".into()));
+        runtime.update(|app, _| app.updates.replaced = Some("99.1.0".into()));
         settle(&mut runtime);
         assert!(runtime.find("restart-app").is_some());
         // Not while something works.

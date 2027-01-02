@@ -4,7 +4,7 @@
 [package]
 name = "dungeon-gui"
 # The same as Dungeon's: they are released together.
-version = "0.4.4"
+version = "0.5.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "Optional desktop app that runs the dungeon command"
