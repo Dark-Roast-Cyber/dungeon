@@ -148,7 +148,7 @@ d reload --yes < /dev/null
 d exec -- sh -c 'cd ~/.config/opencode && grep -qx mine AGENTS.md agents/one.md &&
     ! (: > AGENTS.md) 2>/dev/null && ! (: > agents/two.md) 2>/dev/null' < /dev/null ||
     fail "the copied OpenCode settings"
-d import opencode --remove --yes < /dev/null
+d import opencode --remove < /dev/null
 d reload --yes < /dev/null
 d exec -- sh -c 'cd ~/.config/opencode && echo own > AGENTS.md && echo own > agents/one.md' < /dev/null ||
     fail "the guest cannot write its own OpenCode settings"
