@@ -981,6 +981,8 @@ mod tests {
         assert_eq!(launch.args, wanted);
         assert!(launch.stays && launch.folder.ends_with("src/docs"));
         assert!(runtime.find("run-go").is_none());
+        // Another Enter must not press what is beside it.
+        assert_eq!(key_of_focus(&runtime).as_deref(), Some("run-more"));
         // In no folder, and an agent that is not there.
         runtime.click("run-more");
         settle(&mut runtime);

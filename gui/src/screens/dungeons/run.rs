@@ -93,7 +93,7 @@ pub fn open_in_code(app: &mut App, name: &str, folder: &Folder, shown: &str, tx:
 
 /// The dungeon's shell reads what was typed, so that it means what it does in a terminal:
 /// quotes, pipes and all.
-fn run(app: &mut App, name: &str) {
+fn run(app: &mut App, name: &str, tx: &mut Tx) {
     let Some(dungeon) = app.list.iter().find(|dungeon| dungeon.name == name) else {
         return;
     };
@@ -122,10 +122,16 @@ fn run(app: &mut App, name: &str) {
     let dungeon = format!("--dungeon={name}");
     let args = [&dungeon, "exec", "--", "sh", "-c", &typed].map(ToString::to_string);
     app.terminal_to_read(&args, place.as_deref());
-    app.dungeons.page.run = Form::default();
+    close(app, tx);
 }
 
-fn preview(app: &mut App, name: &str) {
+/// Put the focus where the form was opened: what is next to it can be "Apply changes…".
+fn close(app: &mut App, tx: &mut Tx) {
+    app.dungeons.page.run = Form::default();
+    tx.focus("run-more", true);
+}
+
+fn preview(app: &mut App, name: &str, _: &mut Tx) {
     let form = &mut app.dungeons.page.run;
     let port = |typed: &TextEdit| typed.text.trim().parse().ok().filter(|port| *port != 0);
     let inside: Option<u16> = port(&form.port);
@@ -186,27 +192,24 @@ pub fn view(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool) -> Option<El> {
     if let Some(wrong) = &form.wrong {
         parts.push(ui::banner(k, "That does not work", wrong, []).key("run-wrong"));
     }
-    let (close, go) = match (form.what?, form.opened) {
+    let (label, go) = match (form.what?, form.opened) {
         (What::Command, _) => ("Cancel", go(k, dungeon, "Run", busy, run)),
         (_, None) => ("Cancel", go(k, dungeon, "Start", busy, preview)),
         (_, Some(port)) => ("Close", browse(k, port)),
     };
-    let close = ui::button(close, Look::Plain).on_press(|app: &mut App, tx: &mut Tx| {
-        app.dungeons.page.run = Form::default();
-        tx.focus("run-more", true);
-    });
+    let close = ui::button(label, Look::Plain).on_press(close);
     let buttons = row().w_full().justify_end().gap(NEAR);
     parts.push(buttons.child(close.build(k).key("run-close")).child(go));
     Some(ui::block(parts).key("run-form"))
 }
 
-type Press = fn(&mut App, &str);
+type Press = fn(&mut App, &str, &mut Tx);
 
 fn go(k: &Kit, dungeon: &Dungeon, label: &str, busy: bool, press: Press) -> El {
     let name = dungeon.name.clone();
     let go = ui::button(label, Look::Main).disabled(busy);
     let go = go.help("In a terminal");
-    let go = go.on_press(move |app: &mut App, _: &mut Tx| press(app, &name));
+    let go = go.on_press(move |app: &mut App, tx: &mut Tx| press(app, &name, tx));
     go.build(k).key("run-go")
 }
 
@@ -241,7 +244,7 @@ fn field(
     let name = dungeon.name.clone();
     let input = TextInput::new(typed).label(label).placeholder(hint);
     let input = input.width(None).on_edit(access);
-    let input = input.on_submit(move |app: &mut App, _: &mut Tx| press(app, &name));
+    let input = input.on_submit(move |app: &mut App, tx: &mut Tx| press(app, &name, tx));
     col().w_full().child(input.build(k).key(key.to_owned()))
 }
 
@@ -305,5 +308,5 @@ fn ports(k: &Kit, dungeon: &Dungeon, form: &Form) -> Vec<El> {
 pub fn scene(app: &mut App, name: &str, tx: &mut Tx) {
     ask_port(app, tx);
     app.dungeons.page.run.port = TextEdit::new("3000");
-    preview(app, name);
+    preview(app, name, tx);
 }
