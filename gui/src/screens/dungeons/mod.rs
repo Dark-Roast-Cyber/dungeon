@@ -200,7 +200,7 @@ fn task(name: &str, args: &[&str], verb: [&str; 3]) -> Task {
     Task {
         about: name.into(),
         args: args.iter().map(ToString::to_string).collect(),
-        asks: format!("{ask} {name}?"),
+        asks: format!("{ask} \u{201c}{name}\u{201d}?"),
         doing: format!("{doing} {name}"),
         done: format!("{done} {name}."),
     }
@@ -340,12 +340,13 @@ fn detail(app: &App, k: &Kit, dungeon: &Dungeon, mut parts: Vec<El>, layer: &mut
     let busy = job::is_working(app, name);
     let page = &app.dungeons.page;
     if let Some(problem) = &app.unreadable {
-        let (title, about) = super::computers::explain(problem);
+        let title = super::computers::title(app, problem);
+        let (_, about) = super::computers::explain(problem);
         let about = format!("{about}\nWhat you see here may be out of date.");
         let again = ui::button("Try again", Look::Plain);
         let again = again.on_press(|app: &mut App, _: &mut Tx| app.try_again());
         let again = again.build(k).key("try-again");
-        parts.push(ui::banner(k, title, &about, [again]).key("unreadable"));
+        parts.push(ui::banner(k, &title, &about, [again]).key("unreadable"));
     }
     parts.extend(job::panel(app, k, name));
     if let Some(error) = &dungeon.error {
@@ -815,7 +816,7 @@ mod tests {
         open(&mut runtime, Tab::Details);
         press(&mut runtime, "delete");
         settle(&mut runtime);
-        assert!(says(&runtime).contains("Delete work?"));
+        assert!(says(&runtime).contains("Delete \u{201c}work\u{201d} on this computer?"));
         assert!(says(&runtime).contains("Delete it"));
         let others = LIST.replacen("\"work\"", "\"other\"", 1);
         runtime.state.fake().set_list(Ok(&others));
@@ -1142,11 +1143,11 @@ mod tests {
         let ask = vec![Reply::Ask(Kind::Confirm, "share it")];
         let mut runtime = runtime(app(Fake::new().on("share", ask, 0)));
         pick(&mut runtime, 0, "access");
-        assert!(says(&runtime).contains("Let agents only read ~/src/app?"));
+        assert!(says(&runtime).contains("Let agents only read ~/src/app in"));
         runtime.click("question-agree");
         settle(&mut runtime);
         pick(&mut runtime, 2, "access");
-        assert!(says(&runtime).contains("Let agents edit ~/src/docs?"));
+        assert!(says(&runtime).contains("Let agents edit ~/src/docs in"));
         let wanted = [
             "--dungeon=work share --read-only -- /home/me/src/app",
             "--dungeon=work share -- /home/me/src/docs",

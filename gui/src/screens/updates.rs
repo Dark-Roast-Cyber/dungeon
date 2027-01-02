@@ -16,7 +16,7 @@ use serde::Deserialize;
 use crate::app::App;
 use crate::cli::Problem;
 use crate::dungeon;
-use crate::job::{self, GENERAL, Task};
+use crate::job::{self, Task, UPDATE};
 use crate::look::{GAP, HAIR, NEAR, ROW};
 use crate::ui::{self, Confirm, Look};
 
@@ -221,7 +221,7 @@ fn update_own(app: &mut App, is_source: bool, tx: &mut Tx) {
         ("Update Dungeon?", "Updating Dungeon", "Updated Dungeon.")
     };
     let task = Task {
-        about: GENERAL.into(),
+        about: UPDATE.into(),
         args: ["update", "self"].map(String::from).into(),
         asks: ask.into(),
         doing: doing.into(),
@@ -237,7 +237,7 @@ fn update_agents(app: &mut App, name: &str, agents: &[String], tx: &mut Tx) {
     let task = Task {
         about: name.into(),
         args: words.into_iter().chain(agents.iter().cloned()).collect(),
-        asks: format!("Update {called} in {name}?"),
+        asks: format!("Update {called} in \u{201c}{name}\u{201d}?"),
         doing: format!("Updating {called} in {name}"),
         done: format!("Updated {called} in {name}."),
     };
@@ -248,7 +248,7 @@ fn update_all(app: &mut App, name: &str, tx: &mut Tx) {
     let task = Task {
         about: name.into(),
         args: vec!["update".into()],
-        asks: format!("Update and restart {name}?"),
+        asks: format!("Update and restart \u{201c}{name}\u{201d}?"),
         doing: format!("Updating everything in {name}"),
         done: format!("Updated and restarted {name}."),
     };
@@ -261,12 +261,12 @@ fn update_system(app: &mut App, name: &str) {
     let task = Task {
         about: name.into(),
         args: ["update", "system"].map(String::from).into(),
-        asks: format!("Update the system image of {name} and restart it?"),
+        asks: format!("Update the system image of \u{201c}{name}\u{201d} and restart it?"),
         doing: format!("Updating the system image of {name}"),
         done: format!("Updated the system image of {name} and restarted it."),
     };
     app.confirm = Some(Confirm {
-        title: format!("Update the system image of {name}?"),
+        title: format!("Update the system image of \u{201c}{name}\u{201d}?"),
         about: "This takes minutes and restarts the dungeon. Changes that wait for a restart \
                 apply too: to see them first, cancel and restart the dungeon."
             .into(),
@@ -330,9 +330,8 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         }
     }
     // Also without an answer: an update can be what made the last check fail.
-    parts.extend(
-        job::panel(app, k, GENERAL).map(|panel| col().w_full().child(panel).key("own-job")),
-    );
+    parts
+        .extend(job::panel(app, k, UPDATE).map(|panel| col().w_full().child(panel).key("own-job")));
     if let Some(found) = &state.found {
         parts.push(own(app, k, &found.own));
         if !found.dungeons.is_empty() {
@@ -371,7 +370,7 @@ fn own(app: &App, k: &Kit, own: &Own) -> El {
             true => ("Rebuild from your checkout", Look::Plain),
             false => ("Update", Look::Main),
         };
-        let update = ui::button(label, look).disabled(job::is_working(app, GENERAL));
+        let update = ui::button(label, look).disabled(job::is_working(app, UPDATE));
         let update = update.on_press(move |app: &mut App, tx: &mut Tx| {
             update_own(app, is_source, tx);
         });
@@ -851,10 +850,10 @@ mod tests {
             Reply::Error("cancelled; the dungeon keeps running as before".into()),
         ];
         for (what, title) in [
-            ("update-all", "Update and restart scratch?"),
+            ("update-all", "Update and restart \u{201c}scratch\u{201d}"),
             (
                 "update-system",
-                "Update the system image of scratch and restart it?",
+                "Update the system image of \u{201c}scratch\u{201d} and restart it",
             ),
         ] {
             let mut runtime = open(Fake::new().on("update", script.clone(), 0));

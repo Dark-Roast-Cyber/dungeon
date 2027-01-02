@@ -16,8 +16,16 @@ use crate::kept::Kept;
 use crate::look::{HAIR, INSET, NEAR, TIGHT};
 use crate::ui::{self, Look};
 
-/// A job that is not about one dungeon.
-pub const GENERAL: &str = "";
+/// What a job can be about besides a dungeon, whose name never has a slash. The screen that
+/// starts one shows its panel. Only one of them runs at a time.
+pub const UPDATE: &str = "/update";
+pub const BOOT: &str = "/boot";
+pub const COMPLETION: &str = "/completion";
+
+fn is_general(about: &str) -> bool {
+    about.starts_with('/')
+}
+
 /// Bytes of an answer that are kept for [`Then::run`].
 const MAX_ANSWER: usize = 256 * 1024;
 
@@ -27,11 +35,12 @@ const BAR: f32 = 4.0;
 /// A command to run, and how to call it.
 #[derive(Clone)]
 pub struct Task {
-    /// The dungeon, or [`GENERAL`].
+    /// The dungeon, or one of [`UPDATE`] and its neighbours.
     pub about: String,
     /// After `dungeon --dungeon=NAME`. Never with `--yes`.
     pub args: Vec<String>,
-    /// "Restart work?", above Dungeon's explanation.
+    /// "Restart “work”?": a verb first, and the dungeon in these quotes if it is named. It is
+    /// the title above Dungeon's explanation, and of a failure: "Could not restart “work”".
     pub asks: String,
     /// "Restarting work"
     pub doing: String,
@@ -42,7 +51,7 @@ pub struct Task {
 /// Commands that belong together, each run once the one before has succeeded. The first that
 /// fails or is refused stops them, and the user can go on from there.
 pub struct Sequence {
-    /// The dungeon, or [`GENERAL`].
+    /// The dungeon, or one of [`UPDATE`] and its neighbours.
     pub about: String,
     pub steps: Vec<Step>,
     /// "work is ready", once all are done.
@@ -148,7 +157,7 @@ impl Jobs {
     pub fn listed(&mut self, computer: &Computer, dungeons: &[Dungeon]) {
         self.all.retain(|(on, about), job| {
             on != computer
-                || about == GENERAL
+                || is_general(about)
                 || matches!(job.state, State::Working | State::Failed(_))
                 || dungeons.iter().any(|dungeon| dungeon.name == *about)
         });
@@ -167,8 +176,13 @@ pub fn of<'a>(app: &'a App, about: &str) -> Option<&'a Job> {
     app.jobs.on(app.computers.chosen()?, about)
 }
 
+/// Whether nothing else can be started about it now.
 pub fn is_working(app: &App, about: &str) -> bool {
-    of(app, about).is_some_and(|job| job.state == State::Working)
+    let works = |about: &&str| of(app, about).is_some_and(|job| job.state == State::Working);
+    match is_general(about) {
+        true => [UPDATE, BOOT, COMPLETION].iter().any(works),
+        false => works(&about),
+    }
 }
 
 /// How jobs failed whose dungeon is not listed, such as one that was not made or is only
@@ -180,7 +194,7 @@ pub fn without_page(app: &App, k: &Kit, except: Option<&str>) -> Vec<El> {
     let listed = |about: &str| app.list.iter().any(|dungeon| dungeon.name == about);
     let jobs = app.jobs.all.iter().filter(|((on, about), job)| {
         on == here
-            && about != GENERAL
+            && !is_general(about)
             && Some(about.as_str()) != except
             && matches!(job.state, State::Failed(_))
             && !listed(about)
@@ -275,7 +289,7 @@ fn run_step(app: &mut App, key: &Key, tx: &mut Tx) {
         return;
     };
     let mut args = Vec::new();
-    if key.1 != GENERAL {
+    if !is_general(&key.1) {
         args.push(format!("--dungeon={}", key.1));
     }
     args.extend(job.step().args.iter().cloned());
@@ -348,6 +362,13 @@ fn answer(app: &mut App, number: u64, yes: bool) {
     }
 }
 
+/// A line without the marker that Dungeon gives it in a terminal.
+fn plain(line: &str) -> &str {
+    let markers = ["warning: ", "note: "];
+    let rest = markers.iter().find_map(|marker| line.strip_prefix(marker));
+    rest.unwrap_or(line)
+}
+
 /// The numbers of "step 3/12  00:41", of an image that is being built.
 fn build_step(line: &str) -> Option<(u16, u16)> {
     let count = line.trim().strip_prefix("step ")?.split_whitespace().next();
@@ -366,11 +387,11 @@ impl Job {
         self.at + usize::from(self.state == State::Done)
     }
 
-    /// What it does, or "Step 2 of 4" above the list that says it.
-    fn heading(&self) -> String {
-        match self.steps.len() {
-            1 => self.step().doing.clone(),
-            all => format!("Step {} of {all}", self.at + 1),
+    /// What it says now.
+    fn now(&self) -> &str {
+        match self.question {
+            Some(_) => "Waiting for your answer",
+            None => plain(&self.progress),
         }
     }
 
@@ -448,7 +469,7 @@ pub fn panel(app: &App, k: &Kit, about: &str) -> Option<El> {
         let again = ui::button(label, Look::Plain);
         let again = again.on_press(move |app: &mut App, tx: &mut Tx| try_again(app, &name, tx));
         callout
-            .child(steps(k, job).py(TIGHT))
+            .child(steps(k, job, None).py(TIGHT))
             .action(again.build(k).key("job-again"))
     };
     // What it printed is not Dungeon's word: it can come from an agent or a build.
@@ -461,7 +482,7 @@ pub fn panel(app: &App, k: &Kit, about: &str) -> Option<El> {
         }
         callout
     };
-    let ended = |callout: Callout| callout.wrap_anywhere().on_close(close).build(k);
+    let ended = |callout: Callout| ui::notice(k, callout.wrap_anywhere().on_close(close));
     let panel = match &job.state {
         State::Working => working(k, job, about),
         State::Done => {
@@ -474,7 +495,8 @@ pub fn panel(app: &App, k: &Kit, about: &str) -> Option<El> {
             }
             if let Some(next) = &job.next {
                 let (args, folder) = (next.args.clone(), next.folder.clone());
-                let open = ui::button(&next.action, Look::Main);
+                // The dungeon's page has the main button: it opens the same.
+                let open = ui::button(&next.action, Look::Plain);
                 let open = open.on_press(move |app: &mut App, _: &mut Tx| {
                     app.terminal(&args, folder.as_deref());
                 });
@@ -489,13 +511,13 @@ pub fn panel(app: &App, k: &Kit, about: &str) -> Option<El> {
             ended(with_output(stopped(callout))).role("status")
         }
         State::Failed(problem) => {
-            let doing = lower(&job.step().doing);
             let (callout, title, told) = if job.did_something() {
-                let title = format!("This worked only in part: {doing}");
+                let title = format!("This worked only in part: {}", lower(&job.step().doing));
                 let told = "Dungeon left something as it was. The output says what.".into();
                 (Callout::warning(), title, told)
             } else {
-                let title = format!("This did not work: {doing}");
+                let wanted = lower(job.step().asks.trim_end_matches('?'));
+                let title = format!("Could not {wanted}");
                 (Callout::danger(), title, told(problem))
             };
             let callout = callout.title(ui::line(&title)).role("alert");
@@ -505,19 +527,20 @@ pub fn panel(app: &App, k: &Kit, about: &str) -> Option<El> {
     Some(panel.key("job"))
 }
 
-/// What is done, what is not, and what is at work between them. The icon says which, and words
-/// do for those who do not see it.
-fn steps(k: &Kit, job: &Job) -> El {
+/// What is done, what is not, and what is at work between them, for which there can be a row
+/// `now`. The icon says which, and words do for those who do not see it.
+fn steps(k: &Kit, job: &Job, mut now: Option<El>) -> El {
     let rows = job.steps.iter().enumerate().map(|(at, step)| {
         let is_here = at == job.at && job.state != State::Done;
+        if let Some(now) = now.take_if(|_| is_here) {
+            return now.key(format!("step-{at}"));
+        }
         let dot = || el().size(6.0, 6.0).radius(3.0);
         let icon = |icon, color| rune::icon(icon, 14.0).color(color);
         let doing = step.doing.as_str();
         let (mark, words, status) = if at < job.steps_done() {
             let done = step.done.trim_end_matches('.');
             (icon(&glyphs::CHECK, k.c.success.icon), done, "done")
-        } else if is_here && job.state == State::Working {
-            (dot().fill(k.c.text_base), doing, "now")
         } else if is_here && matches!(job.state, State::Failed(_)) {
             (icon(&glyphs::CLOSE, k.c.danger.icon), doing, "failed")
         } else {
@@ -560,20 +583,31 @@ pub fn told(problem: &Problem) -> String {
     }
 }
 
+/// What it does, for how long, and the rest of its steps around that.
 fn working(k: &Kit, job: &Job, about: &str) -> El {
-    let doing = text(ui::line(&job.heading())).font(k.ty.ui_medium);
-    let doing = doing.color(k.c.text_base).truncate();
-    let progress = ui::note(k, ui::line(&job.progress)).truncate();
+    let doing = ui::line(&job.step().doing);
+    let label = format!("{doing}: now");
+    let doing = text(doing).font(k.ty.ui_medium).color(k.c.text_base);
+    let doing = doing.truncate().label(label);
+    let progress = ui::note(k, ui::line(job.now())).truncate();
     let elapsed = ui::note(k, crate::cli::elapsed(job.started));
     let words = col().grow(1.0).min_w(0.0).gap(HAIR);
     let head = row()
         .w_full()
-        .gap(INSET)
+        .gap(NEAR)
         .center_y()
         .child(Loader::new().build(k))
         .child(words.child(doing).child(progress))
         .child(elapsed.font_features([(*b"tnum", 1)]))
         .child(details(k, job, about));
+    let bar = job.built.map(|(at, of)| {
+        // The step at work is not done yet.
+        let done = f32::from(at - 1) / f32::from(of);
+        let bar = Progress::new(Some(done)).height(BAR).color(k.c.bg_accent);
+        let bar = bar.track_color(k.c.border_weak);
+        bar.value_text(format!("Step {at} of {of}")).build(k)
+    });
+    let now = col().w_full().gap(NEAR).child(head).children(bar);
     let mut panel = col()
         .w_full()
         .padding(INSET)
@@ -581,17 +615,10 @@ fn working(k: &Kit, job: &Job, about: &str) -> El {
         .radius(k.radius.lg)
         .border(1.0, k.c.border_weak)
         .role("status")
-        .child(head);
-    if let Some((at, of)) = job.built {
-        // The step at work is not done yet.
-        let done = f32::from(at - 1) / f32::from(of);
-        let bar = Progress::new(Some(done)).height(BAR).color(k.c.bg_accent);
-        let bar = bar.track_color(k.c.border_weak);
-        panel = panel.child(bar.value_text(format!("Step {at} of {of}")).build(k));
-    }
-    if job.steps.len() > 1 {
-        panel = panel.child(steps(k, job));
-    }
+        .child(match job.steps.len() {
+            1 => now,
+            _ => steps(k, job, Some(now)),
+        });
     if job.details {
         panel = panel.child(log(k, &job.log));
     }
@@ -637,6 +664,22 @@ fn output(k: &Kit, job: &Job) -> El {
         .child(lines)
 }
 
+/// What is asked, with the dungeon and the computer that it is about: a question shows above
+/// every screen, also that of another computer.
+fn title(asks: &str, about: &str, computer: &Computer) -> String {
+    let asks = ui::line(asks.trim_end_matches('?'));
+    let name = format!("\u{201c}{}\u{201d}", ui::line(about));
+    let place = match computer {
+        Computer::Here => "this computer".into(),
+        other => other.to_string(),
+    };
+    if is_general(about) || asks.contains(&name) {
+        format!("{asks} on {place}?")
+    } else {
+        format!("{asks} in {name} on {place}?")
+    }
+}
+
 /// Dungeon's question `id`, which [`App::asks`] has chosen, above every screen.
 pub fn dialog(app: &App, k: &Kit, id: &str, layer: &mut Vec<El>) {
     let Some(number) = app.jobs.asking() else {
@@ -650,15 +693,10 @@ pub fn dialog(app: &App, k: &Kit, id: &str, layer: &mut Vec<El>) {
     let Some(((computer, dungeon), job, question)) = asking else {
         return;
     };
-    let computer = match computer {
-        Computer::Here => "this computer".into(),
-        other => other.to_string(),
-    };
-    let place = match dungeon.as_str() {
-        GENERAL => format!("On {computer}"),
-        name => format!("Dungeon \u{201c}{name}\u{201d} on {computer}"),
-    };
-    let mut about = job.recent.text();
+    let title = title(&job.step().asks, dungeon, computer);
+    let recent = job.recent.text();
+    let recent: Vec<&str> = recent.lines().map(plain).collect();
+    let mut about = recent.join("\n");
     let action = match &question.action {
         Some(action) => ui::sentence(&ui::line(action)),
         // Only without an action: it says what to type.
@@ -677,8 +715,7 @@ pub fn dialog(app: &App, k: &Kit, id: &str, layer: &mut Vec<El>) {
     );
     let ask = ui::Ask {
         id,
-        title: &job.step().asks,
-        place: Some(&place),
+        title: &title,
         about: &about,
         cut: (left_out > 0).then_some(cut.as_str()),
         action: &action,
@@ -695,7 +732,9 @@ pub fn steps_told(runtime: &rune::Runtime<App>) -> Vec<String> {
     let steps = elements
         .iter()
         .filter(|e| !e.exiting && e.path.contains("/step-"));
-    steps.filter_map(|step| step.label.clone()).collect()
+    let labels = steps.filter_map(|step| step.label.clone());
+    // That at work has a spinner and a button too.
+    labels.filter(|label| label.contains(": ")).collect()
 }
 
 #[cfg(test)]
@@ -709,7 +748,7 @@ mod tests {
         Task {
             about: about.into(),
             args: vec!["reload".into()],
-            asks: "Restart work?".into(),
+            asks: "Restart".into(),
             doing: "Restarting work".into(),
             done: "Restarted work.".into(),
         }
@@ -775,7 +814,7 @@ mod tests {
     fn a_dungeon_has_one_job_at_a_time_and_others_do_not_wait() {
         let mut runtime = runtime(app(two_questions()));
         runtime.update(|app, tx| {
-            for about in ["work", "work", "scratch", GENERAL] {
+            for about in ["work", "work", "scratch", UPDATE, BOOT] {
                 start(app, task(about), tx);
             }
         });
@@ -791,6 +830,62 @@ mod tests {
             "reload",
         ];
         assert_eq!(changes, wanted);
+    }
+
+    #[test]
+    fn a_job_about_no_dungeon_shows_only_where_it_was_started() {
+        let mut runtime = runtime(app(Fake::new().on("reload", vec![Reply::Hang], 0)));
+        runtime.update(|app, tx| start(app, task(BOOT), tx));
+        let k = &crate::look::kit(true);
+        let shows = |about| panel(&runtime.state, k, about).is_some();
+        assert!(shows(BOOT) && !shows(UPDATE) && !shows(COMPLETION));
+        assert!(
+            is_working(&runtime.state, UPDATE),
+            "they wait for each other"
+        );
+        assert!(!is_working(&runtime.state, "work"));
+    }
+
+    #[test]
+    fn a_title_says_which_dungeon_on_which_computer() {
+        let other = Computer::Other(crate::computers::Host::new("me@box").unwrap());
+        for (asks, about, computer, wanted) in [
+            (
+                "Delete \u{201c}work\u{201d}?",
+                "work",
+                &Computer::Here,
+                "Delete \u{201c}work\u{201d} on this computer?",
+            ),
+            (
+                "Share ~/my work?",
+                "work",
+                &other,
+                "Share ~/my work in \u{201c}work\u{201d} on me@box?",
+            ),
+            (
+                "Update Dungeon?",
+                UPDATE,
+                &other,
+                "Update Dungeon on me@box?",
+            ),
+        ] {
+            assert_eq!(title(asks, about, computer), wanted);
+        }
+    }
+
+    #[test]
+    fn what_waits_for_an_answer_says_so_and_a_warning_has_no_marker() {
+        let script = vec![
+            Reply::Line("warning: Agents edit your real files.".into()),
+            Reply::Ask(Kind::Confirm, "share it"),
+        ];
+        let mut runtime = runtime(app(Fake::new().on("reload", script, 0)));
+        runtime.update(|app, tx| start(app, task("work"), tx));
+        crate::app::testing::show(&mut runtime, Screen::Dungeons);
+        let shown = says(&runtime);
+        assert!(shown.contains("Waiting for your answer"), "{shown}");
+        assert!(shown.contains("| Agents edit your real files."), "{shown}");
+        assert!(!shown.contains("warning:"), "{shown}");
     }
 
     #[test]
@@ -854,7 +949,7 @@ mod tests {
         runtime.update(|app, tx| start_all(app, sequence(&["one", "two", "three"]), tx));
         settle(&mut runtime);
         let shown = says(&runtime);
-        for words in ["This did not work: doing two", "No space left"] {
+        for words in ["Could not do two", "No space left"] {
             assert!(shown.contains(words), "{words}: {shown}");
         }
         let wanted = [
@@ -896,19 +991,19 @@ mod tests {
         }
     }
 
-    /// Whose question shows.
+    /// The title of the question that shows, which has the dungeon.
     fn place(runtime: &rune::Runtime<App>) -> Option<String> {
         let elements = runtime.elements();
         let mut shown = elements.iter().filter(|element| !element.exiting);
-        let place = shown.find(|element| element.key.as_deref() == Some("question-place"))?;
+        let place = shown.find(|e| e.text.as_ref().is_some_and(|t| t.starts_with("Restart in")))?;
         place.text.clone()
     }
 
     #[test]
     fn a_question_stays_until_its_own_answer_and_a_yes_needs_a_look() {
         let mut runtime = runtime(app(two_questions()));
-        let of_scratch = Some("Dungeon \u{201c}scratch\u{201d} on this computer".to_owned());
-        let of_new = Some("Dungeon \u{201c}new\u{201d} on this computer".to_owned());
+        let of_scratch = Some("Restart in \u{201c}scratch\u{201d} on this computer?".to_owned());
+        let of_new = Some("Restart in \u{201c}new\u{201d} on this computer?".to_owned());
         runtime.update(|app, tx| start(app, task("scratch"), tx));
         settle(&mut runtime);
         assert_eq!(place(&runtime), of_scratch);
@@ -1010,7 +1105,7 @@ mod tests {
             crate::fake::show(app, Fake::new());
         });
         settle(&mut runtime);
-        assert!(says(&runtime).contains("Dungeon \u{201c}work\u{201d} on this computer"));
+        assert!(says(&runtime).contains("Do one in \u{201c}work\u{201d} on this computer?"));
         runtime.click("question-agree");
         settle(&mut runtime);
         assert_eq!(first.count("--dungeon=work two"), 1);

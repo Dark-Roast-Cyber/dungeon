@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use rune::prefs::Prefs;
 use rune::{
     AppSpec, Chrome, CloseResponse, Cx, El, Key, KeyEvent, QuitResponse, TextEdit, Tx, Waker, col,
-    row, text,
+    el, row, text,
 };
 use rune_kit::shell::{
     PaneState, RowStatus, Sidebar, SidebarRow, SplitView, Toolbar, is_sidebar_toggle,
@@ -22,7 +22,7 @@ use crate::computers::{Computer, Computers, Host};
 use crate::dungeon::Dungeon;
 use crate::icons;
 use crate::job::{self, Jobs};
-use crate::look::{self, EDGE, HAIR, INSET, SIDEBAR_ROW};
+use crate::look::{self, EDGE, HAIR, INSET, NEAR, SIDEBAR_ROW};
 use crate::screens::{Screen, computers, create, dungeons, settings, updates};
 use crate::terminal::Launch;
 use crate::ui::{self, Confirm};
@@ -30,7 +30,9 @@ use crate::ui::{self, Confirm};
 const APP_ID: &str = "io.darkroastcyber.dungeon";
 /// Seconds between reads of the list, here and over SSH.
 const EVERY: [f64; 2] = [5.0, 15.0];
-const SIDEBAR_WIDTHS: [f32; 2] = [220.0, 360.0];
+const SIDEBAR_WIDTHS: [f32; 2] = [200.0, 360.0];
+/// In a window narrower than this, the sidebar is as narrow as it can be.
+const NARROW: f32 = 860.0;
 /// In the list of computers, what opens their screen. No SSH name has a space.
 const COMPUTERS: &str = "all computers";
 
@@ -103,6 +105,8 @@ pub struct App {
     /// Counts changes of the computer: an answer from the one before is dropped.
     turn: u32,
     sidebar: PaneState,
+    /// The sidebar's width in a wider window, while this one is [`NARROW`].
+    wide: Option<f32>,
     switcher: SelectState,
     /// Terminals that would have opened.
     #[cfg(any(test, feature = "tooling"))]
@@ -139,6 +143,7 @@ impl App {
             next_read: 0.0,
             turn: 0,
             sidebar: PaneState::new(260.0).range(least, most),
+            wide: None,
             switcher: SelectState::default(),
             #[cfg(any(test, feature = "tooling"))]
             launched: Vec::new(),
@@ -228,6 +233,18 @@ impl App {
     pub fn open(&mut self, screen: Screen) {
         self.screen = screen;
         screen.load(self);
+    }
+
+    /// The window has this width now.
+    fn resized(&mut self, width: f32) {
+        if width >= NARROW {
+            if let Some(wide) = self.wide.take() {
+                self.sidebar.set_width(wide);
+            }
+        } else if self.wide.is_none() {
+            self.wide = Some(self.sidebar.width());
+            self.sidebar.set_width(SIDEBAR_WIDTHS[0]);
+        }
     }
 
     /// The window has the focus again. What was done in a terminal meanwhile is not reported.
@@ -532,7 +549,10 @@ fn sidebar(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .label("Dungeons")
         .row_gap(HAIR)
         .header_padding(0.0, INSET)
-        .header(switcher(app, k, layer));
+        .header(match app.computers.all().is_empty() {
+            true => link(Screen::Computers, "Add a computer", &glyphs::PLUS),
+            false => switcher(app, k, layer),
+        });
     if app.cli.is_some() {
         // Above the list, so that a long one does not push it away.
         sidebar = sidebar.header(link(Screen::Create, "New dungeon", &glyphs::PLUS));
@@ -561,7 +581,7 @@ fn switcher(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let current = app.computers.chosen().map(id);
     Select::options("computer", options)
         .label("Computer")
-        .placeholder("No computer yet")
+        .placeholder("Choose a computer")
         .icon(&icons::COMPUTER)
         .current(current.as_deref())
         .fill()
@@ -616,6 +636,8 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     let heading = row().min_w(0.0).pl(EDGE - INSET + HAIR).child(heading);
     let toolbar = Toolbar::new().label(title).leading(heading);
     let toolbar = app.screen.toolbar(app, k, toolbar);
+    // Its own edge is half as wide as that of the page, and there is a gap before this.
+    let toolbar = toolbar.trailing(el().w(EDGE - 2.0 * NEAR).a11y_hidden());
     let mut main = col().w_full().h_full().min_h(0.0);
     if let Some(problem) = &app.problem {
         let close = ui::button("Close", ui::Look::Plain);
@@ -646,6 +668,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         .reduced_motion(cx.is_reduced_motion())
         .build(k);
     let root = rune_kit::root(shell, layer);
+    let root = root.on_layout(|app: &mut App, [_, _, width, _]| app.resized(width));
     root.on_window_focus(|app: &mut App, focused, _: &mut Tx| {
         if focused {
             app.came_back();
@@ -824,6 +847,21 @@ mod tests {
             ("broken", "broken Not usable", "broken, Not usable"),
         ] {
             assert_eq!(row(name), (words.into(), read.into()));
+        }
+    }
+
+    #[test]
+    fn a_narrow_window_has_a_narrow_sidebar_until_it_is_wide_again() {
+        let mut app = app(Fake::new());
+        app.sidebar.set_width(300.0);
+        for (window, wanted) in [
+            (1000.0, 300.0),
+            (720.0, 200.0),
+            (700.0, 200.0),
+            (900.0, 300.0),
+        ] {
+            app.resized(window);
+            assert_eq!(app.sidebar.width(), wanted, "{window}");
         }
     }
 

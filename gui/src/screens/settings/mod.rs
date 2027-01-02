@@ -15,12 +15,12 @@ pub mod state;
 use rune::{El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Callout, Kit, ScrollBar, Select, SelectAppearance, SelectOption, SelectState};
 
-use self::state::{Boot, Folder, General, NewFolder, Of, Place, Shown, plain};
+use self::state::{Boot, Folder, NewFolder, Of, Place, Shown, plain};
 pub use self::state::{State, load};
 use crate::app::App;
 use crate::cli::Problem;
 use crate::dungeon;
-use crate::job::{self, GENERAL, Task};
+use crate::job::{self, BOOT, COMPLETION, Task};
 use crate::look::{EDGE, GAP, HAIR, INSET, NEAR, READABLE, TIGHT};
 use crate::screens::{Screen, computers, dungeons};
 use crate::ui::{self, Look};
@@ -229,8 +229,7 @@ fn groups(app: &App, k: &Kit, shown: &Shown, layer: &mut Vec<El>) -> Vec<El> {
             _ => ui::note(k, about),
         };
         let section = ui::section_with(k, &title, beside, rows);
-        let panel =
-            (starts && state.general == Some(General::Boot)).then(|| job::panel(app, k, GENERAL));
+        let panel = starts.then(|| job::panel(app, k, BOOT));
         let section = col().w_full().gap(NEAR).child(section);
         Some(
             section
@@ -301,11 +300,10 @@ fn boot(app: &App, k: &Kit, boot: &Boot, off: bool) -> El {
         Some(false) => {
             let turn_on = ui::button("Turn on…", Look::Plain);
             let turn_on = turn_on
-                .disabled(off || job::is_working(app, GENERAL))
+                .disabled(off || job::is_working(app, BOOT))
                 .on_press(|app: &mut App, tx: &mut Tx| {
-                    app.settings.general = Some(General::Boot);
                     let task = Task {
-                        about: GENERAL.into(),
+                        about: BOOT.into(),
                         args: vec!["config".into(), "boot".into()],
                         asks: "Start dungeons again after a reboot?".into(),
                         doing: "Turning on start after a reboot".into(),
@@ -458,21 +456,16 @@ fn terminal(app: &App, k: &Kit, shown: &Shown) -> El {
         let command = ui::copyable(k, "completion-command", "the command", command);
         col().w_full().child(item).child(command)
     } else {
-        let busy = job::is_working(app, GENERAL);
+        let busy = job::is_working(app, COMPLETION);
         let set_up = ui::button("Set up…", Look::Plain).disabled(busy);
         let set_up = set_up.on_press(set_up_completion).build(k);
         let set_up = set_up.label("Set up tab completion").key("completion");
         let about = elsewhere(app).map(|name| format!("For terminals on {name}, not here."));
         ui::item(k, "Tab completion", &about.unwrap_or_default(), set_up)
     };
-    let panel =
-        (app.settings.general == Some(General::Completion)).then(|| job::panel(app, k, GENERAL));
+    let panel = job::panel(app, k, COMPLETION);
     let section = ui::section(k, "Terminal", [file, completion]).key("terminal");
-    col()
-        .w_full()
-        .gap(NEAR)
-        .child(section)
-        .children(panel.flatten())
+    col().w_full().gap(NEAR).child(section).children(panel)
 }
 
 /// The chosen computer's name, if it is another one.
@@ -483,11 +476,10 @@ fn elsewhere(app: &App) -> Option<String> {
 
 /// Dungeon shows what it adds to which file, and asks.
 fn set_up_completion(app: &mut App, tx: &mut Tx) {
-    app.settings.general = Some(General::Completion);
     let place = elsewhere(app).map(|name| format!(" on {name}"));
     let place = place.unwrap_or_default();
     let task = Task {
-        about: GENERAL.into(),
+        about: COMPLETION.into(),
         args: ["completion", "install"].map(String::from).into(),
         asks: "Set up tab completion?".into(),
         doing: format!("Setting up tab completion{place}"),

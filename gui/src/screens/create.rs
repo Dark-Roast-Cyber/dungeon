@@ -77,23 +77,19 @@ enum Access {
     Copy,
 }
 
-/// Each in words, and what it means.
+/// The ways to share a folder, each in words and what it means.
 const ACCESS: [(Access, &str, &str); 3] = [
-    (
-        Access::Edit,
-        "Edit it",
-        "Agents edit your real files there.",
-    ),
+    (Access::Edit, "Edit it", "Agents edit your real files."),
     (
         Access::Read,
         "Only read it",
-        "Agents can read your files there, not change them.",
+        "Agents can read your files, not change them.",
     ),
     (
         Access::Copy,
         "Work on a copy",
-        "Your files stay as they are until you apply changes. The copy is made when you open an \
-         agent, in a terminal.",
+        "Your files stay as they are until you apply changes. The copy is made when an agent \
+         opens, in a terminal.",
     ),
 ];
 
@@ -418,7 +414,7 @@ fn plan(app: &App) -> Result<Sequence, Vec<(Field, String)>> {
     }
     let mut steps = vec![step(
         init,
-        format!("Create {name}?"),
+        format!("Create \u{201c}{name}\u{201d}?"),
         format!("Creating {name}"),
         format!("Created {name}"),
     )];
@@ -427,7 +423,7 @@ fn plan(app: &App) -> Result<Sequence, Vec<(Field, String)>> {
         let on = if on { "on" } else { "off" };
         steps.push(step(
             ["config", "set", key, on].map(String::from).into(),
-            format!("Change a setting of {name}?"),
+            format!("Change a setting of \u{201c}{name}\u{201d}?"),
             format!("Turning {on} \u{201c}{title}\u{201d}"),
             format!("Turned {on} \u{201c}{title}\u{201d}"),
         ));
@@ -439,13 +435,13 @@ fn plan(app: &App) -> Result<Sequence, Vec<(Field, String)>> {
             Access::Edit => "",
             Access::Read => {
                 args.push("--read-only".into());
-                ", only to read"
+                ", read-only"
             }
             Access::Copy => continue,
         };
         steps.push(step(
             args,
-            format!("Share {shown}?"),
+            format!("Share {shown} with \u{201c}{name}\u{201d}?"),
             format!("Sharing {shown}{access}"),
             format!("Shared {shown}{access}"),
         ));
@@ -455,12 +451,17 @@ fn plan(app: &App) -> Result<Sequence, Vec<(Field, String)>> {
     // Either way this builds the system image, if there is none yet.
     steps.push(if agents.is_empty() {
         let (doing, done) = (format!("Starting {name}"), format!("Started {name}"));
-        step(vec!["up".into()], format!("Start {name}?"), doing, done)
+        step(
+            vec!["up".into()],
+            format!("Start \u{201c}{name}\u{201d}?"),
+            doing,
+            done,
+        )
     } else {
         let words = ["update", "agent"].into_iter().chain(agents);
         step(
             words.map(String::from).collect(),
-            format!("Install {called}?"),
+            format!("Install {called} in \u{201c}{name}\u{201d}?"),
             format!("Starting {name} and installing {called}"),
             format!("Started {name} and installed {called}"),
         )
@@ -604,13 +605,6 @@ fn form(app: &App, k: &Kit, mut parts: Vec<El>) -> El {
         let why = wrong.find_map(|(at, why)| (*at == field).then_some(why.as_str()));
         why.map(|why| ui::mistake(k, why))
     };
-    if app.ready && app.list.is_empty() {
-        parts.push(ui::prose(
-            k,
-            "A dungeon is a container for your coding agents. They see only the folders you \
-             share with it, and it keeps their logins and sessions.",
-        ));
-    }
     let problem = match &state.config {
         Some(Err(problem)) => Some(super::computers::explain(problem).1),
         Some(Ok(config)) => config.error.clone(),
@@ -644,8 +638,8 @@ fn form(app: &App, k: &Kit, mut parts: Vec<El>) -> El {
     if is_first(app.list.iter()) {
         go = go.child(ui::note(k, FIRST).grow(1.0).min_w(0.0));
     }
-    rows.push(ui::form_row(k, "", "", [go]).key("form-create"));
-    parts.push(ui::list(k, rows));
+    let go = ui::form_row(k, "", "", [go]).key("form-create");
+    parts.push(col().w_full().child(ui::list(k, rows)).child(go));
     ui::page(k, "create", parts)
 }
 
@@ -699,7 +693,7 @@ fn folders(app: &App, k: &Kit, wrong: &impl Fn(Field) -> Option<El>) -> El {
         tx.focus_when_shown_and_reveal(Field::Folder(id).key(), true);
     });
     parts.push(row().child(add.build(k).key("create-add-folder")));
-    ui::form_row(k, "Folders", "Optional", parts)
+    ui::form_row(k, "Folders (optional)", "", parts)
 }
 
 fn agents(state: &State, k: &Kit) -> El {
@@ -725,7 +719,8 @@ fn options(state: &State, k: &Kit, wrong: &impl Fn(Field) -> Option<El>) -> Vec<
     // What each does is told in Dungeon's own words.
     let switch = |key: &'static str| {
         let (setting, on) = (state.setting(key)?, state.is_on(key)?);
-        let (title, help) = (ui::line(&setting.title), ui::clean(&setting.help));
+        let title = ui::line(&setting.title);
+        let help = ui::caption(&title, &ui::line(&setting.help));
         let toggle = ui::toggle(k, key, &title, on, false, move |app: &mut App| {
             app.create.switches.insert(key, !on);
         });
@@ -750,7 +745,7 @@ fn options(state: &State, k: &Kit, wrong: &impl Fn(Field) -> Option<El>) -> Vec<
     }
     let limits: Vec<El> = LIMITS.iter().filter_map(|(key, _)| switch(key)).collect();
     if !limits.is_empty() {
-        rows.push(ui::form_row(k, "Extra protection", "", limits));
+        rows.push(ui::form_row(k, "Protection", "", limits));
     }
 
     // A control, and what is wrong with it or else what it is for.
@@ -836,7 +831,7 @@ pub enum Scene {
 #[cfg(feature = "tooling")]
 pub fn scene(app: &mut App, scene: Scene) {
     use crate::cli::Kind;
-    use crate::fake::{Fake, LIST, Reply, show};
+    use crate::fake::{Fake, LIST, Reply, STATUS, show};
     let line = |text: &str| Reply::Line(text.into());
     let question = vec![
         line("Share ~/src/app (read/write) with dungeon \"play\"."),
@@ -878,7 +873,12 @@ pub fn scene(app: &mut App, scene: Scene) {
                     "\"not started yet\""
                 },
             );
+        let status = STATUS
+            .replace("\"name\":\"work\"", "\"name\":\"play\"")
+            .replace("dungeon-work", "dungeon-play")
+            .replacen("\"needed\":true", "\"needed\":false", 1);
         fake = fake.lists(Ok(&new));
+        fake = fake.answers("--dungeon=play status --json", &status);
     }
     show(app, fake);
     app.open(Screen::Create);
@@ -1004,7 +1004,7 @@ mod tests {
         press(&mut runtime, "create-go");
         // Windows joins the home and the rest with its own separator.
         let slashes = |text: String| text.replace('\\', "/");
-        assert!(says(&runtime).contains("Step 3 of 5"));
+        assert_eq!(job::steps_told(&runtime).len(), 5);
         let now = slashes(job::steps_told(&runtime)[2].clone());
         assert_eq!(now, "Sharing ~/src/my app: now");
         runtime.state.fake().set_list(Ok(&with_play()));
@@ -1270,12 +1270,11 @@ mod tests {
     }
 
     #[test]
-    fn what_a_dungeon_is_and_that_it_takes_long_is_told_for_the_first() {
+    fn that_it_takes_long_is_told_for_the_first() {
         for (list, told) in [("[]", true), (LIST, false)] {
             let mut runtime = runtime(app(Fake::new().lists(Ok(list))));
             show(&mut runtime, Screen::Create);
             let shown = says(&runtime);
-            assert_eq!(shown.contains("is a container for"), told, "{shown}");
             assert_eq!(shown.contains("takes several minutes"), told, "{shown}");
         }
     }

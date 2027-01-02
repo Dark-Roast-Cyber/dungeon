@@ -3,8 +3,8 @@
 //! are rows on the page with a line between them, not boxes: only what was printed, what is
 //! typed and what needs an answer has an edge around it.
 
-use rune::{Color, hex};
-use rune_kit::{CheckboxColors, Kit, PaletteSeed, glyphs};
+use rune::{Color, Shadow, hex};
+use rune_kit::{CheckboxColors, Elevation, Kit, PaletteFocus, PaletteSeed, SwitchLook, glyphs};
 
 // The only spaces.
 /// Between a line and the smaller one about it.
@@ -28,13 +28,18 @@ pub const FIELD: f32 = 320.0;
 pub const ROW: f32 = 48.0;
 pub const SIDEBAR_ROW: f32 = 32.0;
 
+/// The edge of what is typed in, ticked or switched: where it is has to be seen.
+fn edge(dark: bool) -> Color {
+    color(if dark { "#626d71" } else { "#848f93" })
+}
+
 /// The icon's two colors: behind the castle, and the castle.
 pub fn icon() -> [Color; 2] {
     [color("#16303a"), color("#5fd3e6")]
 }
 
 pub fn kit(dark: bool) -> Kit {
-    let mut kit = Kit::from_palette(if dark {
+    let seed = if dark {
         PaletteSeed {
             bg: color("#14181a"),
             fg: color("#e8ecec"),
@@ -46,7 +51,8 @@ pub fn kit(dark: bool) -> Kit {
             fg: color("#16211f"),
             accent: color("#0f6c80"),
         }
-    });
+    };
+    let mut kit = Kit::from_palette_focus(seed, PaletteFocus::Accent);
     // The derived ones are hard to read at small sizes.
     kit.c.text_muted = color(if dark { "#aeb7b9" } else { "#4f5a5d" });
     kit.c.text_faint = color(if dark { "#8f9a9d" } else { "#657175" });
@@ -56,6 +62,8 @@ pub fn kit(dark: bool) -> Kit {
     } else {
         (color("#f6f7f7"), color("#f6f7f7"))
     };
+    // A switch that is off.
+    kit.c.layer_04 = color(if dark { "#353e41" } else { "#e4e8e8" });
     (kit.c.border_weak, kit.c.border_base) = if dark {
         (color("#2a3134"), color("#353e41"))
     } else {
@@ -81,8 +89,31 @@ pub fn kit(dark: bool) -> Kit {
         fill: kit.c.bg_accent,
         border: kit.c.bg_accent,
         mark: if dark { kit.c.bg_base } else { Color::WHITE },
+        unchecked_border: Some(edge(dark)),
         ..CheckboxColors::kit(&kit)
     });
+    kit.metrics.switch_look = Some(SwitchLook {
+        track_border: 1.0,
+        track_border_off: edge(dark),
+        ..SwitchLook::flat(&kit)
+    });
+    // A field has an edge of its own, so the edges of menus and dialogs are set here too: while
+    // the kit has a `ring`, all take its color.
+    kit.ring = None;
+    let Elevation {
+        floating, overlay, ..
+    } = &mut kit.elevation;
+    for shadow in floating.iter_mut().chain(overlay) {
+        if shadow.blur == 0.0 {
+            shadow.color = kit.c.border_base;
+        }
+    }
+    kit.elevation = kit.elevation.with_input(vec![Shadow {
+        spread: 1.0,
+        color: edge(dark),
+        inset: true,
+        ..Shadow::default()
+    }]);
     kit.glyph.triangle_right = &glyphs::CHEVRON_RIGHT;
     kit
 }
@@ -94,6 +125,14 @@ fn color(value: &str) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fields_and_switches_can_be_seen_in_both_themes() {
+        for dark in [false, true] {
+            let contrast = edge(dark).contrast(kit(dark).c.bg_base);
+            assert!(contrast >= 3.0, "dark {dark}: {contrast}");
+        }
+    }
 
     #[test]
     fn words_stand_out_in_both_themes() {

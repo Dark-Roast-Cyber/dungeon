@@ -48,14 +48,14 @@ fn one(app: &App, k: &Kit, computer: &Computer, layer: &mut Vec<El>) -> El {
     let mut control = row().gap(NEAR).center_y();
     if chosen {
         let mark = rune::icon(&glyphs::CHECK, 14.0).color(k.c.icon_accent);
-        let word = text("Chosen").font(k.ty.ui).color(k.c.text_muted);
+        let word = text("In use").font(k.ty.ui).color(k.c.text_muted);
         let word = row().gap(TIGHT).center_y().child(mark).child(word);
         control = control.child(word.key("chosen"));
     } else {
         let choice = computer.clone();
-        let choose = ui::button("Choose", Look::Plain)
+        let choose = ui::button("Use", Look::Plain)
             .on_press(move |app: &mut App, _: &mut Tx| app.choose(choice.clone()));
-        let choose = choose.build(k).label(format!("Choose {name}"));
+        let choose = choose.build(k).label(format!("Use {name}"));
         control = control.child(choose.key(format!("choose-{name}")));
     }
     if let Computer::Other(host) = computer {
@@ -71,6 +71,7 @@ fn about(app: &App, computer: &Computer, chosen: bool) -> String {
         return "Dungeon is not installed here".into();
     }
     match &app.unreadable {
+        // The row has its name already.
         Some(problem) if chosen => explain(problem).0.into(),
         None if chosen && app.ready => {
             let running = app.list.iter().filter(|dungeon| dungeon.is_running());
@@ -141,15 +142,27 @@ fn remove(app: &mut App, host: &Host) {
     }
 }
 
-/// What is wrong, and what that means or what to do.
+/// What is wrong on the chosen computer, by its name if it is another one.
+pub fn title(app: &App, problem: &Problem) -> String {
+    let (title, _) = explain(problem);
+    match app.computers.chosen() {
+        Some(Computer::Other(host)) => {
+            let title = title.replace("This computer", host.as_str());
+            title.replace("this computer", host.as_str())
+        }
+        _ => title.into(),
+    }
+}
+
+/// What is wrong, for [`title`], and what that means or what to do.
 pub fn explain(problem: &Problem) -> (&'static str, String) {
     match problem {
         Problem::Missing => (
-            "Dungeon is not installed there",
+            "Dungeon is not installed on this computer",
             "Install it on that computer, then try again:".into(),
         ),
         Problem::TooOld => (
-            "This app needs a newer Dungeon",
+            "This app needs a newer Dungeon on this computer",
             "Dungeon is too old for this app. Update it, then try again:".into(),
         ),
         Problem::Silent => (
@@ -169,7 +182,7 @@ pub fn explain(problem: &Problem) -> (&'static str, String) {
              sends it there. If yours has a passphrase, add it to your SSH agent first."
                 .into(),
         ),
-        Problem::Said(text) => ("Your dungeons cannot be shown", text.clone()),
+        Problem::Said(text) => ("The dungeons on this computer cannot be read", text.clone()),
     }
 }
 
@@ -188,7 +201,7 @@ fn how(windows: bool) -> (&'static str, &'static str) {
 
 /// Instead of the dungeons, when they cannot be read.
 pub fn trouble(app: &App, k: &Kit, problem: &Problem) -> El {
-    let (title, about) = explain(problem);
+    let (_, about) = explain(problem);
     let host = match app.computers.chosen() {
         Some(Computer::Other(host)) => Some(host),
         _ => None,
@@ -225,18 +238,15 @@ pub fn trouble(app: &App, k: &Kit, problem: &Problem) -> El {
             .child(connect(host, Look::Plain)),
         _ => buttons.child(again(Look::Main)),
     });
-    ui::empty(k, title, &ui::clean(&about), actions)
+    ui::empty(k, &title(app, problem), &ui::clean(&about), actions)
         .role("alert")
         .key("trouble")
 }
 
 /// There is no `dungeon` on this computer, or it is a Mac without another one yet.
 pub fn welcome(app: &App, k: &Kit) -> El {
-    let page = |title, about, actions: Vec<El>| {
-        ui::empty_with(k, Some(ui::castle()), title, about, actions)
-    };
-    let other = |look| {
-        let add = ui::button("Add another computer", look);
+    let other = |label: &str, look| {
+        let add = ui::button(label, look);
         let add = add.on_press(|app: &mut App, _: &mut Tx| {
             app.open(super::Screen::Computers);
         });
@@ -245,15 +255,15 @@ pub fn welcome(app: &App, k: &Kit) -> El {
     if app.computers.chosen().is_none() {
         let about = "A dungeon is a container for your coding agents. Dungeons do not run on a \
                      Mac yet, but this app can use those on another computer.";
-        let add = row().child(other(Look::Main));
-        return page("Where are your dungeons?", about, vec![add]);
+        let add = row().child(other("Add a computer", Look::Main));
+        return ui::empty(k, "Where are your dungeons?", about, [add]);
     }
     let again = ui::button("I have installed it", Look::Main);
     let again = again.on_press(|app: &mut App, _: &mut Tx| app.try_again());
     let buttons = row()
         .gap(NEAR)
         .child(again.build(k).key("try-again"))
-        .child(other(Look::Plain));
+        .child(other("Add another computer", Look::Plain));
     let about = if cfg!(windows) {
         "A dungeon is a container for your coding agents: they see only the folders you \
          share. Here is how to install Dungeon on this computer:"
@@ -261,7 +271,8 @@ pub fn welcome(app: &App, k: &Kit) -> El {
         "A dungeon is a container for your coding agents: they see only the folders you \
          share. To install Dungeon on this computer, run this line in a terminal:"
     };
-    page("Welcome to Dungeon", about, vec![install(app, k), buttons])
+    let actions = [install(app, k), buttons];
+    ui::empty(k, "Dungeon is not installed yet", about, actions)
 }
 
 /// Two others, and the menu of one.
@@ -359,6 +370,11 @@ mod tests {
             settle(&mut runtime);
             let shown = says(&runtime);
             assert!(shown.contains(says_so), "{problem:?}: {shown}");
+            let title = title(&runtime.state, &problem);
+            assert!(
+                title.contains("me@box") && shown.contains(&title),
+                "{title}"
+            );
             let connect = runtime.find("connect-once").is_some();
             assert_eq!(connect, offers_terminal, "{problem:?}");
             if connect {

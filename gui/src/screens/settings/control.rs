@@ -93,19 +93,12 @@ fn words(app: &App, setting: &Setting, place: &Place) -> (String, String) {
     }
     let mut about = match CLEAR.contains(&setting.key.as_str()) {
         true => String::new(),
-        false => caption(&title, &ui::line(&setting.help)),
+        false => ui::caption(&title, &ui::line(&setting.help)),
     };
     if setting.applies == "next_open" && state.was_changed(place) {
         about.push_str(" Your change counts from the next time you open an agent.");
     }
     (title, about.trim_start().into())
-}
-
-/// What `help` says besides the title. It starts with that where the settings file needs it.
-fn caption(title: &str, help: &str) -> String {
-    let rest = help.strip_prefix(title);
-    let rest = rest.and_then(|rest| rest.strip_prefix([':', '.']));
-    ui::sentence(rest.unwrap_or(help).trim())
 }
 
 /// The way back for what was set here. Its help says what holds then.

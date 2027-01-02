@@ -76,8 +76,8 @@ const TERMINALS: [(&str, &[&str]); 14] = [
     ("xterm", &["-e"]),
 ];
 
-/// The folder is `$1`, `$2` is not empty if the window stays, and the command is the rest. A terminal that is already open would
-/// ignore the folder of a process that asks it for a window.
+/// The folder is `$1`, `$2` is not empty if the window stays, and the command is the rest. A
+/// terminal that is already open would ignore the folder of a process that asks it for a window.
 ///
 /// It ends well however the window is closed: some terminals pass its status on, which would
 /// look like a terminal that cannot open.

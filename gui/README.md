@@ -20,21 +20,23 @@ cargo deny check
 Tests use made-up dungeons (`src/fake.rs`), and shell scripts in place of `dungeon` and `ssh`. They
 never run the real ones. `cargo run` does.
 
-One test sets and unsets every setting with a real `dungeon`, in a temporary home. It runs only when
-you ask for it, after a change in `src/screens/settings/` or in Dungeon's settings:
+One test sets and unsets every setting with a real `dungeon`, in a temporary home. It runs only
+when you ask for it, after a change in `src/screens/settings/` or in Dungeon's settings:
 
 ```sh
 cargo build --manifest-path ../Cargo.toml
 DUNGEON=../target/debug/dungeon cargo test --locked -- --ignored real_dungeon
 ```
 
-One test takes a real dungeon named `app-live-test` through its life, with your container engine. Give
-it a `dungeon` that uses an empty settings folder, such as this script, and an empty folder to share. It makes
-two more beside that one:
+One test takes a real dungeon named `app-live-test` through its life, with your container engine.
+Give it a `dungeon` that uses an empty settings folder, such as this script, and an empty folder to
+share. It makes two more beside that one:
 
 ```sh
-printf '#!/bin/sh\nXDG_CONFIG_HOME=/tmp/live/conf exec %s "$@"\n' "$PWD/../target/debug/dungeon" > /tmp/live/dungeon
-DUNGEON_PROGRAM=/tmp/live/dungeon DUNGEON_FOLDER=/tmp/live/app cargo test --locked -- --ignored a_dungeon_is_created
+printf '#!/bin/sh\nXDG_CONFIG_HOME=/tmp/live/conf exec %s "$@"\n' \
+  "$PWD/../target/debug/dungeon" > /tmp/live/dungeon
+DUNGEON_PROGRAM=/tmp/live/dungeon DUNGEON_FOLDER=/tmp/live/app \
+  cargo test --locked -- --ignored a_dungeon_is_created
 ```
 
 ## Take a picture of a screen
@@ -65,32 +67,35 @@ They are in `on_key` in `src/app.rs`.
 `src/screens/dungeons/` shows how a large screen is split.
 
 1. Make `src/screens/NAME.rs` with `TITLE`, `view(app, k)`, a `State` if it has any, and its tests.
-2. Add it to `Screen` and its matches in `src/screens/mod.rs`, with a scene for each state worth seeing.
+2. Add it to `Screen` and its matches in `src/screens/mod.rs`, with a scene for each state worth
+   seeing.
 3. Put its `State` in `App`, and a link in `sidebar`, both in `src/app.rs`.
 4. If it has something to start or stop as a whole, put it beside the title in `Screen::toolbar`.
 
 Lists are `ui::section` with `ui::item` rows: lines on the page, no boxes. A page that is one list
-is `ui::list`, and the rows of a form are `ui::form_row`, with `ui::mistake` at the field. One button on a screen is
-`Look::Main`, and what is done seldom goes behind `ui::more_button`. A line below a label says what it
-means for the user, or is left out. `src/look.rs` says what each color is for.
+is `ui::list`, and the rows of a form are `ui::form_row`, with `ui::mistake` at the field. A notice
+is a `Callout` built with `ui::notice`. One button on a screen is `Look::Main`, and what is done
+seldom goes behind `ui::more_button`. A line below a label says what it means for the user, or is
+left out. `src/look.rs` says what each color is for.
 
 Then, in the screen:
 
 - To read JSON, call `app.read(&["status", "--json"], |app, result, tx| ...)` from a `load` function
   that `Screen::load` calls. It runs when the screen is opened and after every command
   (see `Screen::changed` for the one exception).
-- To change something, call `job::start(app, Task { .. }, tx)` and put `job::panel(app, k, about)` in
-  the view. Dungeon's questions, progress and errors then work by themselves. Never answer for the
-  user: `--yes` is refused.
+- To change something, call `job::start(app, Task { .. }, tx)` and put `job::panel(app, k, about)`
+  in the view. Dungeon's questions, progress and errors then work by themselves. Never answer for
+  the user: `--yes` is refused. `about` is the dungeon, or a constant of its own in `src/job.rs`.
 - To read text, such as a diff, call `app.print(..)` in the same way.
 - If what the command prints matters too, call `job::start_then(app, task, Then { .. }, tx)`.
-- For several commands in a row, call `job::start_all(app, Sequence { .. }, tx)`. The first that fails
-  or is refused stops them, and the panel offers to go on from there. Each has to be safe to repeat.
+- For several commands in a row, call `job::start_all(app, Sequence { .. }, tx)`. The first that
+  fails or is refused stops them, and the panel offers to go on from there. Each has to be safe to
+  repeat.
 - To show another screen, call `app.open(Screen::Name)`.
 - To open a terminal, call `app.terminal(&args, folder)`, or `app.terminal_to_read` if it may
   only print something and end.
-- Never show what a command printed as Dungeon's words: only `Event::Error` is. Say so where something
-  is cut: `ui::Output` and `Kept` do.
+- Never show what a command printed as Dungeon's words: only `Event::Error` is. Say so where
+  something is cut: `ui::Output` and `Kept` do.
 - Clean text from Dungeon with `ui::line` or `ui::clean` before you show it.
 - Do not ask which computer it is, except with `app.is_remote()` for what only works here, such as
   the system's folder dialog. `ui::folder_field` already does.
