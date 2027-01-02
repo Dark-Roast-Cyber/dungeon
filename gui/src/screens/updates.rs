@@ -801,7 +801,7 @@ mod tests {
         settle(&mut runtime);
         let shown = says(&runtime);
         assert!(
-            shown.contains("install.sh") && shown.contains("2.6.7"),
+            shown.contains("too old for this app") && shown.contains("2.6.7"),
             "{shown}"
         );
         let broken = open(Fake::new().answers(CHECK, "{}"));

@@ -94,7 +94,7 @@ pub fn explain(problem: &Problem) -> (&'static str, String) {
         ),
         Problem::TooOld => (
             "This app needs a newer Dungeon",
-            "Update Dungeon on that computer, then try again:".into(),
+            "Dungeon is too old for this app. Update it, then try again:".into(),
         ),
         Problem::Silent => (
             "This did not work",

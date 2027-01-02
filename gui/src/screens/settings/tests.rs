@@ -416,7 +416,7 @@ fn an_older_dungeon_has_to_be_updated() {
     let mut runtime = on(old, None);
     let shown = says(&runtime);
     assert!(
-        shown.contains("needs a newer Dungeon") && shown.contains("install.sh"),
+        shown.contains("needs a newer Dungeon") && shown.contains("Dark-Roast-Cyber/dungeon/"),
         "{shown}"
     );
     runtime.state.fake().set_answer("config --json", FULL);
