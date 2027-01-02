@@ -189,8 +189,11 @@ pub const SCENES: &[Scene] = &[
     ("settings-broken", |app| {
         settings::scene(app, settings::Scene::Broken)
     }),
-    ("settings-folders", |app| {
-        settings::scene(app, settings::Scene::Folders)
+    ("settings-folder", |app| {
+        settings::scene(app, settings::Scene::Folder)
+    }),
+    ("settings-forms", |app| {
+        settings::scene(app, settings::Scene::Forms)
     }),
     ("settings-old", |app| {
         settings::scene(app, settings::Scene::TooOld)

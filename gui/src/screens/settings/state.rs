@@ -80,7 +80,6 @@ pub struct Folder {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Boot {
     pub on: Option<bool>,
-    pub commands: Vec<String>,
 }
 
 /// Whom a setting is for.
@@ -149,7 +148,17 @@ pub struct State {
     pub restarted: Vec<String>,
     /// "Turn on" was pressed for starting at boot.
     pub booting: bool,
-    pub folders_open: bool,
+    /// The list that is getting an address.
+    pub adding: Option<Place>,
+    pub folder: NewFolder,
+}
+
+/// The form for a folder that has no settings of its own yet.
+#[derive(Default)]
+pub struct NewFolder {
+    pub open: bool,
+    pub typed: TextEdit,
+    pub wrong: Option<String>,
 }
 
 impl State {
@@ -174,7 +183,7 @@ impl State {
 
     pub fn setting(&self, key: &str) -> Option<&Setting> {
         let mut settings = self.shown.as_ref()?.settings.iter();
-        settings.find(|setting| setting.key == key)
+        settings.find(|setting| setting.key == general_key(key))
     }
 
     /// The settings that the chosen scope has.
@@ -240,6 +249,25 @@ impl State {
         !shown.broken && !shown.dungeons.iter().any(|dungeon| dungeon.name == *name)
     }
 
+    /// The folder whose settings were just written and that Dungeon calls by another name: it
+    /// resolves links, and `~` on another computer.
+    fn follow(&mut self, before: &[Folder]) {
+        let (Of::Folder(path), Some(shown)) = (&self.of, &self.shown) else {
+            return;
+        };
+        let set = |(place, want): (&Place, &Option<Value>)| place.of == self.of && want.is_some();
+        if !self.saved.iter().any(set) {
+            return;
+        }
+        let has = |folders: &[Folder], path: &str| folders.iter().any(|one| one.path == path);
+        let mut new = (shown.folders.iter()).filter(|folder| !has(before, &folder.path));
+        if !has(&shown.folders, path)
+            && let (Some(only), None) = (new.next(), new.next())
+        {
+            self.of = Of::Folder(only.path.clone());
+        }
+    }
+
     pub fn is_waiting(&self, of: &Of) -> bool {
         self.queue.iter().any(|change| change.place.of == *of)
     }
@@ -255,7 +283,8 @@ impl State {
             .settings()
             .filter(|setting| text(setting.kind))
             .map(|setting| {
-                let (computer, of, key) = (computer.clone(), self.of.clone(), setting.key.clone());
+                let (computer, of) = (computer.clone(), self.of.clone());
+                let key = key_of(&of, &setting.key);
                 (Place { computer, of, key }, setting.kind == Kind::Addresses)
             })
             .collect();
@@ -283,14 +312,32 @@ impl Place {
     /// None only without a computer, and then there are no settings to show.
     pub fn new(app: &App, of: Of, key: &str) -> Option<Self> {
         let computer = app.computers.chosen()?.clone();
-        let key = key.to_owned();
+        let key = key_of(&of, key);
         Some(Self { computer, of, key })
     }
 
     fn general(&self) -> Self {
-        let of = Of::Every;
-        Self { of, ..self.clone() }
+        Self {
+            of: Of::Every,
+            key: general_key(&self.key).to_owned(),
+            computer: self.computer.clone(),
+        }
     }
+}
+
+/// The usual dungeon has another key in a folder.
+pub const USUAL: &str = "default_dungeon";
+const IN_FOLDER: &str = "dungeon";
+
+fn key_of(of: &Of, key: &str) -> String {
+    match of {
+        Of::Folder(_) if key == USUAL => IN_FOLDER.into(),
+        _ => key.into(),
+    }
+}
+
+fn general_key(key: &str) -> &str {
+    if key == IN_FOLDER { USUAL } else { key }
 }
 
 /// A value as it is typed.
@@ -314,6 +361,7 @@ pub fn entries(value: Option<&Value>) -> Vec<String> {
 
 pub fn choose(app: &mut App, of: Of) {
     app.settings.of = of;
+    (app.settings.adding, app.settings.folder) = (None, NewFolder::default());
     fill(app);
 }
 
@@ -356,8 +404,10 @@ fn read(app: &mut App, result: Result<Shown, Problem>) {
     // Also an unreadable folder of dungeons is an error, but then there are values.
     let unknown = |setting: &Setting| setting.effective.is_null();
     shown.broken = shown.error.is_some() && shown.settings.iter().all(unknown);
+    let before = state.shown.take();
+    let folders = before.as_ref().map(|before| before.folders.clone());
     if shown.broken
-        && let Some(before) = state.shown.take()
+        && let Some(before) = before
     {
         let (file, error, broken) = (shown.file, shown.error, true);
         shown = Shown {
@@ -368,6 +418,7 @@ fn read(app: &mut App, result: Result<Shown, Problem>) {
         };
     }
     state.shown = Some(shown);
+    state.follow(&folders.unwrap_or_default());
     let here = app.computers.chosen();
     state.saved.retain(|place, _| Some(&place.computer) != here);
     fill(app);
@@ -462,6 +513,23 @@ pub fn save(app: &mut App, place: &Place, again: bool) {
     }
 }
 
+/// Take out everything that one dungeon or folder has of its own among `places`.
+pub fn unset_all(app: &mut App, places: &[Place]) {
+    for place in places {
+        if app.settings.own(place).is_some() {
+            unset(app, place.clone());
+        }
+    }
+}
+
+/// Close the field below a list, with what is in it.
+pub fn leave(app: &mut App, place: &Place) {
+    app.settings.adding = None;
+    app.settings.refused.remove(place);
+    app.settings.fields.remove(place);
+    fill(app);
+}
+
 /// Add the addresses that were typed below a list.
 pub fn add(app: &mut App, place: &Place) {
     let own = entries(app.settings.own(place).as_ref());
@@ -475,6 +543,7 @@ pub fn add(app: &mut App, place: &Place) {
         .collect();
     // It is emptied when this has worked, and kept when it is refused.
     field.from = Some(field.edit.text.clone());
+    app.settings.adding = None;
     if typed.is_empty() {
         app.settings.refused.remove(place);
         fill(app);
