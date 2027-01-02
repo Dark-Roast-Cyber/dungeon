@@ -58,7 +58,8 @@ The scenes are in `src/screens/mod.rs`. Without `--scene` it shows your real dun
 Then, in the screen:
 
 - To read JSON, call `app.read(&["status", "--json"], |app, result, tx| ...)` from a `load` function
-  that `Screen::load` calls. It runs when the screen is opened and after every command.
+  that `Screen::load` calls. It runs when the screen is opened and after every command
+  (see `Screen::changed` for the one exception).
 - To change something, call `job::start(app, Task { .. }, tx)` and put `job::panel(app, k, about)` in
   the view. Dungeon's questions, progress and errors then work by themselves. Never answer for the
   user: `--yes` is refused.
@@ -68,6 +69,8 @@ Then, in the screen:
   or is refused stops them, and the panel offers to go on from there. Each has to be safe to repeat.
 - To show another screen, call `app.open(Screen::Name)`.
 - To open a terminal, call `app.terminal(&args, folder)`.
+- Never show what a command printed as Dungeon's words: only `Event::Error` is. Say so where something
+  is cut: `ui::Output` and `Kept` do.
 - Clean text from Dungeon with `ui::line` or `ui::clean` before you show it.
 - Do not ask which computer it is, except with `app.is_remote()` for what only works here, such as
   the system's folder dialog. `ui::folder_field` already does.
