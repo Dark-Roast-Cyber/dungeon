@@ -198,7 +198,8 @@ pub fn note(k: &Kit, words: impl Into<String>) -> El {
     words.color(k.c.text_faint).wrap()
 }
 
-fn note_font(k: &Kit) -> rune::TextStyle {
+/// The font of a [`note`].
+pub fn note_font(k: &Kit) -> rune::TextStyle {
     rune::TextStyle {
         line_height: k.ty.small.size * 1.4,
         ..k.ty.small
