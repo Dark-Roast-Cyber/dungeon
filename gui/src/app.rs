@@ -9,9 +9,12 @@ use std::time::{Duration, Instant};
 
 use rune::prefs::Prefs;
 use rune::{
-    AppSpec, Chrome, CloseResponse, Cx, El, QuitResponse, TextEdit, Tx, Waker, col, row, text,
+    AppSpec, Chrome, CloseResponse, Cx, El, Key, KeyEvent, QuitResponse, TextEdit, Tx, Waker, col,
+    row, text,
 };
-use rune_kit::shell::{PaneState, RowStatus, Sidebar, SidebarRow, SplitView, Toolbar};
+use rune_kit::shell::{
+    PaneState, RowStatus, Sidebar, SidebarRow, SplitView, Toolbar, is_sidebar_toggle,
+};
 use rune_kit::{Kit, Select, SelectOption, SelectState, glyphs};
 
 use crate::cli::{Cli, Printed, Problem};
@@ -19,7 +22,7 @@ use crate::computers::{Computer, Computers, Host};
 use crate::dungeon::Dungeon;
 use crate::icons;
 use crate::job::{self, Jobs};
-use crate::look::{self, EDGE, HAIR, INSET, NEAR, SIDEBAR_ROW};
+use crate::look::{self, EDGE, HAIR, INSET, SIDEBAR_ROW};
 use crate::screens::{Screen, computers, create, dungeons, settings, updates};
 use crate::terminal::Launch;
 use crate::ui::{self, Confirm};
@@ -28,8 +31,8 @@ const APP_ID: &str = "io.darkroastcyber.dungeon";
 /// Seconds between reads of the list, here and over SSH.
 const EVERY: [f64; 2] = [5.0, 15.0];
 const SIDEBAR_WIDTHS: [f32; 2] = [220.0, 360.0];
-/// In the list of computers, what opens the screen that adds one. No SSH name has a space.
-const ADD: &str = "add a computer";
+/// In the list of computers, what opens their screen. No SSH name has a space.
+const COMPUTERS: &str = "all computers";
 
 /// What may wait for the window. A command that prints more has to wait.
 const QUEUE: usize = 256;
@@ -278,6 +281,12 @@ impl App {
         self.open(Screen::Dungeons);
     }
 
+    /// Show the dungeons of another computer.
+    pub fn choose(&mut self, computer: Computer) {
+        self.problem = self.computers.choose(computer).err();
+        self.computer_changed();
+    }
+
     /// Seconds from one list to the next.
     pub fn reads_every(remote: bool) -> f64 {
         EVERY[usize::from(remote)]
@@ -489,23 +498,23 @@ fn sidebar(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     };
     let mut sidebar = Sidebar::new()
         .label("Dungeons")
-        .row_gap(look::HAIR)
+        .row_gap(HAIR)
+        .header_padding(0.0, INSET)
         .header(switcher(app, k, layer));
     if app.cli.is_some() {
+        // Above the list, so that a long one does not push it away.
+        sidebar = sidebar.header(link(Screen::Create, "New dungeon", &glyphs::PLUS));
         for row in dungeons::sidebar(app, k) {
             sidebar = sidebar.child(row);
         }
-        sidebar = sidebar.child(link(Screen::Create, "New dungeon", &glyphs::PLUS));
         sidebar = sidebar
             .footer(link(Screen::Updates, "Updates", &icons::UPDATES))
             .footer(link(Screen::Settings, "Settings", &icons::SETTINGS));
     }
-    sidebar
-        .footer(link(Screen::Computers, "Computers", &icons::COMPUTER))
-        .build(k)
+    sidebar.build(k)
 }
 
-/// Whose dungeons these are.
+/// Whose dungeons these are, and the way to the list of computers.
 fn switcher(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let id = |computer: &Computer| match computer {
         Computer::Here => String::new(),
@@ -516,9 +525,9 @@ fn switcher(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .iter()
         .map(|computer| SelectOption::new(id(computer), computer.to_string()))
         .collect();
-    options.push(SelectOption::new(ADD, "Add a computer…"));
+    options.push(SelectOption::new(COMPUTERS, "Add or remove computers…"));
     let current = app.computers.chosen().map(id);
-    let select = Select::options("computer", options)
+    Select::options("computer", options)
         .label("Computer")
         .placeholder("No computer yet")
         .icon(&icons::COMPUTER)
@@ -526,15 +535,41 @@ fn switcher(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .fill()
         .open_state(&app.switcher, |app: &mut App| &mut app.switcher)
         .on_choose(move |app: &mut App, chosen, _: &mut Tx| {
-            if chosen == ADD {
+            if chosen == COMPUTERS {
                 app.open(Screen::Computers);
             } else if let Some(computer) = all.iter().find(|computer| id(computer) == chosen) {
-                app.problem = app.computers.choose(computer.clone()).err();
-                app.computer_changed();
+                app.choose(computer.clone());
             }
         })
-        .build(k, layer);
-    col().w_full().pb(NEAR).child(select)
+        .build(k, layer)
+}
+
+/// Shortcuts of the whole window; `gui/README.md` lists them.
+fn on_key(app: &mut App, key: &KeyEvent, _: &mut Tx) -> bool {
+    // A question waits for its answer.
+    if app.asks().is_some() {
+        return false;
+    }
+    if is_sidebar_toggle(key) {
+        app.sidebar.toggle();
+        return true;
+    }
+    if key.mods.shift || key.mods.alt {
+        return false;
+    }
+    let screen = match key {
+        key if key.key == Key::Function(5) || key.is_command('r') => {
+            app.try_again();
+            return true;
+        }
+        // As the sidebar has nothing but computers then.
+        _ if app.cli.is_none() => return false,
+        key if key.is_command('n') => Screen::Create,
+        key if key.is_command(',') => Screen::Settings,
+        _ => return false,
+    };
+    app.open(screen);
+    true
 }
 
 fn view(app: &App, cx: &mut Cx<App>) -> El {
@@ -564,10 +599,16 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         (Some(id), None) => job::dialog(app, k, &id, &mut layer),
         _ => {}
     }
+    // Room for a Mac's window buttons. Pictures and tests would have it everywhere.
+    let inset = if cfg!(target_os = "macos") {
+        cx.titlebar_inset()
+    } else {
+        0.0
+    };
     let shell = SplitView::new(main.child(content))
         .sidebar(&app.sidebar, |app: &mut App| &mut app.sidebar, sidebar)
         .toolbar(toolbar)
-        .titlebar_inset(cx.titlebar_inset())
+        .titlebar_inset(inset)
         .main_min_width(420.0)
         .flat_main(true)
         .reduced_motion(cx.is_reduced_motion())
@@ -584,6 +625,7 @@ fn spec() -> AppSpec<App> {
     AppSpec {
         min_size: Some((720.0, 480.0)),
         poll: Some(poll),
+        on_key: Some(on_key),
         #[cfg(feature = "tooling")]
         scenes: crate::screens::SCENES,
         setup: Some(|app, waker| {
@@ -730,6 +772,76 @@ mod tests {
         runtime.click("question-refuse");
         settle(&mut runtime);
         assert!(runtime.state.jobs.working().is_some());
+    }
+
+    #[test]
+    fn the_sidebar_has_words_for_what_needs_the_user() {
+        let runtime = runtime(app(Fake::new()));
+        let row = |name: &str| {
+            let elements = runtime.elements();
+            let key = format!("dungeon-{name}");
+            let row = elements.iter().find(|e| e.key.as_ref() == Some(&key));
+            let row = row.unwrap();
+            let inside = elements.iter().filter(|e| e.path.starts_with(&row.path));
+            let words: Vec<String> = inside.filter_map(|e| e.text.clone()).collect();
+            (words.join(" "), row.accessible_name.clone().unwrap())
+        };
+        for (name, words, read) in [
+            ("work", "work Restart needed", "work, Restart needed"),
+            ("scratch", "scratch", "scratch, Stopped"),
+            ("broken", "broken Not usable", "broken, Not usable"),
+        ] {
+            assert_eq!(row(name), (words.into(), read.into()));
+        }
+    }
+
+    #[test]
+    fn shortcuts_work_but_not_past_a_question() {
+        let mut runtime = runtime(app(Fake::new()));
+        let command = |c| {
+            let cmd = rune::Mods {
+                cmd: true,
+                ..rune::Mods::default()
+            };
+            KeyEvent {
+                key: Key::Command(c),
+                mods: cmd,
+            }
+        };
+        runtime.key(command('n'));
+        settle(&mut runtime);
+        assert_eq!(runtime.state.screen, Screen::Create);
+        // Also while a field has the focus.
+        runtime.update(|_, tx| tx.focus("create-name", true));
+        settle(&mut runtime);
+        runtime.key(command(','));
+        settle(&mut runtime);
+        assert_eq!(runtime.state.screen, Screen::Settings);
+        let before = reads(&runtime);
+        for key in [command('r'), Key::Function(5).into()] {
+            runtime.key(key);
+            settle(&mut runtime);
+        }
+        assert_eq!(reads(&runtime), before + 2);
+        let mut hide = command('b');
+        hide.mods.shift = true;
+        runtime.key(hide);
+        settle(&mut runtime);
+        assert!(!runtime.state.sidebar.is_open());
+
+        runtime.update(|app, _| {
+            app.confirm = Some(Confirm {
+                title: "Sure?".into(),
+                about: String::new(),
+                action: "Yes".into(),
+                refuse: "No",
+                run: Rc::new(|_, _| {}),
+            });
+        });
+        settle(&mut runtime);
+        runtime.key(command('n'));
+        settle(&mut runtime);
+        assert_eq!(runtime.state.screen, Screen::Settings);
     }
 
     #[test]

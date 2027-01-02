@@ -47,6 +47,19 @@ cargo run --features tooling -- --scene dungeons --theme dark --settle --snap du
 
 The scenes are in `src/screens/mod.rs`. Without `--scene` it shows your real dungeons.
 
+## Keyboard
+
+Each works everywhere but in front of a question. On a Mac, Ctrl is Command.
+
+| Keys | What they do |
+| --- | --- |
+| Ctrl+N | New dungeon |
+| Ctrl+, | Settings |
+| Ctrl+R or F5 | Read everything again |
+| Ctrl+Shift+B | Hide or show the sidebar |
+
+They are in `on_key` in `src/app.rs`.
+
 ## Add a screen
 
 `src/screens/dungeons/` shows how a large screen is split.
@@ -56,7 +69,8 @@ The scenes are in `src/screens/mod.rs`. Without `--scene` it shows your real dun
 3. Put its `State` in `App`, and a link in `sidebar`, both in `src/app.rs`.
 4. If it has something to start or stop as a whole, put it beside the title in `Screen::toolbar`.
 
-Lists are `ui::section` with `ui::item` rows: lines on the page, no boxes. One button on a screen is
+Lists are `ui::section` with `ui::item` rows: lines on the page, no boxes. A page that is one list
+is `ui::list`, and the rows of a form are `ui::form_row`, with `ui::mistake` at the field. One button on a screen is
 `Look::Main`, and what is done seldom goes behind `ui::more_button`. A line below a label says what it
 means for the user, or is left out. `src/look.rs` says what each color is for.
 

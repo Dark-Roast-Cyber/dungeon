@@ -1,11 +1,12 @@
 //! The computers to show dungeons of, and what to do when one cannot be used.
 
-use rune::{El, TextEdit, Tx, row};
-use rune_kit::Kit;
+use rune::{El, TextEdit, Tx, row, text};
+use rune_kit::{Kit, Menu, MenuItem, glyphs};
 
 use crate::app::App;
 use crate::cli::Problem;
 use crate::computers::{Computer, Host};
+use crate::look::{NEAR, TIGHT};
 use crate::ui::{self, Look};
 
 pub const TITLE: &str = "Computers";
@@ -17,6 +18,8 @@ const DOWNLOAD: &str = "https://github.com/Dark-Roast-Cyber/dungeon/releases/lat
 pub struct State {
     pub name: TextEdit,
     pub wrong: Option<String>,
+    /// The computer whose menu is open.
+    menu: Option<Host>,
 }
 
 fn add(app: &mut App, _: &mut Tx) {
@@ -30,47 +33,100 @@ fn add(app: &mut App, _: &mut Tx) {
     }
 }
 
-pub fn view(app: &App, k: &Kit) -> El {
-    let name = ui::field(
+pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+    let mut rows: Vec<El> = Vec::new();
+    for computer in app.computers.all() {
+        rows.push(one(app, k, &computer, layer));
+    }
+    rows.push(new(app, k));
+    ui::page(k, "computers", [ui::list(k, rows)])
+}
+
+fn one(app: &App, k: &Kit, computer: &Computer, layer: &mut Vec<El>) -> El {
+    let chosen = app.computers.chosen() == Some(computer);
+    let name = computer.to_string();
+    let mut control = row().gap(NEAR).center_y();
+    if chosen {
+        let mark = rune::icon(&glyphs::CHECK, 14.0).color(k.c.icon_accent);
+        let word = text("Chosen").font(k.ty.ui).color(k.c.text_muted);
+        let word = row().gap(TIGHT).center_y().child(mark).child(word);
+        control = control.child(word.key("chosen"));
+    } else {
+        let choice = computer.clone();
+        let choose = ui::button("Choose", Look::Plain)
+            .on_press(move |app: &mut App, _: &mut Tx| app.choose(choice.clone()));
+        let choose = choose.build(k).label(format!("Choose {name}"));
+        control = control.child(choose.key(format!("choose-{name}")));
+    }
+    if let Computer::Other(host) = computer {
+        control = control.child(menu(app, k, host, layer));
+    }
+    ui::item(k, &name, &about(app, computer, chosen), control).key(format!("row-{name}"))
+}
+
+/// What is known without asking it: another one answers only once it is chosen.
+fn about(app: &App, computer: &Computer, chosen: bool) -> String {
+    let works = chosen && app.cli.is_some();
+    if *computer == Computer::Here && !works && !app.computers.is_installed() {
+        return "Dungeon is not installed here".into();
+    }
+    match &app.unreadable {
+        Some(problem) if chosen => explain(problem).0.into(),
+        None if chosen && app.ready => {
+            let running = app.list.iter().filter(|dungeon| dungeon.is_running());
+            let all = ui::count(app.list.len(), "dungeon");
+            format!("{all}, {} running", running.count())
+        }
+        _ => String::new(),
+    }
+}
+
+fn menu(app: &App, k: &Kit, host: &Host, layer: &mut Vec<El>) -> El {
+    let label = format!("More for {host}");
+    let (toggled, gone) = (host.clone(), host.clone());
+    let trigger = ui::more_button(k, label.clone()).key(format!("more-{host}"));
+    let item = MenuItem::new("Remove from this list").key(format!("remove-{host}"));
+    let item = item.on_select_tx(move |app: &mut App, _: &mut Tx| {
+        app.adding.menu = None;
+        remove(app, &gone);
+    });
+    Menu::new(format!("menu-{host}"))
+        .label(label)
+        .placement(rune_kit::Placement::BottomEnd)
+        .open(app.adding.menu.as_ref() == Some(host))
+        .on_toggle(move |app: &mut App| {
+            let menu = &mut app.adding.menu;
+            *menu = (menu.as_ref() != Some(&toggled)).then(|| toggled.clone());
+        })
+        .on_close(|app: &mut App| app.adding.menu = None)
+        .trigger(trigger)
+        .item(item)
+        .build(k, layer)
+}
+
+/// The last row: a computer that is not in the list yet.
+fn new(app: &App, k: &Kit) -> El {
+    let name = ui::field_with(
         k,
         "computer-name",
         "SSH name of the computer",
         "me@workstation",
         &app.adding.name,
         |app| &mut app.adding.name,
+        |input| input.on_submit(add),
     );
     let go = ui::button("Add", Look::Main).on_press(add).build(k);
-    let field = row()
-        .w(crate::look::FIELD)
-        .gap(crate::look::NEAR)
-        .center_y();
-    let field = field.child(name).child(go.key("computer-add"));
-    let about = "As you would type it after ssh, or a name from your SSH settings.";
-    let mut parts = vec![
-        ui::prose(
+    let line = row().w_full().gap(NEAR).center_y().child(name);
+    let line = line.child(go.key("computer-add"));
+    let about = match &app.adding.wrong {
+        Some(wrong) => ui::mistake(k, wrong),
+        None => ui::note(
             k,
-            "See and use dungeons on another computer. This app signs in there with your own \
-             SSH settings and keys, and Dungeon has to be installed there.",
+            "As you would type it after ssh. This app signs in with your own SSH settings and \
+             keys. Dungeon has to be installed there.",
         ),
-        ui::section(k, "Add a computer", [ui::item(k, "SSH name", about, field)]),
-    ];
-    if let Some(wrong) = &app.adding.wrong {
-        parts.push(ui::banner(k, "This name cannot be used", wrong, []).key("computer-wrong"));
-    }
-    let listed = app.computers.others().iter().map(|host| {
-        let gone = host.clone();
-        let remove = ui::button("Remove", Look::Plain)
-            .on_press(move |app: &mut App, _: &mut Tx| remove(app, &gone));
-        let remove = remove.build(k).label(format!("Remove {host}"));
-        ui::item(k, host.as_str(), "", remove.key(format!("remove-{host}")))
-    });
-    let listed: Vec<El> = listed.collect();
-    if !listed.is_empty() {
-        parts.push(ui::section(k, "Your other computers", listed));
-        let note = "Removing one only takes it off this list. Its dungeons stay as they are.";
-        parts.push(ui::note(k, note));
-    }
-    ui::page(k, "computers", parts)
+    };
+    ui::form_row(k, "Add a computer", "", [line, about])
 }
 
 fn remove(app: &mut App, host: &Host) {
@@ -137,9 +193,11 @@ pub fn trouble(app: &App, k: &Kit, problem: &Problem) -> El {
         Some(Computer::Other(host)) => Some(host),
         _ => None,
     };
-    let again = ui::button("Try again", Look::Plain);
-    let again = again.on_press(|app: &mut App, _: &mut Tx| app.try_again());
-    let again = again.build(k).key("try-again");
+    let again = |look| {
+        let again = ui::button("Try again", look);
+        let again = again.on_press(|app: &mut App, _: &mut Tx| app.try_again());
+        again.build(k).key("try-again")
+    };
     let mut actions = Vec::new();
     match (problem, host) {
         (Problem::Missing | Problem::TooOld, _) => {
@@ -151,14 +209,22 @@ pub fn trouble(app: &App, k: &Kit, problem: &Problem) -> El {
         }
         _ => {}
     }
-    let mut buttons = row().gap(crate::look::NEAR);
-    if let (Problem::NewHost | Problem::NoLogin, Some(host)) = (problem, host) {
+    let connect = |host: &Host, look| {
         let host = host.clone();
-        let connect = ui::button("Connect once in a terminal", Look::Main)
+        let connect = ui::button("Connect once in a terminal", look)
             .on_press(move |app: &mut App, _: &mut Tx| app.connect_once(&host));
-        buttons = buttons.child(connect.build(k).key("connect-once"));
-    }
-    actions.push(buttons.child(again));
+        connect.build(k).key("connect-once")
+    };
+    let buttons = row().gap(NEAR);
+    actions.push(match (problem, host) {
+        (Problem::NewHost, Some(host)) => buttons
+            .child(connect(host, Look::Main))
+            .child(again(Look::Plain)),
+        (Problem::NoLogin, Some(host)) => buttons
+            .child(again(Look::Main))
+            .child(connect(host, Look::Plain)),
+        _ => buttons.child(again(Look::Main)),
+    });
     ui::empty(k, title, &ui::clean(&about), actions)
         .role("alert")
         .key("trouble")
@@ -166,6 +232,9 @@ pub fn trouble(app: &App, k: &Kit, problem: &Problem) -> El {
 
 /// There is no `dungeon` on this computer, or it is a Mac without another one yet.
 pub fn welcome(app: &App, k: &Kit) -> El {
+    let page = |title, about, actions: Vec<El>| {
+        ui::empty_with(k, Some(ui::castle()), title, about, actions)
+    };
     let other = |look| {
         let add = ui::button("Add another computer", look);
         let add = add.on_press(|app: &mut App, _: &mut Tx| {
@@ -174,21 +243,17 @@ pub fn welcome(app: &App, k: &Kit) -> El {
         add.build(k).key("add-computer")
     };
     if app.computers.chosen().is_none() {
-        return ui::empty(
-            k,
-            "Where are your dungeons?",
-            "A dungeon is a container for your coding agents. Dungeons do not run on a Mac \
-             yet, but this app can use those on another computer.",
-            [other(Look::Main)],
-        );
+        let about = "A dungeon is a container for your coding agents. Dungeons do not run on a \
+                     Mac yet, but this app can use those on another computer.";
+        let add = row().child(other(Look::Main));
+        return page("Where are your dungeons?", about, vec![add]);
     }
     let again = ui::button("I have installed it", Look::Main);
     let again = again.on_press(|app: &mut App, _: &mut Tx| app.try_again());
-    let buttons = row().gap(crate::look::NEAR);
-    let buttons = buttons
-        .child(other(Look::Plain))
-        .child(again.build(k).key("try-again"));
-    let how = install(app, k);
+    let buttons = row()
+        .gap(NEAR)
+        .child(again.build(k).key("try-again"))
+        .child(other(Look::Plain));
     let about = if cfg!(windows) {
         "A dungeon is a container for your coding agents: they see only the folders you \
          share. Here is how to install Dungeon on this computer:"
@@ -196,7 +261,20 @@ pub fn welcome(app: &App, k: &Kit) -> El {
         "A dungeon is a container for your coding agents: they see only the folders you \
          share. To install Dungeon on this computer, run this line in a terminal:"
     };
-    ui::empty(k, "Welcome to Dungeon", about, [how, buttons])
+    page("Welcome to Dungeon", about, vec![install(app, k), buttons])
+}
+
+/// Two others, and the menu of one.
+#[cfg(feature = "tooling")]
+pub fn several(app: &mut App) {
+    crate::fake::show(app, crate::fake::Fake::new());
+    for name in ["build.example.org", "me@workstation"] {
+        let host = Host::new(name).expect("a good name");
+        let _ = app.computers.add(host.clone());
+        app.adding.menu = Some(host);
+    }
+    let _ = app.computers.choose(Computer::Here);
+    app.open(super::Screen::Computers);
 }
 
 #[cfg(feature = "tooling")]
@@ -229,9 +307,32 @@ mod tests {
         assert_eq!(chosen, Some(&Computer::Other(host)));
         assert_eq!(runtime.state.screen, Screen::Dungeons);
         show(&mut runtime, Screen::Computers);
+        runtime.click("more-me@box");
+        settle(&mut runtime);
         runtime.click("remove-me@box");
         assert_eq!(runtime.state.computers.chosen(), Some(&Computer::Here));
         assert_eq!(runtime.state.screen, Screen::Computers);
+    }
+
+    #[test]
+    fn enter_adds_a_computer_and_the_list_chooses_another() {
+        let mut runtime = runtime(app(Fake::new()));
+        show(&mut runtime, Screen::Computers);
+        assert!(says(&runtime).contains("4 dungeons, 1 running"));
+        runtime.update(|app, _| app.adding.name = TextEdit::new("me@box"));
+        runtime.click("computer-name");
+        settle(&mut runtime);
+        runtime.key(rune::Key::Enter.into());
+        settle(&mut runtime);
+        let host = Computer::Other(Host::new("me@box").unwrap());
+        assert_eq!(runtime.state.computers.chosen(), Some(&host));
+        show(&mut runtime, Screen::Computers);
+        // There is no `dungeon` in a test.
+        assert!(says(&runtime).contains("Dungeon is not installed here"));
+        runtime.click("choose-This computer");
+        settle(&mut runtime);
+        assert_eq!(runtime.state.computers.chosen(), Some(&Computer::Here));
+        assert_eq!(runtime.state.screen, Screen::Dungeons);
     }
 
     #[test]

@@ -103,10 +103,6 @@ impl Computers {
         here.into_iter().chain(others).collect()
     }
 
-    pub fn others(&self) -> &[Host] {
-        &self.others
-    }
-
     /// None when there is none to choose: on a Mac, before another one is added.
     pub fn chosen(&self) -> Option<&Computer> {
         self.chosen.as_ref()
@@ -118,6 +114,11 @@ impl Computers {
             Computer::Here => self.program.clone().map(Cli::Here),
             Computer::Other(host) => Some(Cli::other(host.clone())),
         }
+    }
+
+    /// Whether `dungeon` is installed on this computer.
+    pub fn is_installed(&self) -> bool {
+        self.program.is_some()
     }
 
     /// Look for `dungeon` on this computer again.
@@ -239,7 +240,10 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
         let mut computers = open();
-        assert_eq!(computers.others(), std::slice::from_ref(&host));
+        assert_eq!(
+            computers.all(),
+            [Computer::Here, Computer::Other(host.clone())]
+        );
         assert_eq!(computers.chosen(), Some(&Computer::Other(host.clone())));
         assert!(computers.cli().unwrap().is_remote());
         computers.remove(&host).unwrap();

@@ -71,7 +71,7 @@ impl Screen {
             Self::Create => create::view(app, k),
             Self::Updates => updates::view(app, k),
             Self::Settings => settings::view(app, k, layer),
-            Self::Computers => computers::view(app, k),
+            Self::Computers => computers::view(app, k, layer),
         }
     }
 }
@@ -150,6 +150,11 @@ pub const SCENES: &[Scene] = &[
     }),
     ("create", |app| on(app, Screen::Create)),
     ("create-more", |app| create::scene(app, create::Scene::More)),
+    ("create-first", |app| {
+        fake::show(app, Fake::new().lists(Ok("[]")));
+        app.open(Screen::Create);
+    }),
+    ("create-copy", |app| create::scene(app, create::Scene::Copy)),
     ("create-wrong", |app| {
         create::scene(app, create::Scene::Wrong)
     }),
@@ -196,6 +201,13 @@ pub const SCENES: &[Scene] = &[
         settings::scene(app, settings::Scene::TooOld)
     }),
     ("computers", |app| on(app, Screen::Computers)),
+    ("computers-several", computers::several),
+    ("no-computer", |app| {
+        fake::show(app, Fake::new());
+        app.cli = None;
+        let prefs = rune::prefs::Prefs::memory();
+        app.computers = crate::computers::Computers::new(prefs, None, false);
+    }),
 ];
 
 #[cfg(feature = "tooling")]

@@ -502,7 +502,7 @@ restarts and deletes them, shares folders, changes [settings](#settings) and fin
 shells and sign-in open in your terminal program. [Install it](distribution.md#desktop-app) and open
 **Dungeon** from your application menu.
 
-It can also show the dungeons of another computer. Choose **Add a computer** at the top left and give
+It can also show the dungeons of another computer. Choose **Add or remove computers** at the top left and give
 the name you use with `ssh`, such as `me@desktop`. This uses your own SSH login to that computer, not
 the limited key that `dungeon connect` makes. That computer has to run Linux, with Dungeon on it, and
 let you in without a password (a key, or an SSH agent). A Windows computer does not work for this. On

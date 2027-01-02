@@ -167,10 +167,12 @@ pub fn sidebar(app: &App, k: &Kit) -> Vec<El> {
             });
         if job::is_working(app, &dungeon.name) {
             row = row.status(RowStatus::Busy);
-        } else {
+        } else if waiting || dungeon.state.is_none() {
+            // The dot tells the usual states apart.
             row = row.detail(ui::line(&status));
         }
-        k.focus_ring(row.build(k), 2.0, -2.0).label(label).key(key)
+        let row = k.focus_ring(row.build(k), 2.0, -2.0).label(label);
+        row.help(ui::line(&status)).key(key)
     });
     rows.chain(ui::more(k, app.list.len(), "dungeon")).collect()
 }
