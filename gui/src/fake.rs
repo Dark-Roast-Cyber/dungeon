@@ -87,9 +87,12 @@ pub const CONFIG: &str = r#"{"format":1,"error":null,"settings":[
   ],"dungeons":[],"folders":[],"boot":{"on":null,"commands":[]}}"#;
 
 /// `update --check --json`.
-pub const VERSIONS: &str = r#"{"format":1,
-  "self":{"installed":"0.4.4","newest":"0.5.0","available":true,"install":"release","can_update":true,
-    "notes":"https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v0.5.0","error":null},
+pub const VERSIONS: &str = concat!(
+    r#"{"format":1,
+  "self":{"installed":""#,
+    env!("CARGO_PKG_VERSION"),
+    r#"","newest":"99.1.0","available":true,"install":"release","can_update":true,
+    "notes":"https://github.com/Dark-Roast-Cyber/dungeon/releases/tag/v99.1.0","error":null},
   "agents":{"opencode":{"newest":"2.7.0","error":null},"claude":{"newest":"2.1.358","error":null},
     "codex":{"newest":"0.180.0","error":null}},
   "dungeons":[
@@ -100,7 +103,8 @@ pub const VERSIONS: &str = r#"{"format":1,
     {"name":"scratch","state":"stopped","agents":[{"agent":"codex","installed":null,"available":null}],
       "image_built":"2026-11-02T08:00:00Z","restart_needed":false,"error":null},
     {"name":"new","state":"not started yet","agents":[],"image_built":null,"restart_needed":false,"error":null}
-  ]}"#;
+  ]}"#
+);
 
 /// What a pretended command does next.
 #[derive(Clone)]

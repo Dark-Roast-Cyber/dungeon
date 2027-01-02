@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
+
+Still an early preview, and still a prerelease. Linux x64 is the tested platform; Windows 11 is new,
+and macOS is experimental.
+
+Install or upgrade on Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scripts/install.sh | sh
+```
+
+If you installed from source, use `dungeon update self` instead, and for the desktop app
+`./scripts/install-local.sh --gui --replace` in your checkout. Then run `dungeon` or
+`dungeon reload` once for each dungeon. Logins, sessions and files are kept.
 
 **New**
 
@@ -14,13 +27,13 @@
   curl -fsSL https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scripts/install.sh | sh -s -- --gui
   ```
 
-  `--remove-gui` in place of `--gui` removes it. See [the guide](docs/guide.md#desktop-app).
+  `--remove-gui` in place of `--gui` removes it. See [the guide](https://github.com/Dark-Roast-Cyber/dungeon/blob/v0.5.0/docs/guide.md#desktop-app).
 - **`dungeon update self` also updates an installed release,** and the desktop app with it.
 - **See what can be updated.** `dungeon update --check` shows newer versions of Dungeon and of the
   agents in each dungeon, with the command for each. It asks GitHub and npm, and changes nothing.
 - **More for other programs.** `dungeon status --json` describes one dungeon completely,
   `dungeon update --check --json` has the versions, and `dungeon list --json` says which dungeon is the
-  default. See [architecture](docs/architecture.md#modules).
+  default. See [architecture](https://github.com/Dark-Roast-Cyber/dungeon/blob/v0.5.0/docs/architecture.md#modules).
 - **Change any setting from a terminal.** `dungeon config set KEY VALUE` and `dungeon config unset KEY`
   write `config.toml` for you, for everything, one dungeon (`-d NAME`) or one folder (`--folder PATH`).
   `--add` and `--remove` change lists. They restart nothing and say which running dungeons wait for a
@@ -39,6 +52,9 @@
   a needless question before a restart.
 - Commands that take a setting out of `config.toml`, such as `dungeon destroy`, leave its explanation there.
 - A comment at the end of `config.toml` stays where it is when a command adds a section.
+
+See the [guide](https://github.com/Dark-Roast-Cyber/dungeon/blob/v0.5.0/docs/guide.md) and
+[what was tried on real systems](https://github.com/Dark-Roast-Cyber/dungeon/blob/v0.5.0/docs/validation.md).
 
 ## 0.4.4
 
