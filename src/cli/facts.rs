@@ -96,6 +96,7 @@ struct Opencode {
     imported: Vec<String>,
     shared: Option<bool>,
     outdated: Option<bool>,
+    available: Option<Vec<String>>,
 }
 
 #[derive(Default, Serialize)]
@@ -216,11 +217,13 @@ impl Facts {
         for agent in &mut self.agents {
             agent.selected = Some(config.harnesses.contains(&agent.agent));
         }
+        let available = self.known(import::available());
         self.opencode = Opencode {
             mode: Some(config.config_mode()),
             imported: config.opencode_import.clone(),
             shared: Some(import::shared(env)),
             outdated: None,
+            available,
         };
         let key = match crate::windows::home() {
             Some(home) => crate::windows::ssh::key_path(&home, &env.name),
