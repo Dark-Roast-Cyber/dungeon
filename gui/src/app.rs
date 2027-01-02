@@ -545,7 +545,9 @@ fn sidebar(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         let key = format!("screen-{screen:?}").to_lowercase();
         let mut name = label.to_owned();
         if has_news {
-            row = row.status(RowStatus::Unread);
+            // In red: a dungeon that runs has a dot as the words are.
+            let dot = el().size(7.0, 7.0).radius(3.5).fill(k.c.icon_accent);
+            row = row.status(RowStatus::Other(dot));
             name.push_str(", new versions found");
         }
         k.focus_ring(row.build(k), 2.0, -2.0).label(name).key(key)

@@ -432,7 +432,7 @@ fn tabs(k: &Kit, chosen: Tab) -> El {
     let at = TABS.iter().position(|(tab, _)| *tab == chosen);
     let look = SegmentedLook {
         track_fill: rune::Color::TRANSPARENT,
-        indicator_fill: k.c.hover,
+        indicator_fill: k.c.layer_04,
         ..SegmentedLook::flat(k)
     };
     let mut tabs = SegmentedControl::new(&names, at)

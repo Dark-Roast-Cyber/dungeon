@@ -47,7 +47,7 @@ fn one(app: &App, k: &Kit, computer: &Computer, layer: &mut Vec<El>) -> El {
     let name = computer.to_string();
     let mut control = row().gap(NEAR).center_y();
     if chosen {
-        let mark = rune::icon(&glyphs::CHECK, 14.0).color(k.c.icon_accent);
+        let mark = rune::icon(&glyphs::CHECK, 14.0).color(k.c.icon_base);
         let word = text("In use").font(k.ty.ui).color(k.c.text_muted);
         let word = row().gap(TIGHT).center_y().child(mark).child(word);
         control = control.child(word.key("chosen"));

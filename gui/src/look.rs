@@ -1,7 +1,9 @@
-//! Colors and sizes. Greys, and the blue of the icon for the one thing to press, what is chosen
-//! and the charts. Green runs, amber waits, red is wrong, and each has words beside it. Lists
-//! are rows on the page with a line between them, not boxes: only what was printed, what is
-//! typed and what needs an answer has an edge around it.
+//! Colors and sizes. Black and white, and one red: filled for the one thing to press, and for the
+//! line of a chart, progress and news. What is wrong or deletes something is red too, so it is
+//! never only that: it has a sign and words, and its button is an outline. What is chosen,
+//! switched on or runs is as the words are. Green is only for lines that were added. Lists are
+//! rows on the page with a line between them, not boxes: only what was printed, what is typed and
+//! what needs an answer has an edge around it.
 
 use rune::{Color, Shadow, hex};
 use rune_kit::{CheckboxColors, Elevation, Kit, PaletteFocus, PaletteSeed, SwitchLook, glyphs};
@@ -30,65 +32,69 @@ pub const SIDEBAR_ROW: f32 = 32.0;
 
 /// The edge of what is typed in, ticked or switched: where it is has to be seen.
 fn edge(dark: bool) -> Color {
-    color(if dark { "#626d71" } else { "#848f93" })
+    color(if dark { "#8a8a8a" } else { "#6b6b6b" })
 }
 
-/// The icon's two colors: behind the castle, and the castle.
-pub fn icon() -> [Color; 2] {
-    [color("#16303a"), color("#5fd3e6")]
-}
+/// The red of the icon, with white words on it.
+const RED: &str = "#e5141e";
 
 pub fn kit(dark: bool) -> Kit {
     let seed = if dark {
         PaletteSeed {
-            bg: color("#14181a"),
-            fg: color("#e8ecec"),
-            accent: color("#5fd3e6"),
+            bg: Color::BLACK,
+            fg: Color::WHITE,
+            // Brighter, as it is thin: words and lines.
+            accent: color("#ff4040"),
         }
     } else {
         PaletteSeed {
-            bg: color("#ffffff"),
-            fg: color("#16211f"),
-            accent: color("#0f6c80"),
+            bg: Color::WHITE,
+            fg: Color::BLACK,
+            accent: color("#d90412"),
         }
     };
-    let mut kit = Kit::from_palette_focus(seed, PaletteFocus::Accent);
-    // The derived ones are hard to read at small sizes.
-    kit.c.text_muted = color(if dark { "#aeb7b9" } else { "#4f5a5d" });
-    kit.c.text_faint = color(if dark { "#8f9a9d" } else { "#657175" });
-    // The derived ones are as blue as the accent.
+    // A field with a red ring would look wrong.
+    let mut kit = Kit::from_palette_focus(seed, PaletteFocus::Ink);
+    // The derived ones are hard to see at small sizes.
+    kit.c.text_muted = color(if dark { "#c8c8c8" } else { "#3a3a3a" });
+    kit.c.text_faint = color(if dark { "#a3a3a3" } else { "#595959" });
+    (kit.c.icon_faint, kit.c.icon_weaker) = (kit.c.text_faint, kit.c.text_faint);
+    kit.c.border_disabled = color(if dark { "#5a5a5a" } else { "#a8a8a8" });
     (kit.c.layer_01, kit.c.bg_deep) = if dark {
-        (color("#1b2022"), color("#101315"))
+        (color("#121212"), color("#0d0d0d"))
     } else {
-        (color("#f6f7f7"), color("#f6f7f7"))
+        (color("#f5f5f5"), color("#f5f5f5"))
     };
     // A switch that is off.
-    kit.c.layer_04 = color(if dark { "#353e41" } else { "#e4e8e8" });
+    kit.c.layer_04 = color(if dark { "#333333" } else { "#e0e0e0" });
     (kit.c.border_weak, kit.c.border_base) = if dark {
-        (color("#2a3134"), color("#353e41"))
+        (color("#2e2e2e"), color("#4a4a4a"))
     } else {
-        (color("#e4e8e8"), color("#d3d9da"))
+        (color("#dcdcdc"), color("#b8b8b8"))
     };
     // Flat: the derived sheen on buttons looks dirty on white.
     kit.c.depth_top = Color::TRANSPARENT;
     kit.c.depth_bottom = Color::TRANSPARENT;
-    // The main button, in the two colors of the icon.
-    let [deep, bright] = icon();
-    (kit.c.bg_contrast, kit.c.text_contrast) = if dark {
-        (bright, color("#0c2229"))
-    } else {
-        (deep, Color::WHITE)
-    };
-    // A notice is told by its icon and its title, so its box can stay quiet.
+    // The main button.
+    (kit.c.bg_contrast, kit.c.text_contrast) = (color(RED), Color::WHITE);
+    // Under the pointer it gets darker, so that its words stay as easy to read.
+    kit.c.contrast_hover = Color::BLACK.alpha(0.1);
+    kit.c.contrast_pressed = Color::BLACK.alpha(0.2);
+    // A notice is told by its icon and its title, and one about a problem by its edge too.
+    (kit.c.danger.fg, kit.c.danger.icon) = (seed.accent, seed.accent);
+    (kit.c.warning.fg, kit.c.warning.icon) = (seed.fg, seed.fg);
+    kit.c.success.icon = seed.fg;
     for tone in [&mut kit.c.warning, &mut kit.c.danger, &mut kit.c.success] {
         (tone.bg, tone.border) = (kit.c.layer_01, kit.c.border_base);
     }
-    // The derived ones make a switch look black, and a ticked box look empty.
-    (kit.c.knob, kit.c.knob_on) = (Color::WHITE, Color::WHITE);
+    kit.c.danger.border = seed.accent;
+    // What is switched on, ticked or new.
+    kit.c.bg_accent = seed.fg;
+    (kit.c.knob, kit.c.knob_on) = (edge(dark), seed.bg);
     kit.metrics.checkbox = Some(CheckboxColors {
-        fill: kit.c.bg_accent,
-        border: kit.c.bg_accent,
-        mark: if dark { kit.c.bg_base } else { Color::WHITE },
+        fill: seed.fg,
+        border: seed.fg,
+        mark: seed.bg,
         unchecked_border: Some(edge(dark)),
         ..CheckboxColors::kit(&kit)
     });
@@ -129,8 +135,28 @@ mod tests {
     #[test]
     fn fields_and_switches_can_be_seen_in_both_themes() {
         for dark in [false, true] {
-            let contrast = edge(dark).contrast(kit(dark).c.bg_base);
-            assert!(contrast >= 3.0, "dark {dark}: {contrast}");
+            let c = kit(dark).c;
+            for ground in [c.bg_base, c.layer_01, c.bg_deep] {
+                let contrast = edge(dark).contrast(ground);
+                assert!(contrast >= 3.0, "dark {dark}: {contrast}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_red_can_be_seen_in_both_themes_and_read_on_the_main_button() {
+        for dark in [false, true] {
+            let c = kit(dark).c;
+            for over in [c.contrast_hover.a, c.contrast_pressed.a, 0.0] {
+                let red = c.bg_contrast.mix(Color::BLACK, over);
+                assert!(c.text_contrast.contrast(red) >= 4.5);
+            }
+            for red in [c.bg_contrast, c.icon_accent, c.danger.icon] {
+                for ground in [c.bg_base, c.layer_01] {
+                    let contrast = red.contrast(ground);
+                    assert!(contrast >= 3.0, "dark {dark}: {contrast}");
+                }
+            }
         }
     }
 

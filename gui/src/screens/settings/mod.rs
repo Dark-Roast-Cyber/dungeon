@@ -276,7 +276,7 @@ fn mistake(k: &Kit, shown: &Shown, error: &str) -> El {
         .description("You cannot change anything here until it is corrected.")
         .role("alert")
         .child(error)
-        .action(edit_button(k, "Correct it", Look::Main).key("correct"))
+        .action(edit_button(k, "Correct it", Look::Plain).key("correct"))
         .action(again(k));
     ui::notice(k, notice).key("mistake")
 }
@@ -340,8 +340,8 @@ fn new_folder(app: &App, k: &Kit, form: &NewFolder) -> El {
         &mut app.settings.folder.typed
     });
     let wrong = form.wrong.as_ref().map(|wrong| {
-        let wrong = text(wrong.clone()).font(k.ty.ui).color(k.c.danger.fg);
-        wrong.wrap().role("alert").key("new-folder-wrong")
+        let wrong = ui::wrong_note(k, wrong.clone());
+        wrong.role("alert").key("new-folder-wrong")
     });
     let cancel = ui::button("Cancel", Look::Plain).on_press(|app: &mut App, tx: &mut Tx| {
         app.settings.folder = NewFolder::default();
@@ -410,10 +410,7 @@ fn folder(app: &App, k: &Kit, entry: &Folder, off: bool) -> El {
     let item = ui::item(k, &path, &ui::line(&about.join(" · ")), buttons);
     let mut refused = state.refused.iter().filter(|(place, _)| place.of == of);
     let error = refused.next().map(|(_, refusal)| {
-        let error = text(refusal.text.clone())
-            .font(k.ty.ui)
-            .color(k.c.danger.fg);
-        let error = error.wrap_anywhere().w_full().role("alert");
+        let error = ui::wrong_note(k, refusal.text.clone()).role("alert");
         col().w_full().pb(NEAR).child(error)
     });
     col().w_full().child(item).children(error)
