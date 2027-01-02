@@ -103,7 +103,7 @@ fn copy(app: &mut App, name: &str, chosen: &[String], tx: &mut Tx) {
         args.extend(chosen.iter().map(String::as_str));
     }
     let mut task = task(name, &args, [""; 3]);
-    task.asks = "Copy your OpenCode settings?".into();
+    task.asks = format!("Copy your OpenCode settings to \u{201c}{name}\u{201d}?");
     task.doing = "Copying your OpenCode settings".into();
     task.done = "Copied your OpenCode settings.".into();
     let then = Then {
@@ -120,7 +120,7 @@ fn copy(app: &mut App, name: &str, chosen: &[String], tx: &mut Tx) {
 /// Dungeon removes it at once and asks only before the restart, so this does.
 fn remove(app: &mut App, name: &str) {
     let mut task = task(name, &["import", "opencode", "--remove"], [""; 3]);
-    task.asks = "Restart it without the copy?".into();
+    task.asks = format!("Remove the copy of your OpenCode settings from \u{201c}{name}\u{201d}?");
     task.doing = "Removing the copy of your OpenCode settings".into();
     task.done = "Removed the copy of your OpenCode settings.".into();
     app.confirm = Some(Confirm {

@@ -279,8 +279,9 @@ fn open_button(
     let agent = agent(app, dungeon).map_or_else(|| "an agent".into(), dungeon::agent);
     let first = folder.is_none_or(|folder| dungeon.folders.first() == Some(folder));
     let page = &app.dungeons.page;
-    // A form that is open has the main button.
-    let main = first && !page.form.open && !page.run.is_open(dungeon);
+    // A form that is open has the main button, and so has Start.
+    let starts = !dungeon.is_running() && !dungeon.needs_restart();
+    let main = first && !starts && !page.form.open && !page.run.is_open(dungeon);
     let look = if main { Look::Main } else { Look::Plain };
     let (name, folder) = (dungeon.name.clone(), folder.cloned());
     let button = ui::button("Open", look).disabled(busy);

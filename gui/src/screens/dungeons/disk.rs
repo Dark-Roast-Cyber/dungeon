@@ -1,4 +1,4 @@
-//! What a dungeon keeps on disk, as `dungeon usage --disk --json` tells. Measuring can take a
+//! What a dungeon keeps on disk, as `dungeon usage --json --disk` tells. Measuring can take a
 //! minute, so it is asked only while its tab shows, and when something may have changed.
 
 use std::collections::BTreeMap;
@@ -7,6 +7,7 @@ use rune::{El, el, row, text};
 use rune_kit::Kit;
 use serde::Deserialize;
 
+use super::Tab;
 use super::usage::gigabytes;
 use crate::app::App;
 use crate::cli::Problem;
@@ -30,6 +31,8 @@ struct Measured {
     /// Why there are none.
     problem: Option<String>,
     busy: bool,
+    /// A command has ended while it was measured: what comes may be from before.
+    stale: bool,
     /// It was asked and nothing has happened since.
     fresh: bool,
 }
@@ -67,7 +70,7 @@ impl State {
     /// A command has ended, or the user asks.
     pub fn changed(&mut self) {
         for measured in self.0.values_mut() {
-            measured.fresh = false;
+            (measured.fresh, measured.stale) = (false, measured.busy);
         }
     }
 }
@@ -80,7 +83,8 @@ pub fn read(app: &mut App, name: &str) {
     }
     (measured.busy, measured.fresh) = (true, true);
     let about = name.to_owned();
-    let args = [&format!("--dungeon={name}"), "usage", "--disk", "--json"];
+    // In this order an older Dungeon complains of `--json`, which says that it is older.
+    let args = [&format!("--dungeon={name}"), "usage", "--json", "--disk"];
     app.read(&args, move |app, usage: Result<Usage, Problem>, _| {
         let measured = app.dungeons.disk.0.entry(about.clone()).or_default();
         measured.busy = false;
@@ -96,8 +100,13 @@ pub fn read(app: &mut App, name: &str) {
             Err(Problem::TooOld) => (None, None),
             Err(problem) => (None, Some(job::told(&problem))),
         };
-        // It is measured again when the tab is opened again.
-        measured.fresh = measured.problem.is_none();
+        // If not, it is measured again when the tab is opened again.
+        measured.fresh = measured.problem.is_none() && !measured.stale;
+        let stale = std::mem::take(&mut measured.stale);
+        let page = &app.dungeons.page;
+        if stale && page.tab == Tab::Details && page.name == about {
+            read(app, &about);
+        }
     });
 }
 
@@ -157,7 +166,7 @@ mod tests {
     use crate::cli::Problem;
     use crate::fake::{DISK, Fake};
 
-    const READ: &str = "--dungeon=work usage --disk --json";
+    const READ: &str = "--dungeon=work usage --json --disk";
 
     #[test]
     fn it_is_measured_when_the_tab_opens_and_not_again_until_something_changes() {
@@ -187,10 +196,20 @@ mod tests {
     }
 
     #[test]
+    fn a_command_that_ends_while_it_is_measured_has_it_measured_again() {
+        let mut runtime = runtime(app(Fake::new()));
+        runtime.click("details");
+        runtime.update(|app, _| app.changed());
+        settle(&mut runtime);
+        assert_eq!(runtime.state.fake().count(READ), 2);
+        assert!(says(&runtime).contains("Home | 2.3 GB"));
+    }
+
+    #[test]
     fn what_is_not_known_is_not_drawn_as_nothing() {
         let some = DISK.replace("\"home\":2310000000", "\"home\":null");
         let some = some.replace("184000000", "0");
-        let mut runtime = runtime(app(Fake::new().answers("usage --disk", &some)));
+        let mut runtime = runtime(app(Fake::new().answers("usage --json --disk", &some)));
         runtime.click("details");
         settle(&mut runtime);
         let shown = says(&runtime);
@@ -205,11 +224,11 @@ mod tests {
             .replace("184000000", "null")
             .replace("1420000000", "null");
         let why = Problem::Said("the volume is gone".into());
-        let wrong = Fake::new().refuses("usage --disk", why);
+        let wrong = Fake::new().refuses("usage --json --disk", why);
         for (fake, told) in [
             (wrong, "The volume is gone"),
             (
-                Fake::new().answers("usage --disk", &null),
+                Fake::new().answers("usage --json --disk", &null),
                 "Dungeon could not measure it.",
             ),
         ] {
@@ -221,7 +240,7 @@ mod tests {
                 shown.to_lowercase().contains(&told.to_lowercase()),
                 "{shown}"
             );
-            runtime.state.fake().set_answer("usage --disk", DISK);
+            runtime.state.fake().set_answer("usage --json --disk", DISK);
             runtime.click("work");
             runtime.click("details");
             settle(&mut runtime);
@@ -233,8 +252,8 @@ mod tests {
     fn without_sizes_there_is_no_chart() {
         let new = DISK.replace("2310000000", "0").replace("184000000", "0");
         let new = new.replace("1420000000", "null");
-        let old = Fake::new().refuses("usage --disk", Problem::TooOld);
-        for fake in [old, Fake::new().answers("usage --disk", &new)] {
+        let old = Fake::new().refuses("usage --json --disk", Problem::TooOld);
+        for fake in [old, Fake::new().answers("usage --json --disk", &new)] {
             let mut runtime = runtime(app(fake));
             runtime.click("details");
             settle(&mut runtime);

@@ -60,7 +60,7 @@ pub fn connect(app: &mut App, name: &str, remote: bool, undo: bool, tx: &mut Tx)
     let mut args = vec!["connect", if remote { "remote" } else { "local" }];
     args.extend(undo.then_some("--undo"));
     let mut task = task(name, &args, [""; 3]);
-    task.asks = "Connect it?".into();
+    task.asks = format!("Get the instructions for \u{201c}{name}\u{201d}?");
     task.doing = "Getting the instructions".into();
     task.done = "The instructions are ready.".into();
     let found: fn(&mut App, &str, &Printed) = match (remote, undo) {

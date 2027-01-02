@@ -313,10 +313,15 @@ impl App {
         matches!(self.computers.chosen(), Some(Computer::Other(_)))
     }
 
-    /// A path on the chosen computer, short if it is in the user's home here.
+    /// A path on the chosen computer, short if it is in the user's home here or was typed so for
+    /// another one: see [`App::typed_folder`].
     pub fn tilde(&self, path: &Path) -> String {
         if self.is_remote() {
-            return path.display().to_string();
+            let path = path.to_string_lossy();
+            return match path.strip_prefix("./") {
+                Some(below) => format!("~/{below}"),
+                None => path.into_owned(),
+            };
         }
         crate::dungeon::tilde(path, &self.home)
     }
@@ -948,6 +953,7 @@ mod tests {
         assert!(app.typed_folder("").is_err() && app.typed_folder("src").is_err());
         app.computers.add(Host::new("box").unwrap()).unwrap();
         assert_eq!(app.typed_folder("~/a b").unwrap(), "./a b");
+        assert_eq!(app.tilde("./a b".as_ref()), "~/a b");
         assert_eq!(app.typed_folder("/srv/x").unwrap(), "/srv/x");
         assert_eq!(app.tilde("/home/me/x".as_ref()), "/home/me/x");
     }

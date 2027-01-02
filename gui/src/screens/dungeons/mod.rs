@@ -112,6 +112,11 @@ impl Page {
 }
 
 impl State {
+    fn next_turn(&mut self) -> u32 {
+        self.turn += 1;
+        self.turn
+    }
+
     /// The list was read. The first time, show the first dungeon.
     pub fn listed(&mut self, dungeons: &[Dungeon], first: bool) {
         if self.selected.is_none() && first {
@@ -546,6 +551,7 @@ pub enum Scene {
     Usual,
     /// As most are: nothing waits.
     Calm,
+    StoppedFolders,
     Working,
     Question,
     /// More than is kept of it.
@@ -712,7 +718,7 @@ pub fn scene(app: &mut App, scene: Scene) {
         Scene::Ssh => quiet().answers("ssh-config", CONFIG),
         Scene::Unmeasured => {
             let why = Problem::Said("podman did not answer within a minute".into());
-            quiet().refuses("usage --disk", why)
+            quiet().refuses("usage --json --disk", why)
         }
         _ => quiet(),
     };
@@ -725,7 +731,7 @@ pub fn scene(app: &mut App, scene: Scene) {
     }
     show(app, fake);
     let name = match scene {
-        Scene::Stopped => "scratch",
+        Scene::Stopped | Scene::StoppedFolders => "scratch",
         _ => "work",
     };
     app.dungeons.selected = Some(name.into());
@@ -734,7 +740,7 @@ pub fn scene(app: &mut App, scene: Scene) {
     let tx = &mut Tx::default();
     let page = &mut app.dungeons.page;
     match scene {
-        Scene::Usual | Scene::Calm | Scene::Limits => {}
+        Scene::Usual | Scene::Calm | Scene::Limits | Scene::StoppedFolders => {}
         Scene::Question | Scene::LongQuestion => delete(app, name, tx),
         Scene::Elsewhere => delete(app, "play", tx),
         Scene::Working | Scene::Failed => restart(app, name, tx),
@@ -801,7 +807,7 @@ mod tests {
             "list --json",
             "status --json",
             "usage --json",
-            "usage --disk --json",
+            "usage --json --disk",
             " diff ",
             " doctor",
             " ssh-config",
@@ -1733,15 +1739,24 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_without_changes_has_nothing_to_apply() {
+        let mut runtime = runtime(app(Fake::new().answers("diff", "")));
+        runtime.click("changes-1");
+        settle(&mut runtime);
+        assert!(says(&runtime).contains("No files changed"));
+        assert!(runtime.find("changes-apply").is_none());
+    }
+
+    #[test]
     fn a_configuration_that_windows_cannot_use_is_not_offered() {
         let file = "/home/me/.config/dungeon/envs/work/id_ed25519";
         assert!(STATUS.contains(file));
-        let windows = STATUS.replace(file, r"\\\\wsl.localhost\\dungeon\\home\\me\\id_ed25519");
+        let windows = STATUS.replace(file, r"C:\\Users\\Me\\.ssh\\dungeon\\default");
         let mut runtime = runtime(app(Fake::new().answers("work status", &windows)));
         open(&mut runtime, Tab::Connect);
         press(&mut runtime, "ssh-trigger");
         settle(&mut runtime);
-        assert!(says(&runtime).contains(r"\\wsl.localhost\dungeon"));
+        assert!(says(&runtime).contains(r"C:\Users\Me\.ssh\dungeon\default"));
         assert!(runtime.find("key-add").is_some() && runtime.find("ssh-config").is_none());
     }
 

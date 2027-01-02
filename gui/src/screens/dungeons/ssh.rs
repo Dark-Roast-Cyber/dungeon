@@ -39,7 +39,8 @@ impl State {
 
 /// What `dungeon ssh-config` printed.
 enum Config {
-    Reading,
+    /// By the turn: one that was asked before is not taken for it.
+    Reading(u32),
     Text {
         hosts: String,
         /// The line that makes `ssh` read the configuration of every dungeon.
@@ -62,12 +63,14 @@ pub fn ask_key(app: &mut App, removes: bool, tx: &mut Tx) {
 }
 
 pub fn read_config(app: &mut App, name: &str) {
-    app.dungeons.page.ssh.config = Some(Config::Reading);
+    let turn = app.dungeons.next_turn();
+    app.dungeons.page.ssh.config = Some(Config::Reading(turn));
     let about = name.to_owned();
     let args = [&format!("--dungeon={name}"), "ssh-config"];
     app.print(&args, move |app, result, _| {
         let page = &mut app.dungeons.page;
-        if page.name != about || page.ssh.config.is_none() {
+        let waits = matches!(page.ssh.config, Some(Config::Reading(now)) if now == turn);
+        if page.name != about || !waits {
             return;
         }
         page.ssh.config = Some(match result {
@@ -89,7 +92,11 @@ pub fn read_config(app: &mut App, name: &str) {
 fn change(app: &mut App, name: &str, args: &[&str], [doing, done]: [&str; 2], tx: &mut Tx) {
     let args: Vec<&str> = std::iter::once(&"key").chain(args).copied().collect();
     let mut task = task(name, &args, [""; 3]);
-    (task.asks, task.doing, task.done) = ("Change its keys?".into(), doing.into(), done.into());
+    (task.asks, task.doing, task.done) = (
+        format!("Change the keys of \u{201c}{name}\u{201d}?"),
+        doing.into(),
+        done.into(),
+    );
     let then = Then {
         run: Some(|app, name, _| {
             if app.dungeons.page.name == name {
@@ -219,7 +226,7 @@ pub fn view(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool, layer: &mut Vec<E
         return Some(fold.build(k));
     }
     let mut rows = vec![ui::block([values(app, k, ssh)])];
-    if !is_windows(ssh) {
+    if !is_windows(app, ssh) {
         rows.push(config_row(k, dungeon, state));
     }
     if let Some(config @ (Config::Text { .. } | Config::Failed(_))) = &state.config {
@@ -237,9 +244,10 @@ pub fn view(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool, layer: &mut Vec<E
 
 /// Dungeon is in WSL there, and its configuration names files as WSL does, which Windows' `ssh`
 /// does not find. `connect local` writes one for Windows.
-fn is_windows(ssh: &Ssh) -> bool {
+fn is_windows(app: &App, ssh: &Ssh) -> bool {
+    // Another computer shows it only once it is connected.
     let file = ssh.key_file.as_ref();
-    file.is_some_and(|file| file.starts_with(r"\\"))
+    cfg!(windows) && !app.is_remote() || file.is_some_and(|file| file.contains('\\'))
 }
 
 fn values(app: &App, k: &Kit, ssh: &Ssh) -> El {
@@ -282,7 +290,7 @@ fn config_row(k: &Kit, dungeon: &Dungeon, state: &State) -> El {
 
 fn config_block(k: &Kit, config: &Config) -> El {
     let parts = match config {
-        Config::Reading => vec![],
+        Config::Reading(_) => vec![],
         Config::Failed(problem) => {
             vec![ui::banner(k, "That did not work", &job::told(problem), [])]
         }

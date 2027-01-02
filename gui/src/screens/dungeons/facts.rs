@@ -170,8 +170,7 @@ pub fn of_folder<'a>(app: &'a App, dungeon: &Dungeon, folder: &Folder) -> Option
 
 /// Read them again. The old ones stay until then.
 pub fn read(app: &mut App) {
-    app.dungeons.turn += 1;
-    let turn = app.dungeons.turn;
+    let turn = app.dungeons.next_turn();
     let name = app.dungeons.page.name.clone();
     let listed = app.list.iter().find(|dungeon| dungeon.name == name);
     let listed = listed.cloned();

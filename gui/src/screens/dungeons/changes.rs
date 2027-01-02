@@ -14,6 +14,8 @@ use crate::ui::{self, Look, Mark, Output};
 /// What `dungeon diff` said about one safe copy.
 pub struct Changes {
     copy: String,
+    /// Of the last time it was asked: an answer from before is not taken for it.
+    turn: u32,
     read: Read,
 }
 
@@ -29,6 +31,8 @@ struct Found {
     /// Lines added and removed, if all was read.
     lines: [usize; 2],
     text: Option<Output>,
+    /// As far as is known, there is something to apply.
+    some: bool,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -118,6 +122,7 @@ fn arrange(printed: &Printed) -> Found {
     Found {
         files: told,
         lines,
+        some: printed.cut || !files.is_empty(),
         text: (all.cut || !all.out.is_empty()).then(|| Output::new(&all, mark)),
     }
 }
@@ -148,14 +153,16 @@ pub fn read_again(app: &mut App) {
 
 pub fn read(app: &mut App, name: &str, copy: &str) {
     let args = [&format!("--dungeon={name}"), "diff", "--", copy];
+    let turn = app.dungeons.next_turn();
     app.dungeons.page.changes = Some(Changes {
         copy: copy.to_owned(),
+        turn,
         read: Read::Busy,
     });
-    let (about, copy) = (name.to_owned(), copy.to_owned());
+    let about = name.to_owned();
     app.print(&args, move |app, result, _| {
         let page = &mut app.dungeons.page;
-        let changes = page.changes.as_mut().filter(|changes| changes.copy == copy);
+        let changes = page.changes.as_mut().filter(|changes| changes.turn == turn);
         if let Some(changes) = changes.filter(|_| page.name == about) {
             changes.read = match result {
                 Ok(printed) => Read::Done(arrange(&printed)),
@@ -168,7 +175,7 @@ pub fn read(app: &mut App, name: &str, copy: &str) {
 pub fn apply(app: &mut App, name: &str, copy: &Folder, tx: &mut Tx) {
     app.dungeons.page.changes = None;
     let verb = [
-        "Apply the changes in",
+        "Apply the changes of",
         "Applying the changes in",
         "Applied the changes in",
     ];
@@ -237,6 +244,9 @@ fn heading(k: &Kit, dungeon: &Dungeon, copy: &Folder, found: &Found, busy: bool)
             .child(count(format!("+{added}"), k.c.success.fg))
             .child(count(format!("\u{2212}{removed}"), k.c.danger.fg));
         line = line.child(lines.role("img").label(told));
+    }
+    if !found.some {
+        return line;
     }
     let (name, copy) = (dungeon.name.clone(), copy.clone());
     let take = ui::button("Apply changes…", Look::Plain).disabled(busy);

@@ -170,6 +170,9 @@ pub const SCENES: &[Scene] = &[
     ("dungeon-stopped", |app| {
         dungeons::scene(app, dungeons::Scene::Stopped)
     }),
+    ("dungeon-stopped-folders", |app| {
+        dungeons::scene(app, dungeons::Scene::StoppedFolders)
+    }),
     ("dungeon-wrong", |app| {
         dungeons::scene(app, dungeons::Scene::Wrong)
     }),

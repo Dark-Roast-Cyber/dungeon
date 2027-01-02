@@ -286,7 +286,7 @@ fn uses(app: &mut Runtime<App>, terminal: &Terminal) {
     press(app, "details");
     wait(app, "sizes", |app| {
         let shown = says(app);
-        let (_, sizes) = shown.split_once("Home | System image").unwrap_or_default();
+        let (_, sizes) = shown.split_once("Disk space").unwrap_or_default();
         // A home with an agent, and the image: neither is unknown or nothing.
         sizes
             .split(" | ")

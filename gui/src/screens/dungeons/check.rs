@@ -14,7 +14,8 @@ use crate::look::{HAIR, NEAR, TIGHT};
 use crate::ui::{self, Look, Output};
 
 pub enum Checked {
-    Reading,
+    /// By the turn: one that was asked before is not taken for it.
+    Reading(u32),
     Found(Findings),
     /// It said something else.
     Text(Output),
@@ -128,13 +129,15 @@ impl Finding {
 }
 
 pub fn start(app: &mut App, name: &str) {
-    app.dungeons.page.checked = Some(Checked::Reading);
+    let turn = app.dungeons.next_turn();
+    app.dungeons.page.checked = Some(Checked::Reading(turn));
     let about = name.to_owned();
     let args = [&format!("--dungeon={name}"), "doctor"];
     app.print(&args, move |app, result, _| {
         let page = &app.dungeons.page;
         // It was closed, or a command has ended since.
-        if page.name != about || page.checked.is_none() {
+        let waits = matches!(page.checked, Some(Checked::Reading(now)) if now == turn);
+        if page.name != about || !waits {
             return;
         }
         let found = |printed: &Printed| {
@@ -159,9 +162,9 @@ pub fn start(app: &mut App, name: &str) {
 
 pub fn view(app: &App, k: &Kit, dungeon: &Dungeon) -> El {
     let checked = app.dungeons.page.checked.as_ref();
-    let reading = matches!(checked, Some(Checked::Reading));
+    let reading = matches!(checked, Some(Checked::Reading(_)));
     let label = match checked {
-        None | Some(Checked::Reading) => "Check",
+        None | Some(Checked::Reading(_)) => "Check",
         Some(_) => "Check again",
     };
     let run: Press = |app, name, _| start(app, name);
@@ -177,7 +180,7 @@ pub fn view(app: &App, k: &Kit, dungeon: &Dungeon) -> El {
     }
     let rows = match checked {
         None => vec![],
-        Some(Checked::Reading) => {
+        Some(Checked::Reading(_)) => {
             let words = ui::note(k, "Checking …").role("status");
             vec![ui::block([words])]
         }

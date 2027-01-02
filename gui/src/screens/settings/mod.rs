@@ -136,12 +136,7 @@ fn scope(app: &App, k: &Kit, shown: &Shown, layer: &mut Vec<El>) -> El {
     }
     let folders = paths.into_iter().map(|path| {
         let id = format!("{FOLDER}{path}");
-        // What was typed below the home on another computer: see `App::typed_folder`.
-        let path = match path.strip_prefix("./") {
-            Some(below) => format!("~/{below}"),
-            None => app.tilde(path.as_ref()),
-        };
-        SelectOption::new(id, ui::line(&path))
+        SelectOption::new(id, ui::line(&app.tilde(path.as_ref())))
     });
     let options = [every].into_iter().chain(gone).chain(dungeons);
     let closed = SelectState::default();

@@ -71,8 +71,7 @@ fn about(app: &App, computer: &Computer, chosen: bool) -> String {
         return "Dungeon is not installed here".into();
     }
     match &app.unreadable {
-        // The row has its name already.
-        Some(problem) if chosen => explain(problem).0.into(),
+        Some(problem) if chosen => title(app, problem),
         None if chosen && app.ready => {
             let running = app.list.iter().filter(|dungeon| dungeon.is_running());
             let all = ui::count(app.list.len(), "dungeon");

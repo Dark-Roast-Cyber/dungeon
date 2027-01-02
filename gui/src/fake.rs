@@ -109,7 +109,7 @@ pub const VERSIONS: &str = concat!(
   ]}"#
 );
 
-/// `usage --disk --json` of "work".
+/// `usage --json --disk` of "work".
 pub const DISK: &str = r#"{"format":1,"time":1798856971.5,"computer":{"processors":8,"memory":33554432000},
   "dungeons":[{"name":"work","state":"running","cpu_seconds":812.5,"memory":1400000000,"processes":42,
     "disk":{"home":2310000000,"copies":184000000,"image":1420000000},"error":null}]}"#;
@@ -153,7 +153,7 @@ impl Fake {
                 ("config --json", Ok(CONFIG.into())),
                 ("update --check --json", Ok(VERSIONS.into())),
                 ("usage --json", Ok(USAGE.into())),
-                ("usage --disk --json", Ok(DISK.into())),
+                ("usage --json --disk", Ok(DISK.into())),
             ]),
             ran: Mutex::default(),
         }
