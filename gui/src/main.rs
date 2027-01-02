@@ -14,6 +14,7 @@
 //! | What `list --json` says | `dungeon.rs` |
 //! | Pieces the screens share: rows, buttons, banners | `ui.rs` |
 //! | Colors and sizes | `look.rs` |
+//! | Icons that Rune does not have | `icons.rs` |
 //! | Made-up dungeons, for tests and pictures | `fake.rs` |
 
 #![forbid(unsafe_code)]
@@ -25,6 +26,7 @@ mod computers;
 mod dungeon;
 #[cfg(any(test, feature = "tooling"))]
 mod fake;
+mod icons;
 mod job;
 mod kept;
 #[cfg(test)]

@@ -5,13 +5,14 @@ use std::rc::Rc;
 
 use rune::{El, ScrollSpec, Span, TextEdit, Tx, col, el, rich, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Callout, ControlSize, CopyButton, Dialog, Kit, ScrollBar, Spinner,
-    Switch, TextInput,
+    Button, ButtonVariant, Callout, ControlSize, CopyButton, Dialog, IconButton, IconButtonVariant,
+    Kit, ScrollBar, Spinner, Switch, TextInput,
 };
 
 use crate::app::App;
 use crate::cli::Printed;
 use crate::dungeon::Dungeon;
+use crate::icons;
 use crate::look::{EDGE, GAP, HAIR, INSET, NEAR, READABLE, ROW, TIGHT};
 
 /// Longest name or path that is shown.
@@ -77,32 +78,39 @@ pub fn page(k: &Kit, key: &str, parts: impl IntoIterator<Item = El>) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .child(col().w_full().items_center().padding(EDGE).child(column))
+        .child(col().w_full().padding(EDGE).child(column))
         .scroll_bar(k)
 }
 
-/// Rows in one rounded card, below a title unless that is empty.
+/// Rows below a title, unless that is empty.
 pub fn section(k: &Kit, title: &str, rows: impl IntoIterator<Item = El>) -> El {
-    let card = self::rows(k, rows)
-        .radius(k.radius.lg)
-        .fill(k.c.layer_01)
-        .border(1.0, k.c.border_weak);
+    section_with(k, title, el(), rows)
+}
+
+/// A [`section`] with a `control` for all its rows beside the title.
+pub fn section_with(k: &Kit, title: &str, control: El, rows: impl IntoIterator<Item = El>) -> El {
     let mut section = col().w_full().gap(NEAR);
     if !title.is_empty() {
         let title = text(title.to_owned()).role("heading").font(k.ty.ui_medium);
-        section = section.child(title.color(k.c.text_base));
+        let title = title.color(k.c.text_base).truncate();
+        let title = row().grow(1.0).min_w(0.0).child(title);
+        let head = row()
+            .w_full()
+            .gap(GAP)
+            .center_y()
+            .child(title)
+            .child(control);
+        section = section.child(head);
     }
-    section.child(card)
+    section.child(self::rows(k, rows))
 }
 
-/// Rows with a line between them, for a card.
-pub fn rows(k: &Kit, rows: impl IntoIterator<Item = El>) -> El {
+/// Rows with a line above each.
+fn rows(k: &Kit, rows: impl IntoIterator<Item = El>) -> El {
     let mut all = col().w_full();
     for (at, row) in rows.into_iter().enumerate() {
-        if at > 0 {
-            let line = el().w_full().h(1.0).fill(k.c.border_weak).a11y_hidden();
-            all = all.child(line.key(format!("line-{at}")));
-        }
+        let line = el().w_full().h(1.0).fill(k.c.border_weak).a11y_hidden();
+        all = all.child(line.key(format!("line-{at}")));
         // A row with a key of its own is a new one when another was there.
         let row = col().w_full().child(row);
         all = all.child(row.key(format!("row-{at}")));
@@ -121,7 +129,6 @@ pub fn item(k: &Kit, label: &str, about: &str, control: El) -> El {
     row()
         .w_full()
         .min_h(k.text_size(ROW))
-        .px(INSET)
         .py(NEAR)
         .gap(GAP)
         .center_y()
@@ -140,7 +147,7 @@ pub fn prose(k: &Kit, words: impl Into<String>) -> El {
 
 /// A row of a [`section`] with parts below each other.
 pub fn block(parts: impl IntoIterator<Item = El>) -> El {
-    let block = col().w_full().px(INSET).py(INSET).gap(NEAR);
+    let block = col().w_full().py(INSET).gap(NEAR);
     block.children(parts)
 }
 
@@ -205,13 +212,26 @@ pub enum Look {
     Danger,
 }
 
-/// Add `.disabled(..)`, `.on_press(..)`, `.build(k)` and `.key(..)`.
+/// Add `.disabled(..)`, `.on_press(..)`, `.build(k)` and `.key(..)`. All are flat.
 pub fn button(label: impl Into<String>, look: Look) -> Button {
-    Button::new(label).variant(match look {
-        Look::Main => ButtonVariant::Contrast,
-        Look::Plain => ButtonVariant::Neutral,
-        Look::Danger => ButtonVariant::Danger,
-    })
+    let button = Button::new(label);
+    match look {
+        Look::Main => button
+            .variant(ButtonVariant::Contrast)
+            .skin_with(|skin| skin.sheen(None).shadows(Vec::new())),
+        Look::Plain => button.variant(ButtonVariant::Outline),
+        Look::Danger => button.variant(ButtonVariant::Danger).skin_with(|skin| {
+            let edge = skin.ink.alpha(0.4);
+            let skin = skin.fill(rune::Color::TRANSPARENT).shadows(Vec::new());
+            skin.ring(Some((1.0, edge)))
+        }),
+    }
+}
+
+/// The button of a menu with what is done seldom: three dots.
+pub fn more_button(k: &Kit, label: String) -> El {
+    let button = IconButton::new(&icons::MORE).variant(IconButtonVariant::Ghost);
+    button.help(label.clone()).build(k).label(label)
 }
 
 /// A quiet [`button`] for what few people need.

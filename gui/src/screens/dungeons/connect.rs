@@ -5,7 +5,7 @@
 use rune::{El, Tx, row};
 use rune_kit::{Callout, Kit};
 
-use super::{Place, facts, run_then, task};
+use super::{facts, task};
 use crate::app::App;
 use crate::cli::Printed;
 use crate::dungeon::Dungeon;
@@ -70,7 +70,7 @@ pub fn connect(app: &mut App, name: &str, remote: bool, undo: bool, tx: &mut Tx)
         run: Some(found),
         ..Then::default()
     };
-    run_then(app, Place::Connect, task, then, tx);
+    job::start_then(app, task, then, tx);
 }
 
 fn show(app: &mut App, name: &str, remote: bool, undo: bool, printed: &Printed) {
@@ -82,14 +82,6 @@ fn show(app: &mut App, name: &str, remote: bool, undo: bool, printed: &Printed) 
         app.problem = Some(problem.into());
     } else if app.dungeons.page.name == name {
         app.dungeons.page.guide = Some(Guide::new(remote, undo, printed));
-    }
-}
-
-pub fn summary(app: &App, dungeon: &Dungeon) -> &'static str {
-    if cannot_connect(app, dungeon) {
-        "Apps cannot connect right now"
-    } else {
-        "Desktop apps, editors and other computers"
     }
 }
 
@@ -106,7 +98,7 @@ fn here(app: &App) -> String {
     }
 }
 
-pub fn view(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool) -> Vec<El> {
+pub fn view(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool) -> El {
     let here = here(app);
     let mut rows = Vec::new();
     if cannot_connect(app, dungeon) {
@@ -150,7 +142,7 @@ pub fn view(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool) -> Vec<El> {
     let how = button(true, "Show how to use it from another computer".into());
     rows.push(ui::item(k, "From another computer", &about, how));
     rows.extend(at(true).map(|guide| guide_row(k, dungeon, guide, &here, busy)));
-    rows
+    ui::section(k, "Use it in other apps", rows)
 }
 
 fn explain(guide: &Guide, here: &str) -> String {

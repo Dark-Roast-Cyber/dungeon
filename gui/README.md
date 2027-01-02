@@ -54,6 +54,11 @@ The scenes are in `src/screens/mod.rs`. Without `--scene` it shows your real dun
 1. Make `src/screens/NAME.rs` with `TITLE`, `view(app, k)`, a `State` if it has any, and its tests.
 2. Add it to `Screen` and its matches in `src/screens/mod.rs`, with a scene for each state worth seeing.
 3. Put its `State` in `App`, and a link in `sidebar`, both in `src/app.rs`.
+4. If it has something to start or stop as a whole, put it beside the title in `Screen::toolbar`.
+
+Lists are `ui::section` with `ui::item` rows: lines on the page, no boxes. One button on a screen is
+`Look::Main`, and what is done seldom goes behind `ui::more_button`. A line below a label says what it
+means for the user, or is left out. `src/look.rs` says what each color is for.
 
 Then, in the screen:
 

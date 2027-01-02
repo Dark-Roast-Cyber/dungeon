@@ -4,13 +4,14 @@
 use std::path::Path;
 use std::rc::Rc;
 
-use rune::{El, TextEdit, Tx, row};
-use rune_kit::{Kit, Menu, MenuItem, SegmentedControl};
+use rune::{El, TextEdit, Tx, el, row};
+use rune_kit::{Kit, Menu, MenuItem, SegmentedControl, glyphs};
 
-use super::{Place, Shown, facts, run, run_then, task};
+use super::{Shown, facts, task};
 use crate::app::App;
 use crate::dungeon::{self, Dungeon, Folder};
-use crate::job::{Task, Then};
+use crate::icons;
+use crate::job::{self, Task, Then};
 use crate::look::{INSET, NEAR};
 use crate::ui::{self, Confirm, Look, Mark, Output};
 
@@ -151,7 +152,7 @@ fn unshare(app: &mut App, name: &str, folder: &Folder, shown: &str) {
         action: "Stop sharing".into(),
         refuse: "Cancel",
         run: Rc::new(move |app, tx| {
-            run(app, Place::Work, task.clone(), tx);
+            job::start(app, task.clone(), tx);
         }),
     });
 }
@@ -190,7 +191,7 @@ fn add(app: &mut App, name: &str, tx: &mut Tx) {
         }),
         ..Then::default()
     };
-    run_then(app, Place::Work, task, then, tx);
+    job::start_then(app, task, then, tx);
 }
 
 /// Of a line of a diff.
@@ -238,7 +239,7 @@ fn apply(app: &mut App, name: &str, copy: &Folder, tx: &mut Tx) {
         ..Then::default()
     };
     let task = about_copy(name, "apply", copy, verb);
-    run_then(app, Place::Work, task, then, tx);
+    job::start_then(app, task, then, tx);
 }
 
 fn discard(app: &mut App, name: &str, copy: &Folder, tx: &mut Tx) {
@@ -249,12 +250,11 @@ fn discard(app: &mut App, name: &str, copy: &Folder, tx: &mut Tx) {
         "Deleted the safe copy",
     ];
     let task = about_copy(name, "discard", copy, verb);
-    run(app, Place::Work, task, tx);
+    job::start(app, task, tx);
 }
 
 pub fn view(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool, layer: &mut Vec<El>) -> El {
     let mut rows = Vec::new();
-    rows.extend(agents(app, k, dungeon));
     for (at, folder) in dungeon.folders.iter().enumerate().take(ui::MOST) {
         let row = folder_row(app, k, dungeon, at, busy, layer);
         rows.push(row.key(format!("folder-{}", folder.name)));
@@ -285,14 +285,14 @@ pub fn view(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool, layer: &mut Vec<E
             .on_press(move |app: &mut App, _: &mut Tx| shell(app, &name, None));
         row()
             .w_full()
-            .px(INSET)
-            .py(NEAR)
+            .py(INSET)
             .gap(NEAR)
             .child(share.build(k).key("share"))
             .child(shell_button.build(k).key("open-shell"))
             .key("share-row")
     });
-    ui::section(k, "Work in it", rows)
+    let agents = agents(app, k, dungeon).unwrap_or_else(el);
+    ui::section_with(k, "Shared folders", agents, rows)
 }
 
 /// Which agent opens, if there are several.
@@ -311,8 +311,8 @@ fn agents(app: &App, k: &Kit, dungeon: &Dungeon) -> Option<El> {
         .on_pick(move |app: &mut App, at, _: &mut Tx| {
             app.dungeons.agent = agents.get(at).cloned();
         });
-    let about = "Opens in a terminal window.";
-    Some(ui::item(k, "Agent", about, choice.build(k)))
+    let line = row().gap(NEAR).center_y();
+    Some(line.child(ui::note(k, "Open with")).child(choice.build(k)))
 }
 
 fn open_button(
@@ -360,11 +360,11 @@ fn folder_row(
     let about = match pending {
         _ if gone && folder.is_copy() => "The safe copy is gone from the disk.".into(),
         _ if gone => "This folder is gone. Put it back, or stop sharing it.".into(),
-        Some(0) => "Safe copy. Nothing was changed in it yet.".into(),
-        Some(1) => "Safe copy. 1 change is not in your folder yet.".into(),
-        Some(count) => format!("Safe copy. {count} changes are not in your folder yet."),
+        Some(0) => "Safe copy, nothing changed in it yet".into(),
+        Some(1) => "Safe copy, 1 change is not in your folder yet".into(),
+        Some(count) => format!("Safe copy, {count} changes are not in your folder yet"),
         None if known.is_some_and(|known| known.settings_folder) => {
-            format!("{} Your own programs use it too.", folder.about())
+            format!("{}. Your own programs use it too", folder.about())
         }
         None => ui::line(folder.about()),
     };
@@ -374,24 +374,23 @@ fn folder_row(
         let see = see.on_press(move |app: &mut App, _: &mut Tx| see_changes(app, &name, &copy));
         buttons = buttons.child(see.build(k).key(format!("changes-{at}")));
     }
-    buttons = buttons.child(menu(app, k, dungeon, at, gone, busy, layer));
     if !gone {
         let key = format!("open-{at}");
         let button = open_button(app, k, dungeon, &key, &place, Some(folder), busy);
         buttons = buttons.child(button);
     }
-    let item = ui::item(k, &place, &about, buttons);
-    if gone {
-        let warning = rune::icon(&rune_kit::glyphs::WARNING, k.text_size(16.0));
-        let warning = warning.color(k.c.warning.icon).a11y_hidden();
-        return row()
-            .w_full()
-            .pl(INSET)
-            .center_y()
-            .child(warning)
-            .child(item.grow(1.0).min_w(0.0));
-    }
-    item
+    buttons = buttons.child(menu(app, k, dungeon, at, gone, busy, layer));
+    let (icon, color) = match folder.mode.as_str() {
+        _ if gone => (&glyphs::WARNING, k.c.warning.icon),
+        "copy" => (&icons::COPIED, k.c.icon_muted),
+        "readonly" => (&glyphs::LOCK, k.c.icon_muted),
+        _ => (&glyphs::FOLDER, k.c.icon_muted),
+    };
+    let icon = rune::icon(icon, k.text_size(16.0))
+        .color(color)
+        .a11y_hidden();
+    let item = ui::item(k, &place, &about, buttons).grow(1.0).min_w(0.0);
+    row().w_full().gap(INSET).center_y().child(icon).child(item)
 }
 
 /// Names a folder of a dungeon, which can have the same one in several ways.
@@ -420,8 +419,7 @@ fn menu(
             pick(app, &name, &folder, &shown, tx);
         })
     };
-    let trigger = ui::button("More", Look::Plain).build(k);
-    let trigger = trigger.label(format!("More for {shown}"));
+    let trigger = ui::more_button(k, format!("More for {shown}"));
     let (id, toggled) = (id(folder), id(folder));
     let mut menu = Menu::new(format!("menu-{id}"))
         .label(format!("More for {shown}"))
@@ -513,7 +511,7 @@ fn change_access(
         done: format!("Agents can {to} {shown} now."),
         ..share(name, &folder.path.to_string_lossy(), shown, read_only)
     };
-    run(app, Place::Work, task, tx);
+    job::start(app, task, tx);
 }
 
 fn changes_row(k: &Kit, dungeon: &Dungeon, copy: &Folder, shown: &Shown, busy: bool) -> El {

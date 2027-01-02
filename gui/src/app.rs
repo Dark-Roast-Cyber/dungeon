@@ -8,15 +8,18 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use rune::prefs::Prefs;
-use rune::{AppSpec, Chrome, CloseResponse, Cx, El, QuitResponse, TextEdit, Tx, Waker, col, text};
+use rune::{
+    AppSpec, Chrome, CloseResponse, Cx, El, QuitResponse, TextEdit, Tx, Waker, col, row, text,
+};
 use rune_kit::shell::{PaneState, RowStatus, Sidebar, SidebarRow, SplitView, Toolbar};
 use rune_kit::{Kit, Select, SelectOption, SelectState, glyphs};
 
 use crate::cli::{Cli, Printed, Problem};
 use crate::computers::{Computer, Computers, Host};
 use crate::dungeon::Dungeon;
+use crate::icons;
 use crate::job::{self, Jobs};
-use crate::look::{self, INSET, NEAR, SIDEBAR_ROW};
+use crate::look::{self, EDGE, HAIR, INSET, NEAR, SIDEBAR_ROW};
 use crate::screens::{Screen, computers, create, dungeons, settings, updates};
 use crate::terminal::Launch;
 use crate::ui::{self, Confirm};
@@ -275,6 +278,11 @@ impl App {
         self.open(Screen::Dungeons);
     }
 
+    /// Seconds from one list to the next.
+    pub fn reads_every(remote: bool) -> f64 {
+        EVERY[usize::from(remote)]
+    }
+
     pub fn is_remote(&self) -> bool {
         matches!(self.computers.chosen(), Some(Computer::Other(_)))
     }
@@ -376,7 +384,7 @@ impl App {
         self.reading = false;
         // Unless a job has ended meanwhile.
         if self.next_read == f64::INFINITY {
-            self.next_read = now + EVERY[usize::from(self.is_remote())];
+            self.next_read = now + Self::reads_every(self.is_remote());
         }
         match result {
             Ok(list) => {
@@ -536,9 +544,11 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     let mut layer = Vec::new();
     let title = app.screen.title(app);
     let heading = text(title.clone()).role("heading").font(k.ty.body_medium);
-    let toolbar = Toolbar::new()
-        .label(title)
-        .leading(heading.color(k.c.text_base));
+    let heading = heading.color(k.c.text_base).truncate();
+    // In line with the page below.
+    let heading = row().min_w(0.0).pl(EDGE - INSET + HAIR).child(heading);
+    let toolbar = Toolbar::new().label(title).leading(heading);
+    let toolbar = app.screen.toolbar(app, k, toolbar);
     let mut main = col().w_full().h_full().min_h(0.0);
     if let Some(problem) = &app.problem {
         let close = ui::button("Close", ui::Look::Plain);
@@ -612,31 +622,6 @@ pub fn run() {
             false => QuitResponse::Defer,
         })
         .run();
-}
-
-/// Icons on a 16 point grid with a 1.2 point line, as Rune's own.
-mod icons {
-    use rune::Icon;
-
-    macro_rules! icons {
-        ($($name:ident $id:literal $body:literal;)*) => {$(
-            pub static $name: Icon = Icon {
-                name: $id,
-                view: 16.0,
-                body: concat!(
-                    r#"<g stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none">"#,
-                    $body,
-                    "</g>"
-                ),
-            };
-        )*};
-    }
-
-    icons! {
-        COMPUTER "dungeon-computer" r#"<rect x="2.5" y="3" width="11" height="7.5" rx="1.5"/><path d="M8 10.5V13M5.5 13H10.5"/>"#;
-        UPDATES "dungeon-updates" r#"<path d="M13 8A5 5 0 1 1 11.3 4.2M11.5 2V4.5H9"/>"#;
-        SETTINGS "dungeon-settings" r#"<path d="M3 5H8M11.5 5H13M3 11H4.5M8 11H13"/><circle cx="9.75" cy="5" r="1.75"/><circle cx="6.25" cy="11" r="1.75"/>"#;
-    }
 }
 
 /// The app without a window, for the tests of every screen.

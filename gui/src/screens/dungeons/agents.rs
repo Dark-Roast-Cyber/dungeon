@@ -4,9 +4,10 @@ use rune::{El, Tx, el, row};
 use rune_kit::Kit;
 
 use super::facts::{self, Agent, Facts};
-use super::{Place, run, task};
+use super::task;
 use crate::app::App;
 use crate::dungeon::{self, Dungeon};
+use crate::job;
 use crate::look::NEAR;
 use crate::ui::{self, Look};
 
@@ -24,31 +25,7 @@ fn install(app: &mut App, name: &str, agent: &str, tx: &mut Tx) {
     task.asks = format!("Install {shown}?");
     task.doing = format!("Installing {shown}");
     task.done = format!("Installed {shown}. Sign in to use it.");
-    run(app, Place::Agents, task, tx);
-}
-
-/// For the closed section: who is there, and what is missing.
-pub fn summary(app: &App, dungeon: &Dungeon) -> String {
-    let known = facts::of(app, dungeon).filter(|_| dungeon.is_running());
-    let Some(facts) = known else {
-        let names: Vec<String> = dungeon.agents.iter().map(|a| dungeon::agent(a)).collect();
-        return if names.is_empty() {
-            "None yet".into()
-        } else {
-            names.join(", ")
-        };
-    };
-    let installed = facts.agents.iter().filter(|a| a.installed == Some(true));
-    let words = installed.map(|agent| match agent.signed_in {
-        Some(false) => format!("{} (not signed in)", dungeon::agent(&agent.agent)),
-        _ => dungeon::agent(&agent.agent),
-    });
-    let words: Vec<String> = words.collect();
-    if words.is_empty() {
-        "None installed yet".into()
-    } else {
-        words.join(", ")
-    }
+    job::start(app, task, tx);
 }
 
 fn about(agent: &Agent, running: bool) -> String {
@@ -71,11 +48,12 @@ fn about(agent: &Agent, running: bool) -> String {
     }
 }
 
-pub fn view(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool) -> Vec<El> {
-    let Some(facts) = facts::of(app, dungeon) else {
-        return from_list(k, dungeon, busy);
+pub fn view(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool) -> El {
+    let rows = match facts::of(app, dungeon) {
+        Some(facts) => rows(k, dungeon, facts, busy),
+        None => from_list(k, dungeon, busy),
     };
-    rows(k, dungeon, facts, busy)
+    ui::section(k, "Agents in this dungeon", rows)
 }
 
 fn rows(k: &Kit, dungeon: &Dungeon, facts: &Facts, busy: bool) -> Vec<El> {
