@@ -59,6 +59,17 @@ test("a stale lockfile cannot pass release checks", (t) => {
   assert.match(result.stderr, /Cargo\.lock.*0\.0\.2.*0\.3\.0/);
 });
 
+test("the desktop app has the same version", (t) => {
+  const { root, write } = fixture(t);
+  write("gui/Cargo.toml", '[package]\nname = "dungeon-gui"\nversion = "0.3.0"\n');
+  write("gui/Cargo.lock", 'version = 4\n\n[[package]]\nname = "dungeon-gui"\nversion = "0.3.0"\n');
+  assert.equal(check(root).status, 0);
+  write("gui/Cargo.toml", '[package]\nname = "dungeon-gui"\nversion = "0.1.0"\n');
+  const result = check(root);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /gui\/Cargo\.toml.*0\.1\.0.*0\.3\.0/);
+});
+
 test("a stale platform package cannot pass release checks", (t) => {
   const { root, write } = fixture(t);
   write("npm/platform/linux-x64/package.json", { version: "0.0.2" });

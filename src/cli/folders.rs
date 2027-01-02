@@ -28,7 +28,7 @@ pub(super) fn apply_sharing(env: &Env, drifted: bool, done: Option<&str>) -> Res
     } else {
         let sessions = guest.sessions()?;
         sessions.is_empty()
-            || interactive() && approve_stop(true, &sessions, "restart the dungeon")?
+            || question::possible() && approve_stop(true, &sessions, "restart the dungeon")?
     };
     if now {
         restart(&guest).inspect_err(|_| pending())?;
@@ -511,7 +511,6 @@ pub(super) fn ignore_left_out(env: &Env, project: &crate::env::Project) {
 /// Offer the commits made in a safe copy as a branch. True when it was added, which
 /// leaves the files on this computer as they are.
 fn take_commits(env: &Env, project: &crate::env::Project, review: Review) -> Result<bool> {
-    use std::io::IsTerminal;
     let copied = env.copy_dir(project);
     if !copied.join(".git").is_dir() || !project.path.join(".git").is_dir() {
         return Ok(false);
@@ -527,8 +526,7 @@ fn take_commits(env: &Env, project: &crate::env::Project, review: Review) -> Res
     }
     let branch = format!("dungeon/{}", project.name);
     let reference = format!("refs/heads/{branch}");
-    let ask = !matches!(review, Review::Diff | Review::Apply { yes: true })
-        && std::io::stdin().is_terminal();
+    let ask = !matches!(review, Review::Diff | Review::Apply { yes: true }) && question::possible();
     let guest = Guest::new(env);
     let find = || {
         if ask && guest.state()?.0 == State::Stopped {

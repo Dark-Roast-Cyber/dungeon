@@ -11,9 +11,9 @@ Every file starts with a comment that says what it owns. Start here:
 | To change | Look in |
 | --- | --- |
 | A command, option or `--help` text | `src/cli/args.rs`; the short help is `src/help.txt` |
-| What a command does | dispatch in `src/cli.rs`, then `src/cli/`: `open`, `folders` (share, safe copies), `lifecycle` (reload, update, destroy), `connect` (also `key`), `login`, `status` (also `doctor`), `completion` |
+| What a command does | dispatch in `src/cli.rs`, then `src/cli/`: `open`, `folders` (share, safe copies), `lifecycle` (reload, update, destroy), `connect` (also `key`), `login`, `config`, `status` (also `doctor`), `completion` |
 | Which folders may be shared, homes and paths in the container | `src/paths.rs` |
-| Your settings file, `config.toml`, and the limits in it | `src/settings.rs`; the file new users get: `src/config.toml` |
+| Your settings file, `config.toml`, and the limits in it | `src/settings.rs`, where `SETTINGS` lists every key for `config set` and `config --json`; the file new users get, also the help text of each key: `src/config.toml` |
 | What Dungeon records about a dungeon | `src/env.rs` |
 | Copying OpenCode settings into a dungeon | `src/import.rs`; plugins that are npm packages: `src/packages.rs` |
 | Container arguments, building the image, running things in it | `src/engine.rs` and `image/` |
@@ -21,12 +21,15 @@ Every file starts with a comment that says what it owns. Start here:
 | What a dungeon can reach on the network | the rules: `src/network.rs`; applying them: `src/engine.rs` |
 | SSH keys and names | `src/ssh.rs` |
 | Connecting a computer | the script: `src/remote.rs`; setting up desktop apps there: `src/apps.sh`, `src/claude.pl`; what its key may do here: `src/access.rs` |
+| The optional desktop app | `gui/`, a crate of its own: start with `gui/README.md` |
+| Installing and updating Dungeon and its desktop app | `scripts/install.sh` (also run by `src/update.rs`), `scripts/install-local.sh`; release files of the app: `scripts/package-gui.sh`; its icon and menu entry: `gui/assets/` |
 | Anything about Windows | `src/windows/`, starting with the overview in `mod.rs` |
+| Questions for another program instead of a terminal | `src/question.rs` |
 | How output looks | `src/ui.rs`, and `src/style.sh` for the scripts `connect` prints; the rules for looks and wording are in `CONTRIBUTING.md` |
 | What was tried on real systems | `docs/validation.md`; update the row you retest |
 | Command tests with a fake engine | `tests/cli.rs`, `tests/windows.rs`, fixture in `tests/support/` |
 
-`dungeon.exe` compiles only `src/main.rs`, `src/access.rs` and `src/windows/`; everything else is Linux code. Keep it that way: behavior belongs in the Linux program, which Windows runs in WSL.
+`dungeon.exe` compiles only `src/main.rs`, `src/access.rs` and `src/windows/`; everything else is Linux code, apart from `gui/`. Keep it that way: behavior belongs in the Linux program, which Windows runs in WSL.
 
 ## Words
 
@@ -56,3 +59,5 @@ Reviewed OpenCode imports copy only allowlisted static entries into an approved 
 Prefer deletion to compatibility layering. Update focused tests and authoritative docs with behavior changes. Use synthetic fixtures only. Track outstanding work in ROADMAP.md and GitHub issues.
 
 Validate with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and npm launcher tests. For changes in `src/windows/`, `src/access.rs` or `src/main.rs`, also run `cargo clippy --target x86_64-pc-windows-gnu -- -D warnings`. Mock/unit tests do not establish live runtime, desktop, EDR, or platform containment claims. Do not tag or publish without explicit authorization.
+
+The desktop app is optional for good. Every feature is a `dungeon` command first; the app only runs commands and reads their JSON.

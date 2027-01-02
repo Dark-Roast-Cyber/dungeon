@@ -5,13 +5,12 @@ use super::*;
 /// A new snapshot reaches the guest on recreation. Offer it on a terminal;
 /// `--yes` approves the snapshot only.
 pub(super) fn apply_import(env: &Env, yes: bool) -> Result<()> {
-    use std::io::IsTerminal;
     let guest = Guest::new(env);
     let recreate = hint(&env.name, "reload");
     let (state, spec) = guest.state()?;
     if state == State::Absent {
         eprintln!("The dungeon uses them when it starts.");
-    } else if !yes && std::io::stdin().is_terminal() && approve_drift(&guest, &spec, false)? {
+    } else if !yes && question::possible() && approve_drift(&guest, &spec, false)? {
         guest.replace()?;
         ui::ok(&format!(
             "Restarted dungeon {:?}. Reconnect any open apps.",
@@ -28,10 +27,16 @@ pub(super) fn apply_import(env: &Env, yes: bool) -> Result<()> {
 /// The command a mistyped word most likely meant.
 fn similar_command(word: &str) -> Option<String> {
     let commands = Cli::command();
-    commands
+    let names = commands
         .get_subcommands()
         .filter(|command| !command.is_hide_set())
-        .flat_map(|command| command.get_name_and_visible_aliases())
+        .flat_map(|command| command.get_name_and_visible_aliases());
+    similar(word, names).map(String::from)
+}
+
+/// The name that a mistyped word is closest to, if one is close.
+pub(super) fn similar<'a>(word: &str, names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    names
         .map(|name| {
             let typos = if word.len() > 1 && name.starts_with(word) {
                 0
@@ -45,7 +50,7 @@ fn similar_command(word: &str) -> Option<String> {
         // Short words are close to everything.
         .filter(|(typos, name)| *typos <= name.len() / 3)
         .min_by_key(|(typos, _)| *typos)
-        .map(|(_, name)| name.to_string())
+        .map(|(_, name)| name)
 }
 
 /// Whether the words differ only by two neighbours that changed places.

@@ -8,7 +8,7 @@ use crate::engine::{Guest, State};
 use crate::env::{ConfigMode, Env};
 use crate::packages::{self, Package, Packages};
 use crate::paths::{config_home, private_dir};
-use crate::{Error, Result, ui};
+use crate::{Error, Result, question, ui};
 use std::fs;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
@@ -360,12 +360,18 @@ fn read_with_mode(root: &Path, rel: &Path) -> Result<(Vec<u8>, bool)> {
 
 /// Ask before going on. `y` or `yes` agrees; anything else does not.
 pub(crate) fn confirm(prompt: &str) -> Result<bool> {
+    if let Some(token) = question::token() {
+        return question::ask(token, false, prompt);
+    }
     let answer = answer(prompt)?;
     Ok(["y", "yes"].contains(&answer.as_str()))
 }
 
 /// Ask before work is stopped or something is deleted, which takes the whole word.
 pub(crate) fn confirm_loss(prompt: &str) -> Result<bool> {
+    if let Some(token) = question::token() {
+        return question::ask(token, true, prompt);
+    }
     loop {
         match answer(prompt)?.as_str() {
             "yes" => return Ok(true),

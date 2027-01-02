@@ -929,6 +929,7 @@ fn list_json_has_what_other_programs_need_and_says_what_it_could_not_find_out() 
     f.init();
     let mut expected = serde_json::json!([{
         "name": "default",
+        "default": true,
         "engine": "podman",
         "state": "not started yet",
         "restart_needed": false,
@@ -1991,7 +1992,7 @@ fn reload_refreshes_everything_but_yes_never_stops_running_sessions() {
     assert!(f.take_calls().contains("npm install"));
     assert!(
         f.err(&["update", "self"])
-            .contains("not installed from source here")
+            .contains("only an install in ~/.local/bin can update itself")
     );
 }
 
@@ -3498,4 +3499,48 @@ fn commands_in_a_safe_mode_folder_run_in_its_copy() {
         let calls = f.take_calls();
         assert!(calls.contains("--workdir /workspace/lib/sub "), "{calls}");
     }
+}
+
+#[test]
+fn another_program_gets_the_same_questions_and_only_yes_agrees() {
+    let f = Fixture::new();
+    let lib = f.work("lib");
+    f.ok(&["init", "--project", &f.work("app")]);
+    let question = |text: &str| -> Vec<serde_json::Value> {
+        text.lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .filter(|said: &serde_json::Value| {
+                said["ask"] == support::ASK_TOKEN && said["error"].is_null()
+            })
+            .collect()
+    };
+    for refusal in ["", "\n", "1 y\n", "yes\nyes\n", "2 yes\n"] {
+        let (ok, text) = f.ask_json(&["share", &lib], refusal);
+        assert!(!ok, "{refusal:?}: {text}");
+        let asked = question(&text);
+        assert_eq!(asked.len(), 1, "{text}");
+        assert_eq!(asked[0]["kind"], "confirm");
+        assert_eq!(asked[0]["action"], "share it");
+        assert!(text.contains("Agents edit your real files there"), "{text}");
+    }
+    assert!(!f.ok(&["list"]).contains("work/lib"));
+    let (ok, text) = f.ask_json(&["share", &lib], "1 yes\n");
+    assert!(ok && f.ok(&["list"]).contains("work/lib"), "{text}");
+
+    // `--yes` leaves the question about running work, as on a terminal.
+    f.ok(&["up"]);
+    fs::write(f.fake.join("sessions"), "143 0 pts/0 01:02 claude\n").unwrap();
+    let (ok, text) = f.ask_json(&["reload", "--yes"], "\n");
+    assert!(!ok && text.contains("cancelled"), "{text}");
+    assert_eq!(question(&text)[0]["kind"], "loss");
+    let (ok, text) = f.ask_json(&["reload", "--yes"], "1 yes\n");
+    assert!(ok, "{text}");
+
+    let (ok, text) = f.ask_json(&["destroy"], "1 y\n");
+    assert!(!ok && question(&text)[0]["kind"] == "loss", "{text}");
+    assert!(f.ask_json(&["destroy"], "1 yes\n").0);
+    let out = f.run(&["--ask", support::ASK_TOKEN]);
+    let said: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(said["ask"], support::ASK_TOKEN);
+    assert_eq!(said["error"], "opening an agent needs a terminal");
 }

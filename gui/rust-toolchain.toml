@@ -1,0 +1,5 @@
+# Rune needs a newer Rust than the command-line program.
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

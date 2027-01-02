@@ -1,0 +1,38 @@
+# The app's own policy for what it depends on. The command-line program has none of these.
+
+[graph]
+all-features = false
+
+[advisories]
+ignore = []
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.8
+# rune-text-fonts has the Inter and IBM Plex Mono fonts in it.
+exceptions = [{ crate = "rune-text-fonts", allow = ["MIT", "OFL-1.1"] }]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# The app is never published, so a pinned Git dependency needs no version.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+# A branch or tag can move.
+required-git-spec = "rev"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# Rune has no release on crates.io yet.
+allow-git = ["https://github.com/anomalyco/rune"]

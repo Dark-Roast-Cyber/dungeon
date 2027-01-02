@@ -52,7 +52,7 @@ pub(super) fn start_at_boot() -> Result<i32> {
          containers that restart automatically. This runs:\n  {}",
         ui::command(&missing.join("\n  "))
     );
-    if !interactive() {
+    if !question::possible() {
         return Err(Error::new(
             "run this in a terminal to confirm it, or run the command above yourself",
         ));
@@ -86,7 +86,7 @@ pub(super) fn update_harnesses(guest: &Guest<'_>, wanted: &[Harness]) -> Result<
         })
         .collect();
     let later = hint(&guest.env.name, "reload");
-    if (!working.is_empty() && !interactive())
+    if (!working.is_empty() && !question::possible())
         || !approve_stop(true, &working, "restart OpenCode's service")?
     {
         ui::note(&format!(
@@ -118,7 +118,10 @@ pub(super) fn reload(guest: &Guest<'_>, image: bool, harnesses: bool, yes: bool)
     if state != State::Absent && spec != guest.spec()? {
         show_drift(guest, &spec)?;
         // This command is explicit, so only a terminal is asked again.
-        if !yes && interactive() && !import::confirm("Type y to restart it with these changes: ")? {
+        if !yes
+            && question::possible()
+            && !import::confirm("Type y to restart it with these changes: ")?
+        {
             return Err(Error::new("cancelled; nothing changed"));
         }
     }
@@ -233,7 +236,7 @@ pub(super) fn approve_stop(yes: bool, sessions: &[String], action: &str) -> Resu
         "Work is still running in the dungeon and would be stopped:",
         sessions,
     );
-    if !interactive() {
+    if !question::possible() {
         return Err(Error::new(format!(
             "work is still running{}. Wait for it to finish, or run this again in a terminal to confirm",
             if yes {
@@ -249,7 +252,7 @@ pub(super) fn approve_stop(yes: bool, sessions: &[String], action: &str) -> Resu
 /// Show how the container settings changed and ask before recreating.
 /// Without a terminal or `yes`, this leaves the explicit `reload` error.
 pub(super) fn approve_drift(guest: &Guest<'_>, spec: &str, yes: bool) -> Result<bool> {
-    if !yes && !interactive() {
+    if !yes && !question::possible() {
         return Ok(false);
     }
     show_drift(guest, spec)?;

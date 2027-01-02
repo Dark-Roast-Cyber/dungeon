@@ -28,7 +28,8 @@ case "$1" in
       echo "STEP 3/9: RUN apt-get update"; echo "synthetic build error" >&2; exit 125; }
     touch "$s/image" ;;
   image)
-    case "$*" in *dungeon.home*) cat "$s/image-home" 2>/dev/null || echo "$HOME" ;; esac
+    case "$*" in *dungeon.home*) cat "$s/image-home" 2>/dev/null || echo "$HOME" ;;
+      *.Created*) [ ! -e "$s/image" ] || echo '"2026-12-30T15:54:45.5Z"' ;; esac
     [ "$2" = prune ] || [ -e "$s/image" ] ;;
   run) [ ! -e "$s/home-blocked" ] || { echo "$HOME/src/my app"; exit 9; } ;;
   volume)
@@ -73,7 +74,7 @@ case "$1" in
             $((mask & 255)) $((mask >> 8 & 255)) $((mask >> 16 & 255)) $((mask >> 24))
         done ;;
       *"/.dungeon/gitconfig"*) cat > "$s/identity" ;;
-      *'cd "$1" && '*" sh /workspace/"*)
+      *'cd "$1" && '*" dungeon-script /workspace/"*)
         while [ "$1" != -c ]; do shift; done
         [ ! -e "$s/pack" ] || case "$2" in *bundle*) echo "guest noise" >&2; cat "$s/pack"; exit 0 ;; esac
         script=$2 dir="$HOME/.config/dungeon/envs/default/copies/${4##*/}"; shift 4
@@ -142,6 +143,8 @@ pub fn ssh_name(name: &str) -> String {
         host => format!("dungeon-{name}.{host}"),
     }
 }
+
+pub const ASK_TOKEN: &str = "synthetic0123456789";
 
 pub struct Fixture {
     _root: tempfile::TempDir,
@@ -252,6 +255,26 @@ impl Fixture {
         let text = String::from_utf8_lossy(&text).into_owned();
         assert!(out.status.success(), "{args:?}: {text}");
         text
+    }
+
+    /// Run a command as another program does, with `answers` to its questions.
+    pub fn ask_json(&self, args: &[&str], answers: &str) -> (bool, String) {
+        use std::io::Write;
+        let mut child = self
+            .command(&[&["--ask", ASK_TOKEN], args].concat(), "work/app", &[])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // It may end without reading them.
+        let _ = child.stdin.take().unwrap().write_all(answers.as_bytes());
+        let out = child.wait_with_output().unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&text).into_owned(),
+        )
     }
 
     /// Run a command while an agent works, so it saves a change without applying it.

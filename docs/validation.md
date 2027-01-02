@@ -46,11 +46,9 @@ does not apply.
 | Tab completion | Bash and Zsh; fish on Ubuntu 26.04 | – | 2026-12-27, PowerShell 5.1 |
 | Comes back without anyone starting it | Podman 4.9.3 system, 2026-12-27 | Docker service restart, 2026-12-27 | `wsl --terminate`, then the sign-in command, 2026-12-23 |
 | Stays online for days | 5 days, 2026-12-28 | No | 2 days 20 hours, 2026-12-26 |
+| Desktop app, a dungeon's whole life (`gui/src/live.rs`): create, share, safe copy, settings, restart, delete | 2027-01-01, here and over SSH to the same computer | No | No |
+| Desktop app in a window: installed with `install-local.sh --gui`, opens a shell in kitty | 2027-01-01, under Xvfb | – | No; on macOS neither |
 | `destroy` leaves nothing behind | 2026-12-28 | 2026-12-27 | No |
-
-The optional [`dungeon-tui`](../tui/README.md) ran each of its commands on 2026-12-29 on Linux, in tmux
-at 80x24 and 40x20, with a stand-in agent. An engine that does not work was a fake `podman`.
-It was not tried with Docker, a real agent, macOS or Windows.
 
 ### Reaching a dungeon from another computer
 

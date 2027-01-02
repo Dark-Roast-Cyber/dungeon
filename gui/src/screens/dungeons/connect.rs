@@ -1,0 +1,251 @@
+//! Using a dungeon from desktop apps and from other computers. `dungeon connect` prints what
+//! to paste there, and this shows it with what it is for. Behind `dungeon.exe`, `connect local`
+//! prints nothing to paste: it has done it.
+
+use rune::{El, Tx, row};
+use rune_kit::{Callout, Kit};
+
+use super::{Place, facts, run_then, task};
+use crate::app::App;
+use crate::cli::Printed;
+use crate::dungeon::Dungeon;
+use crate::job::{self, Then};
+use crate::look::NEAR;
+use crate::ui::{self, Look, Output};
+
+/// What `connect` printed, to follow.
+#[derive(Debug, PartialEq)]
+pub struct Guide {
+    remote: bool,
+    undo: bool,
+    /// What to paste. Empty if there is nothing left to do.
+    value: String,
+    /// The same by address, if the other computer may not find this one's name.
+    by_address: Option<String>,
+    /// Dungeon's notes about it.
+    notes: String,
+    /// All it said, if there is nothing to paste.
+    said: Option<Output>,
+}
+
+impl Guide {
+    fn new(remote: bool, undo: bool, printed: &Printed) -> Self {
+        let value = printed.out.trim_end().to_owned();
+        let parts: Vec<&str> = printed.err.split("\n\n").map(str::trim).collect();
+        let start = value.split_whitespace().take(2).collect::<Vec<_>>();
+        let same = |part: &&&str| {
+            let words = part.split_whitespace().take(2);
+            !part.contains('\n') && !value.contains('\n') && words.eq(start.iter().copied())
+        };
+        let by_address = parts.iter().filter(|_| !value.is_empty()).find(same);
+        let is_note = |part: &&str| part.starts_with("note:") || part.starts_with("warning:");
+        let notes: Vec<&str> = parts.iter().copied().filter(is_note).collect();
+        Self {
+            by_address: by_address.map(ToString::to_string),
+            remote,
+            undo,
+            notes: notes.join("\n"),
+            said: value.is_empty().then(|| Output::new(printed, |_| None)),
+            value,
+        }
+    }
+}
+
+/// It can start the dungeon, which takes a while, so it is a job.
+pub fn connect(app: &mut App, name: &str, remote: bool, undo: bool, tx: &mut Tx) {
+    app.dungeons.page.guide = None;
+    let mut args = vec!["connect", if remote { "remote" } else { "local" }];
+    args.extend(undo.then_some("--undo"));
+    let mut task = task(name, &args, [""; 3]);
+    task.asks = "Connect it?".into();
+    task.doing = "Getting the instructions".into();
+    task.done = "The instructions are ready.".into();
+    let found: fn(&mut App, &str, &Printed) = match (remote, undo) {
+        (false, false) => |app, name, printed| show(app, name, false, false, printed),
+        (false, true) => |app, name, printed| show(app, name, false, true, printed),
+        (true, false) => |app, name, printed| show(app, name, true, false, printed),
+        (true, true) => |app, name, printed| show(app, name, true, true, printed),
+    };
+    let then = Then {
+        run: Some(found),
+        ..Then::default()
+    };
+    run_then(app, Place::Connect, task, then, tx);
+}
+
+fn show(app: &mut App, name: &str, remote: bool, undo: bool, printed: &Printed) {
+    job::close(app, name);
+    if printed.cut {
+        // Part of a script must not be pasted.
+        let problem =
+            "Dungeon printed more than this app can show. Use `dungeon connect` in a terminal.";
+        app.problem = Some(problem.into());
+    } else if app.dungeons.page.name == name {
+        app.dungeons.page.guide = Some(Guide::new(remote, undo, printed));
+    }
+}
+
+pub fn summary(app: &App, dungeon: &Dungeon) -> &'static str {
+    if cannot_connect(app, dungeon) {
+        "Apps cannot connect right now"
+    } else {
+        "Desktop apps, editors and other computers"
+    }
+}
+
+fn cannot_connect(app: &App, dungeon: &Dungeon) -> bool {
+    dungeon.is_running()
+        && facts::of(app, dungeon).is_some_and(|facts| facts.ssh.reachable == Some(false))
+}
+
+/// Where the dungeon is, in words: the user may sit at another computer.
+fn here(app: &App) -> String {
+    match app.computers.chosen() {
+        Some(computer) if app.is_remote() => ui::line(&computer.to_string()),
+        _ => "this computer".into(),
+    }
+}
+
+pub fn view(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool) -> Vec<El> {
+    let here = here(app);
+    let mut rows = Vec::new();
+    if cannot_connect(app, dungeon) {
+        let repair = super::act(k, &dungeon.name, "Repair", Look::Plain, busy, super::start);
+        let callout = Callout::warning()
+            .title("Apps cannot connect right now")
+            .description("Dungeon can set up the connection again. Nothing stops.")
+            .action(repair);
+        rows.push(ui::block([callout.build(k)]));
+    }
+    let button = |remote: bool, label: String| {
+        let name = dungeon.name.clone();
+        let button = ui::button("Show how", Look::Plain).disabled(busy);
+        let button = button.on_press(move |app: &mut App, tx: &mut Tx| {
+            connect(app, &name, remote, false, tx);
+        });
+        let key = if remote {
+            "connect-remote"
+        } else {
+            "connect-local"
+        };
+        button.build(k).label(label).key(key)
+    };
+    let guide = app.dungeons.page.guide.as_ref();
+    let at = |remote: bool| guide.filter(|guide| guide.remote == remote);
+    let starts = if dungeon.is_running() {
+        ""
+    } else {
+        " This starts the dungeon."
+    };
+    let title = format!("On {here}");
+    let about = format!("In OpenCode Desktop, Claude Desktop, VS Code or a terminal.{starts}");
+    let how = button(false, format!("Show how to use it on {here}"));
+    rows.push(ui::item(k, &title, &about, how));
+    rows.extend(at(false).map(|guide| guide_row(k, dungeon, guide, &here, busy)));
+    let about = if app.is_remote() {
+        format!("Such as the one you are at now.{starts}")
+    } else {
+        format!("Such as your laptop, over SSH.{starts}")
+    };
+    let how = button(true, "Show how to use it from another computer".into());
+    rows.push(ui::item(k, "From another computer", &about, how));
+    rows.extend(at(true).map(|guide| guide_row(k, dungeon, guide, &here, busy)));
+    rows
+}
+
+fn explain(guide: &Guide, here: &str) -> String {
+    let place = if guide.remote {
+        "On the other computer, open a terminal (on Windows: Git Bash)".to_owned()
+    } else {
+        format!("Open a terminal on {here}")
+    };
+    let what = if guide.value.contains('\n') {
+        "the whole text below"
+    } else {
+        "the line below"
+    };
+    let does = match (guide.undo, guide.remote) {
+        (false, false) => {
+            "It sets up SSH, tests it, and then says what to choose in each app. You can run \
+             it again at any time."
+                .into()
+        }
+        (false, true) => format!(
+            "It signs in to {here} over SSH, and can ask for your password there. It gives that \
+             computer a key for this dungeon, tests it, and then says what to choose in each app."
+        ),
+        (true, false) => {
+            "It removes this dungeon from the apps. The dungeon stays as it is.".into()
+        }
+        (true, true) => {
+            "It takes that computer's key away and removes what was set up there. The dungeon \
+             stays as it is."
+                .into()
+        }
+    };
+    format!("{place}, paste {what} and press Enter. {does}")
+}
+
+fn guide_row(k: &Kit, dungeon: &Dungeon, guide: &Guide, here: &str, busy: bool) -> El {
+    let mut parts = Vec::new();
+    if let Some(said) = &guide.said {
+        parts.push(ui::prose(k, "Dungeon has set it up:"));
+        parts.push(said.view(k, "guide-said"));
+    } else {
+        parts.push(ui::prose(k, explain(guide, here)));
+        parts.push(ui::copyable(k, "guide-copy", "what to paste", &guide.value));
+        if let Some(line) = &guide.by_address {
+            let about = format!("If it does not find {here} by that name, paste this instead:");
+            parts.push(ui::note(k, about));
+            parts.push(ui::copyable(k, "guide-address", "the line", line));
+        }
+        if !guide.notes.is_empty() {
+            parts.push(ui::note(k, ui::clean(&guide.notes)));
+        }
+    }
+    let close = ui::button("Close", Look::Plain);
+    let close = close.on_press(|app: &mut App, _: &mut Tx| app.dungeons.page.guide = None);
+    let mut buttons = row().w_full().justify_end().gap(NEAR);
+    if !guide.undo {
+        let (name, remote) = (dungeon.name.clone(), guide.remote);
+        let undo = ui::button("Undo it instead", Look::Plain).disabled(busy);
+        let undo = undo.on_press(move |app: &mut App, tx: &mut Tx| {
+            connect(app, &name, remote, true, tx);
+        });
+        buttons = buttons.child(undo.build(k).key("guide-undo"));
+    }
+    parts.push(buttons.child(close.build(k).key("guide-close")));
+    ui::block(parts).key("guide")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn printed(out: String, err: String) -> Printed {
+        let cut = false;
+        Printed { out, err, cut }
+    }
+
+    #[test]
+    fn what_to_paste_is_told_apart_from_what_is_said_about_it() {
+        let line = "eval \"$(ssh me@desk 'dungeon -d work connect remote --script')\"";
+        let address = line.replace("desk", "192.168.1.5");
+        let err = format!(
+            "Starting dungeon \"work\" ...\n\n-- Paste this line\nRun it in a terminal on that \
+             computer.\n\nnote: this needs Windows' SSH server.\n\n\nIf that computer does not \
+             find the name, use the address:\n\n{address}\n\n"
+        );
+        let out = format!("{line}\n");
+        let guide = Guide::new(true, false, &printed(out, err));
+        assert_eq!(guide.value, line);
+        assert_eq!(guide.by_address, Some(address));
+        assert_eq!(guide.notes, "note: this needs Windows' SSH server.");
+        // On Windows it is done.
+        let err = "[ok] Windows apps can now reach dungeon \"work\".\n".to_owned();
+        let out = String::new();
+        let guide = Guide::new(false, false, &printed(out, err));
+        assert!(guide.value.is_empty() && guide.by_address.is_none());
+        assert!(guide.said.is_some());
+    }
+}

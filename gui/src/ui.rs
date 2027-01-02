@@ -1,0 +1,582 @@
+//! Pieces the screens share. Use these before building anything new, so that screens stay
+//! alike. Wording follows "Messages" in CONTRIBUTING.md.
+
+use std::rc::Rc;
+
+use rune::{El, ScrollSpec, Span, TextEdit, Tx, col, el, rich, row, text};
+use rune_kit::{
+    Button, ButtonVariant, Callout, ControlSize, CopyButton, Dialog, Kit, ScrollBar, Spinner,
+    Switch, TextInput,
+};
+
+use crate::app::App;
+use crate::cli::Printed;
+use crate::dungeon::Dungeon;
+use crate::look::{EDGE, GAP, HAIR, INSET, NEAR, READABLE, ROW, TIGHT};
+
+/// Longest name or path that is shown.
+const MAX_LINE: usize = 300;
+
+// Text from Dungeon, which can repeat names and output that are not to be trusted.
+
+/// `value` on one line, without characters that hide or reorder text.
+pub fn line(value: &str) -> String {
+    let shown: String = clean(value).replace('\n', " ");
+    match shown.char_indices().nth(MAX_LINE) {
+        Some((end, _)) => format!("{}…", &shown[..end]),
+        None => shown,
+    }
+}
+
+/// [`line`] for text that may have several.
+pub fn clean(value: &str) -> String {
+    let value = value.replace("\r\n", "\n").replace('\t', "    ");
+    let clean = |c| match c {
+        '\n' => c,
+        c if c.is_control() || misleads(c) => '?',
+        c => c,
+    };
+    value.chars().map(clean).collect()
+}
+
+/// Characters without a shape, and those that change the order of the text around them.
+pub fn misleads(c: char) -> bool {
+    matches!(u32::from(c),
+        0xAD | 0x34F | 0x61C | 0x115F..=0x1160 | 0x17B4..=0x17B5 | 0x180B..=0x180F
+        | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F | 0x3164 | 0xFEFF | 0xFFA0
+        | 0xFFF0..=0xFFFB | 0xE0000..=0xE0FFF)
+}
+
+/// "1 line", "1200 lines".
+pub fn count(number: usize, what: &str) -> String {
+    match number {
+        1 => format!("1 {what}"),
+        _ => format!("{number} {what}s"),
+    }
+}
+
+/// With a capital first letter, unless it starts with the name of a setting.
+pub fn sentence(text: &str) -> String {
+    let first = text.split_whitespace().next();
+    if first.is_some_and(|word| word.contains('_')) {
+        return text.into();
+    }
+    let mut letters = text.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect()
+}
+
+// Pages
+
+/// A scrolling page of `parts` in one column. `key` keeps its scroll position.
+pub fn page(k: &Kit, key: &str, parts: impl IntoIterator<Item = El>) -> El {
+    let column = col().w_full().max_w(READABLE).gap(EDGE).children(parts);
+    col()
+        .key(key.to_owned())
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .child(col().w_full().items_center().padding(EDGE).child(column))
+        .scroll_bar(k)
+}
+
+/// Rows in one rounded card, below a title unless that is empty.
+pub fn section(k: &Kit, title: &str, rows: impl IntoIterator<Item = El>) -> El {
+    let card = self::rows(k, rows)
+        .radius(k.radius.lg)
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_weak);
+    let mut section = col().w_full().gap(NEAR);
+    if !title.is_empty() {
+        let title = text(title.to_owned()).role("heading").font(k.ty.ui_medium);
+        section = section.child(title.color(k.c.text_base));
+    }
+    section.child(card)
+}
+
+/// Rows with a line between them, for a card.
+pub fn rows(k: &Kit, rows: impl IntoIterator<Item = El>) -> El {
+    let mut all = col().w_full();
+    for (at, row) in rows.into_iter().enumerate() {
+        if at > 0 {
+            let line = el().w_full().h(1.0).fill(k.c.border_weak).a11y_hidden();
+            all = all.child(line.key(format!("line-{at}")));
+        }
+        // A row with a key of its own is a new one when another was there.
+        let row = col().w_full().child(row);
+        all = all.child(row.key(format!("row-{at}")));
+    }
+    all
+}
+
+/// A row of a [`section`]: what it is, a line about it, and a control or `el()`.
+pub fn item(k: &Kit, label: &str, about: &str, control: El) -> El {
+    let mut words = col().grow(1.0).min_w(0.0).gap(HAIR);
+    let label = text(line(label)).font(k.ty.ui_medium).color(k.c.text_base);
+    words = words.child(label.truncate());
+    if !about.is_empty() {
+        words = words.child(note(k, about));
+    }
+    row()
+        .w_full()
+        .min_h(k.text_size(ROW))
+        .px(INSET)
+        .py(NEAR)
+        .gap(GAP)
+        .center_y()
+        .child(words)
+        .child(control)
+}
+
+/// Words in a page.
+pub fn prose(k: &Kit, words: impl Into<String>) -> El {
+    text(words.into())
+        .font(k.ty.ui)
+        .color(k.c.text_muted)
+        .wrap()
+        .w_full()
+}
+
+/// A row of a [`section`] with parts below each other.
+pub fn block(parts: impl IntoIterator<Item = El>) -> El {
+    let block = col().w_full().px(INSET).py(INSET).gap(NEAR);
+    block.children(parts)
+}
+
+/// Smaller words about what is above or beside them.
+pub fn note(k: &Kit, words: impl Into<String>) -> El {
+    let words = text(words.into()).font(note_font(k));
+    words.color(k.c.text_faint).wrap()
+}
+
+fn note_font(k: &Kit) -> rune::TextStyle {
+    rune::TextStyle {
+        line_height: k.ty.small.size * 1.4,
+        ..k.ty.small
+    }
+}
+
+/// A [`note`] with `code` in backticks, as Dungeon's explanations have it.
+pub fn words(k: &Kit, words: &str) -> El {
+    let (mut shown, mut code) = (String::new(), Vec::new());
+    for (at, part) in words.split('`').enumerate() {
+        let start = shown.len();
+        shown.push_str(part);
+        if at % 2 == 1 {
+            code.push(Span::new(start, shown.len()).mono().color(k.c.text_muted));
+        }
+    }
+    rich(shown, code).font(note_font(k)).color(k.c.text_faint)
+}
+
+/// A page with nothing to show: what this is, and what to do.
+pub fn empty(k: &Kit, title: &str, about: &str, actions: impl IntoIterator<Item = El>) -> El {
+    let title = text(title.to_owned())
+        .role("heading")
+        .font(k.ty.body_medium);
+    let about = text(about.to_owned()).font(k.ty.ui).color(k.c.text_muted);
+    let content = col()
+        .w_full()
+        .max_w(440.0)
+        .gap(GAP)
+        .items_center()
+        .child(title.color(k.c.text_base))
+        .child(about.align(rune::Align::Center).wrap().max_w_full())
+        .children(actions);
+    let page = col().w_full().grow(1.0).min_h(0.0).padding(EDGE).center();
+    page.child(content)
+}
+
+pub fn loading(k: &Kit, words: &str) -> El {
+    let spinner = Spinner::new().size(18.0).color(k.c.icon_muted).build(k);
+    let page = col().w_full().grow(1.0).gap(NEAR).center().role("status");
+    page.child(spinner).child(note(k, words))
+}
+
+// Controls
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Look {
+    /// The one thing most people want here.
+    Main,
+    Plain,
+    /// Deletes something or stops work.
+    Danger,
+}
+
+/// Add `.disabled(..)`, `.on_press(..)`, `.build(k)` and `.key(..)`.
+pub fn button(label: impl Into<String>, look: Look) -> Button {
+    Button::new(label).variant(match look {
+        Look::Main => ButtonVariant::Contrast,
+        Look::Plain => ButtonVariant::Neutral,
+        Look::Danger => ButtonVariant::Danger,
+    })
+}
+
+/// A quiet [`button`] for what few people need.
+pub fn quiet(k: &Kit, label: &str, off: bool, press: impl Fn(&mut App, &mut Tx) + 'static) -> El {
+    let button = Button::new(label).variant(ButtonVariant::GhostMuted);
+    let button = button.control_size(ControlSize::Small).disabled(off);
+    // Its box shows only under the pointer: line its words up with what is above.
+    button.on_press(press).build(k).mr(-NEAR)
+}
+
+/// A switch for an [`item`], whose label it repeats for screen readers. `off`: not usable now.
+pub fn toggle(
+    k: &Kit,
+    key: &str,
+    label: &str,
+    on: bool,
+    off: bool,
+    flip: impl Fn(&mut App) + 'static,
+) -> El {
+    let switch = Switch::new(on).key(key).label(label).hide_label();
+    switch.disabled(off).on_toggle(flip).build(k)
+}
+
+/// A field that grows: put it in a `row().w(look::FIELD)`. `label` is for screen readers.
+pub fn field(
+    k: &Kit,
+    key: &str,
+    label: &str,
+    hint: &str,
+    typed: &TextEdit,
+    access: impl Fn(&mut App) -> &mut TextEdit + 'static,
+) -> El {
+    let input = TextInput::new(typed).label(label).placeholder(hint);
+    let input = input.width(None).on_edit(access).build(k);
+    col().grow(1.0).min_w(0.0).child(input.key(key.to_owned()))
+}
+
+/// A folder on the chosen computer: typed, or from the system's dialog if it is this one.
+/// Read it with `App::typed_folder`.
+pub fn folder_field(
+    app: &App,
+    k: &Kit,
+    key: &str,
+    typed: &TextEdit,
+    access: impl Fn(&mut App) -> &mut TextEdit + Clone + 'static,
+) -> El {
+    let field = field(k, key, "Folder", "~/src/app", typed, access.clone());
+    let mut line = row().w_full().gap(NEAR).center_y().child(field);
+    if !app.is_remote() {
+        let choose = button("Choose…", Look::Plain)
+            .on_press(move |app: &mut App, tx: &mut Tx| app.choose_folder(access.clone(), tx));
+        line = line.child(choose.build(k).key(format!("{key}-choose")));
+    }
+    line
+}
+
+/// A value to copy: a name, a command or a whole script. It is copied exactly as it is, and
+/// not shown if it hides something: what is pasted must be what was seen.
+pub fn copyable(k: &Kit, key: &str, what: &str, value: &str) -> El {
+    let value = value.trim_end();
+    let hides = |c: char| misleads(c) || (c.is_control() && !matches!(c, '\n' | '\t'));
+    if value.chars().any(hides) {
+        let about = "It has hidden characters, so it cannot be copied here.";
+        return banner(k, &format!("Something is odd about {what}"), about, []);
+    }
+    let copy = CopyButton::new(value)
+        .label(format!("Copy {what}"))
+        .help(format!("Copy {what}"));
+    let shown = text(value.to_owned()).font(k.ty.mono).color(k.c.text_base);
+    let mut shown = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .child(shown.wrap_anywhere().selectable(true).w_full());
+    if value.lines().count() > 6 {
+        shown = col()
+            .key(format!("{key}-text"))
+            .grow(1.0)
+            .min_w(0.0)
+            .h(k.text_size(120.0))
+            .scroll(ScrollSpec::default())
+            .child(shown.grow(0.0))
+            .scroll_bar(k);
+    }
+    row()
+        .w_full()
+        .gap(NEAR)
+        .pl(INSET)
+        .pr(TIGHT)
+        .py(TIGHT)
+        .radius(k.radius.md)
+        .fill(k.c.bg_deep)
+        .border(1.0, k.c.border_weak)
+        .child(shown.py(TIGHT))
+        .child(copy.build(k).key(key.to_owned()))
+}
+
+/// Most of a list that is shown, of dungeons or folders. Another computer says how many.
+pub const MOST: usize = 200;
+
+/// Says that a list goes on after the first [`MOST`].
+pub fn more(k: &Kit, all: usize, what: &str) -> Option<El> {
+    let more = all.checked_sub(MOST).filter(|more| *more > 0)?;
+    let words = format!("{} not shown here.", count(more, &format!("more {what}")));
+    Some(note(k, words).color(k.c.warning.fg).key("more-not-shown"))
+}
+
+/// Text of a command that only reads, made ready once to be drawn often. Nothing is left out
+/// without a mark.
+#[derive(Debug, PartialEq)]
+pub struct Output {
+    text: String,
+    marks: Vec<(usize, usize, Mark)>,
+}
+
+/// What stands out in an [`Output`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mark {
+    Good,
+    Bad,
+    /// Something is not shown.
+    Cut,
+}
+
+impl Output {
+    const LINES: usize = 5000;
+    const BYTES: usize = 512 * 1024;
+    /// Longer lines are no text that someone reads, such as a minified file.
+    const LINE: usize = 2000;
+
+    /// `mark` is for whole lines.
+    pub fn new(printed: &Printed, mark: impl Fn(&str) -> Option<Mark>) -> Self {
+        let all = format!("{}\n{}", printed.out.trim_end(), printed.err.trim_end());
+        let (mut text, mut marks) = (String::new(), Vec::new());
+        let mut lines = all.trim_matches('\n').split('\n').enumerate();
+        let mut add = |line: &str, mark: Option<Mark>| {
+            let start = text.len();
+            text.push_str(line);
+            marks.extend(mark.map(|mark| (start, text.len(), mark)));
+            text.len()
+        };
+        let mut gone = 0;
+        for (at, line) in lines.by_ref() {
+            if at > 0 {
+                add("\n", None);
+            }
+            let (shown, rest) = match line.char_indices().nth(Self::LINE) {
+                Some((end, _)) => line.split_at(end),
+                None => (line, ""),
+            };
+            let size = add(&clean(shown), mark(line));
+            if !rest.is_empty() {
+                let more = count(rest.chars().count(), "more character");
+                add(&format!(" \u{2026} {more} not shown"), Some(Mark::Cut));
+            }
+            if at + 1 == Self::LINES || size > Self::BYTES {
+                gone = lines.count();
+                break;
+            }
+        }
+        if gone > 0 {
+            let more = count(gone, "more line");
+            add(&format!("\n\n\u{2026} {more} not shown"), Some(Mark::Cut));
+        }
+        if printed.cut {
+            let words = "\n\n\u{2026} This is not all: it was too long to read to its end.";
+            add(words, Some(Mark::Cut));
+        }
+        Self { text, marks }
+    }
+
+    /// In a box that scrolls.
+    pub fn view(&self, k: &Kit, key: &str) -> El {
+        let marks = self.marks.iter().map(|(start, end, mark)| {
+            Span::new(*start, *end).color(match mark {
+                Mark::Good => k.c.success.fg,
+                Mark::Bad => k.c.danger.fg,
+                Mark::Cut => k.c.warning.fg,
+            })
+        });
+        let words = text(self.text.clone()).spans(marks.collect::<Vec<_>>());
+        printed(k, key, words, 320.0, false)
+    }
+}
+
+/// The box of an [`Output`], up to `height`. `follows`: it stays at the end when lines are added.
+pub fn printed(k: &Kit, key: &str, words: El, height: f32, follows: bool) -> El {
+    let words = words.font(k.ty.mono).color(k.c.text_muted);
+    col()
+        .key(key.to_owned())
+        .w_full()
+        .max_h(height)
+        .radius(k.radius.md)
+        .fill(k.c.bg_deep)
+        .border(1.0, k.c.border_weak)
+        .scroll(ScrollSpec {
+            stick_bottom: follows,
+        })
+        .child(words.wrap_anywhere().selectable(true).px(INSET).py(NEAR))
+        .scroll_bar(k)
+}
+
+/// Something went wrong: what, why and what to do about it.
+pub fn banner(k: &Kit, title: &str, about: &str, actions: impl IntoIterator<Item = El>) -> El {
+    let callout = Callout::danger().title(title).description(clean(about));
+    let callout = callout.wrap_anywhere().role("alert");
+    actions.into_iter().fold(callout, Callout::action).build(k)
+}
+
+/// Whether it runs, as a dot. Put [`Dungeon::status`] beside it: color alone says nothing.
+pub fn dot(k: &Kit, dungeon: &Dungeon) -> El {
+    let color = match dungeon.state.as_deref() {
+        Some("running") => k.c.success.icon,
+        Some(_) => k.c.icon_faint,
+        None => k.c.danger.icon,
+    };
+    let dot = el().size(8.0, 8.0).radius(4.0).fill(color).a11y_hidden();
+    el().size(16.0, 16.0).center().child(dot)
+}
+
+// Questions
+
+type Action = Rc<dyn Fn(&mut App, &mut Tx)>;
+
+/// A question of this app, for what Dungeon does not ask about itself.
+#[derive(Clone)]
+pub struct Confirm {
+    pub title: String,
+    /// What changes, what is kept and what stops.
+    pub about: String,
+    /// The button that agrees, a verb: "Stop".
+    pub action: String,
+    pub refuse: &'static str,
+    pub run: Action,
+}
+
+/// `id` is from [`App::asks`].
+pub fn confirm(k: &Kit, id: &str, confirm: &Confirm, layer: &mut Vec<El>) {
+    let run = Rc::clone(&confirm.run);
+    let question = Ask {
+        id,
+        title: &confirm.title,
+        place: None,
+        about: &confirm.about,
+        cut: None,
+        action: &confirm.action,
+        refuse: confirm.refuse,
+        danger: true,
+    };
+    question.build(k, layer, move |app, yes, tx| {
+        app.confirm = None;
+        if yes {
+            run(app, tx);
+        }
+    });
+}
+
+/// The dialog of every question. Escape and the first button, which has the focus, refuse.
+pub struct Ask<'a> {
+    /// From [`App::asks`]. Another question is another dialog: its safe button gets the focus.
+    pub id: &'a str,
+    pub title: &'a str,
+    /// Whose question it is, above everything else.
+    pub place: Option<&'a str>,
+    pub about: &'a str,
+    /// Says that `about` is not whole.
+    pub cut: Option<&'a str>,
+    pub action: &'a str,
+    pub refuse: &'a str,
+    pub danger: bool,
+}
+
+impl Ask<'_> {
+    /// `answer` is called only for this question, while it is the one that shows.
+    pub fn build(
+        self,
+        k: &Kit,
+        layer: &mut Vec<El>,
+        answer: impl Fn(&mut App, bool, &mut Tx) + 'static,
+    ) {
+        let look = if self.danger {
+            Look::Danger
+        } else {
+            Look::Main
+        };
+        let (id, answer) = (self.id.to_owned(), Rc::new(answer));
+        let press = move |yes: bool| {
+            let (id, answer) = (id.clone(), Rc::clone(&answer));
+            move |app: &mut App, tx: &mut Tx| {
+                if app.may_answer(&id, yes, tx.clock()) {
+                    answer(app, yes, tx);
+                }
+            }
+        };
+        let agree = button(self.action, look).on_press(press(true)).build(k);
+        let cancel = button(self.refuse, Look::Plain).on_press(press(false));
+        let buttons = row().w_full().justify_end().gap(NEAR);
+        let buttons = buttons
+            .child(cancel.build(k).key("question-refuse").autofocus())
+            .child(agree.key("question-agree"));
+        let mut body = col().w_full().gap(NEAR);
+        if let Some(place) = self.place {
+            let place = text(line(place)).font(k.ty.ui_medium).color(k.c.text_base);
+            body = body.child(place.wrap_anywhere().key("question-place"));
+        }
+        if let Some(cut) = self.cut {
+            let cut = text(cut.to_owned()).font(k.ty.ui_medium);
+            body = body.child(cut.color(k.c.danger.fg).wrap().key("question-cut"));
+        }
+        let about = prose(k, clean(self.about)).wrap_anywhere();
+        Dialog::alert(self.id.to_owned(), line(self.title))
+            .open(true)
+            // Dungeon breaks its lines for a terminal of 80 columns.
+            .width(580.0)
+            .fit()
+            .body_padded(true)
+            .body_scrollable(true)
+            .child(body.child(about.selectable(true).key("question-about")))
+            .footer(buttons)
+            .on_close_tx(press(false))
+            .build(k, layer);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_and_reordering_characters_are_not_shown() {
+        assert_eq!(line("a\u{1b}[31m\u{202e}b\u{200b}c\nd"), "a?[31m?b?c d");
+        assert_eq!(clean("a\r\nb\tc\u{9b}"), "a\nb    c?");
+        assert_eq!(line("naïve 日本語 مرحبا"), "naïve 日本語 مرحبا");
+        assert_eq!(line(&"x".repeat(1000)).chars().count(), MAX_LINE + 1);
+        assert_eq!(count(1, "line") + &count(2, "line"), "1 line2 lines");
+        assert_eq!(sentence("élan"), "Élan");
+        assert_eq!(sentence("pids_limit is 1"), "pids_limit is 1");
+    }
+
+    fn shown(out: &str, cut: bool) -> (String, Vec<(String, Mark)>) {
+        let (out, err) = (out.to_owned(), String::new());
+        let printed = Printed { out, err, cut };
+        let added = |line: &str| line.starts_with('+').then_some(Mark::Good);
+        let Output { text, marks } = Output::new(&printed, added);
+        let marks = marks.iter();
+        let marks = marks.map(|(start, end, mark)| (text[*start..*end].trim().to_owned(), *mark));
+        (text.clone(), marks.collect())
+    }
+
+    #[test]
+    fn output_is_never_cut_without_saying_so() {
+        let good = |text: &str| (text.to_owned(), Mark::Good);
+        let (text, marks) = shown("  a\n+b\u{1b}\n\nc\n", false);
+        assert_eq!(text, "  a\n+b?\n\nc");
+        assert_eq!(marks, [good("+b?")]);
+        // Long enough for a line of code.
+        let long = format!("+{}", "é".repeat(1999));
+        assert_eq!(shown(&long, false).1, [good(&long)]);
+        let (text, marks) = shown(&format!("{long}hidden"), false);
+        assert!(!text.contains("hidden"));
+        let told = "\u{2026} 6 more characters not shown";
+        assert_eq!(marks, [good(&long), (told.into(), Mark::Cut)]);
+        let (_, marks) = shown(&"x\n".repeat(6000), false);
+        assert_eq!(marks[0].0, "\u{2026} 1000 more lines not shown");
+        let (text, marks) = shown(&format!("{}\n", "y".repeat(1900)).repeat(4000), true);
+        assert!(text.len() < 600_000 && marks.len() == 2);
+        assert!(marks[1].0.contains("This is not all"));
+    }
+}

@@ -14,6 +14,11 @@ fn folder(home: &Path) -> PathBuf {
     home.join(".ssh/dungeon")
 }
 
+/// The copy of a dungeon's key that Windows programs use, once `set_up` has run.
+pub(crate) fn key_path(home: &Path, dungeon: &str) -> PathBuf {
+    folder(home).join(dungeon)
+}
+
 /// Give Windows programs the SSH name of every started dungeon.
 pub(crate) fn set_up(home: &Path) -> Result<()> {
     fs::create_dir_all(folder(home))?;

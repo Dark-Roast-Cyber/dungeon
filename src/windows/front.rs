@@ -4,7 +4,7 @@
 #[cfg(windows)]
 use super::{ADDRESS, ALLOW_LOGIN, DNS_NAME, EXE, USER};
 use super::{COMPLETE, DISTRO, FLAG, Request};
-use crate::{Error, Result};
+use crate::{Error, Result, question};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{IsTerminal, Write};
@@ -31,6 +31,28 @@ pub(crate) struct Front {
     exe: PathBuf,
     /// Records what was set up; without it a distribution named `dungeon` is not ours.
     stamp: PathBuf,
+}
+
+/// Without what follows `run`, `exec` or `ssh`, which is for another program.
+fn own(args: &[String]) -> impl Iterator<Item = &String> {
+    args.iter()
+        .take_while(|arg| !["run", "exec", "ssh"].contains(&arg.as_str()))
+}
+
+fn token(args: &[String]) -> Option<&String> {
+    own(args).skip_while(|arg| *arg != question::FLAG).nth(1)
+}
+
+/// The Linux program reports its own errors.
+#[cfg(windows)]
+pub(crate) fn report(error: &Error) {
+    let args = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into());
+    match token(&args.collect::<Vec<_>>()) {
+        Some(token) => question::error(token, &error.to_string()),
+        None => eprintln!("dungeon: {error}"),
+    }
 }
 
 #[cfg(windows)]
@@ -242,6 +264,9 @@ impl Front {
             let status = self
                 .wsl(&["--install", "--distribution", SYSTEM, "--name", DISTRO])
                 .args(["--no-launch", "--version", "2"])
+                // Answers are for Dungeon, and its output is for whoever started it.
+                .stdin(Stdio::null())
+                .stdout(std::io::stderr())
                 .status()?;
             if !status.success() {
                 return Err(Error::new(
@@ -259,6 +284,7 @@ impl Front {
         self.install(&program, &wanted)?;
         // Its settings, such as systemd, apply from the next start.
         self.wsl(&["--terminate", DISTRO])
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .status()?;
         eprintln!("[ok] Dungeon is set up.");
@@ -301,19 +327,22 @@ impl Front {
              \x20 - an entry that starts it when you sign in, so running dungeons come back\n\
              Your other WSL distributions stay as they are."
         );
-        // What follows `run`, `exec` or `ssh` is for another program.
-        let mut own = args
-            .iter()
-            .take_while(|arg| !["run", "exec", "ssh"].contains(&arg.as_str()));
-        if own.any(|arg| arg == "-y" || arg == "--yes") {
+        if own(args).any(|arg| arg == "-y" || arg == "--yes") {
             return Ok(());
+        }
+        const QUESTION: &str = "Type y to set it up: ";
+        if let Some(token) = token(args) {
+            return match question::ask(token, false, QUESTION)? {
+                true => Ok(()),
+                false => Err(Error::new("cancelled; nothing changed")),
+            };
         }
         if !std::io::stdin().is_terminal() {
             return Err(Error::new(
                 "setting this up needs your confirmation. Run `dungeon` in a terminal",
             ));
         }
-        eprint!("Type y to set it up: ");
+        eprint!("{QUESTION}");
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer)?;
         if ["y", "yes"].contains(&answer.trim().to_lowercase().as_str()) {

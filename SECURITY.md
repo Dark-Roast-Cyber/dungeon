@@ -240,7 +240,8 @@ digest label and require an explicit `reload`, `share` or `unshare`. `dungeon` c
 after describing what changed and receiving a typed answer or `--yes`. The description always
 names the folders agents can edit, and the SSH port when it changes, and shows any other changed
 container option as it is; `--verbose` shows the raw create arguments. If work is running in the guest, stopping it always needs the
-whole word `yes`, typed on a terminal. So does deleting a dungeon or a safe copy, unless `--yes`
+whole word `yes`, typed on a terminal, or its own button in the optional desktop app, where the
+default is to cancel. So does deleting a dungeon or a safe copy, unless `--yes`
 is given. For everything else `y` is enough. The list of running work comes from guest processes and
 OpenCode's own API, so a guest can misreport it. Dungeon records those arguments in the private environment
 directory at creation. For a container created before that record existed
@@ -249,7 +250,8 @@ it says that the exact changes are unknown; `--verbose` then lists all new argum
 `config.toml` in `${XDG_CONFIG_HOME:-~/.config}/dungeon` holds the limits of all dungeons. An agent
 that could write it could loosen its own, so Dungeon refuses it when it is a symlink, and that
 directory cannot be shared. Unknown or invalid settings stop every command except
-`dungeon config edit`, so a misspelled limit is never silently missing. Changes reach an existing dungeon
+`dungeon config edit`, and `dungeon config --json` and `dungeon doctor`, which report them, so a
+misspelled limit is never silently missing. `dungeon config set` and `unset` only write this file. Changes reach an existing dungeon
 only through a restart that shows them. `destroy` also removes the dungeon's own limits: a
 new dungeon of that name has only the general ones.
 
@@ -329,6 +331,20 @@ host shell commands. Configuration and engine output are never evaluated.
 - Over SSH, guest programs can write to the clipboard of the connecting computer
   if its terminal allows OSC 52. The guest's tmux configuration passes this on so
   copying works. Check pasted commands that an agent copied.
+
+### Desktop app
+
+The optional app has no rights of its own. It runs `dungeon` as you, never with `--yes`, and shows each
+of its questions with the dungeon and computer it is about. Only the button that says what happens
+agrees, and not in the first half second, so that a click meant for something else does not. Questions
+and the reason of a failure carry a token made for that one command, so text from an agent or a build
+cannot pass for either: it is shown as output. Text from dungeons is cleaned before it is shown, and
+where it is too long to show, the app says so.
+
+For another computer it runs your own `ssh` with your configuration and keys, without asking for a
+password, and accepts no unknown host key, whatever your SSH configuration says. To accept one, you
+connect in a terminal, where `ssh` shows it and asks. Whoever can use that login can do everything you can there,
+as in a terminal. It stores only the names of the computers you add.
 
 ## Project paths
 
@@ -444,6 +460,9 @@ The service listens on guest loopback and its password stays in the guest.
 - By default the agent can send project data or guest credentials anywhere reachable,
   including your local network and cloud metadata addresses. Open outbound access is the
   deliberate default; [network limits](#network-limits) narrow it by address, not by site or content.
+- `update --check` asks `api.github.com` for Dungeon's releases and `registry.npmjs.org` for the agents'
+  newest versions, with this computer's `curl` over HTTPS. Like any request these show your address; they
+  name no dungeon, folder or installed version. Answers that are not plain version numbers are dropped.
 - `update`, `update agent` and imported npm plugins install the latest packages from the npm registry, and
   `update` and `update system` pull the latest `debian:trixie-slim` and packages. Nothing is pinned or attested.
 - Docker rootless, Docker userns-remap, remote engines and macOS hosts are not supported. Windows support is new and was validated on one computer.

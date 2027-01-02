@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Dungeon
+GenericName=Coding agent containers
+Comment=Run coding agents in containers that share only the folders you choose
+Exec=dungeon-gui
+Icon=io.darkroastcyber.dungeon
+Terminal=false
+Categories=Development;
+Keywords=agent;container;podman;docker;OpenCode;Claude;Codex;
+StartupWMClass=io.darkroastcyber.dungeon

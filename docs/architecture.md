@@ -16,7 +16,8 @@ developer / desktop apps / VS Code
 
 - `cli`: command dispatch and which dungeon a command means. Below it: `args`, `open`,
   `login`, `lifecycle` (install, reload, update, destroy), `folders` (sharing and safe
-  copies), `connect` (also `key`), `status` (also `doctor`) and `completion`.
+  copies), `connect` (also `key`), `config`, `status` (also `doctor`), `facts` (`status --json`), `versions`
+  (`update --check`) and `completion`.
 - `env`: private per-environment configuration, project validation and cwd mapping.
 - `engine`: engine selection, the single engine command boundary, image build,
   container create arguments, lifecycle and guest exec.
@@ -36,14 +37,94 @@ There is no backend trait, daemon, plugin ABI, policy language or compatibility 
 The npm package is a launcher for the native binary and implements no behavior.
 
 `dungeon list --json` is for other programs. It prints an array with, for each dungeon:
-`name`, `engine`, `state` (`not started yet`, `running`, `stopped` or the engine's own word),
+`name`, `default` (commands use it outside shared folders), `engine`, `state`
+(`not started yet`, `running`, `stopped` or the engine's own word),
 `restart_needed` (changes are waiting), `folders` (`path`, `name` and `mode` as in
 `config.json` below), `agents`, `ssh_port` and `error`. What could not be found out is null
 or empty, and `error` says why. It contains no logins or keys. Treat paths and names as
 untrusted text.
 
-[`tui/`](../tui/README.md) is an optional program that reads this and runs `dungeon` commands.
-It is a separate crate with its own lockfile, and no part of the main binary or its releases.
+It is cheap enough to ask for every few seconds. Two slower commands say more. Both print one line with
+`"format": 1`; fields may be added to a format. They exit with 0 even if something could not be found
+out, but like every command they stop at a mistake in `config.toml`. Here too null is unknown, and all
+text is as it was found: the reader must clean it before showing it.
+
+`dungeon status --json` describes one dungeon, also one that does not exist (`state` is null and
+`error` says so). `problems` has the reasons for other nulls:
+
+```text
+{"format", "name", "engine", "state", "error",
+ "image":    {"name", "custom", "present"},             the image the next restart uses
+ "restart":  {"needed", "changes": [TEXT], "exact"},    exact is false if changes cannot name them
+ "folders":  [{"path", "local_path", "name", "mode", "inside", "exists", "settings_folder", "pending"}],
+ "network":  {"localhost", "local_network", "internet", "allow", "block", "in_effect"},
+ "limits":   {"git_guard", "no_nested_containers", "pids_limit", "nesting_blocked"},
+ "agents":   [{"agent", "name", "selected", "installed", "version", "signed_in"}],    always all three
+ "running":  [TEXT],                                    what a restart would stop
+ "opencode": {"mode", "imported", "shared", "outdated"},
+ "ssh":      {"name", "port", "user", "key_file", "host_key", "extra_keys", "reachable"},
+ "problems": [TEXT]}
+```
+
+- `local_path` and `key_file` are spelled for programs on this computer: behind `dungeon.exe` the
+  Windows way. There `key_file` is the copy that `connect local` makes, and null before that.
+- `inside` is the folder's path in the dungeon. `pending` counts a safe copy's changes, and is null for
+  other folders. `extra_keys` is a number, `host_key` a fingerprint.
+- `in_effect`, `nesting_blocked` and `reachable` are checked in the running dungeon, otherwise null.
+  `nesting_blocked` is also null without that limit, and `pids_limit` if the engine's own applies.
+- OpenCode's `signed_in` is always null: it has no command that tells.
+
+`dungeon update --check --json` compares versions for Dungeon and every dungeon:
+
+```text
+{"format",
+ "self":     {"installed", "newest", "available", "install", "can_update", "notes", "error"},
+ "agents":   {"opencode" | "claude" | "codex": {"newest", "error"}},
+ "dungeons": [{"name", "state", "agents": [{"agent", "installed", "available"}],
+               "image_built", "restart_needed", "error"}]}
+```
+
+- `install` is `release` (`scripts/install.sh` put it there), `source` or `other`. `available` is null
+  for `source`, because `update self` rebuilds whatever the checkout has. `can_update` is true for the
+  first two on Linux. `notes` is the address of the newest release.
+- A running dungeon lists the agents it has, another one those chosen for it, with `installed` null.
+- `image_built` is the time its system image was built, null if there is no image yet.
+
+`dungeon config --json` shows `config.toml` the same way:
+
+```text
+{"format": 1, "file": PATH, "error": null or TEXT,
+ "settings": [{"key", "type", "choices", "scopes", "default", "value", "effective", "applies", "title", "help"}],
+ "dungeons": [{"name", "exists", "settings": [{"key", "general", "own", "effective"}]}],
+ "folders": [{"key", "path", "own": {"dungeon", "agent", "agents", "image"}}],
+ "boot": {"on": true, false or null, "commands": [TEXT]}}
+```
+
+- `type` is `bool`, `choice`, `choices`, `number`, `text` or `addresses`; the two agent types have `choices`.
+  `scopes` are `general`, `dungeon` (`-d`) and `folder` (`--folder`). `applies` is `now`, `next_open`,
+  `restart` or `new_dungeons`.
+- `value`, `general` and `own` are what the file has at that place, null if nothing. `effective` is what
+  the file comes down to, not whether a running dungeon has it: see `restart_needed` above. For
+  `limits.pids_limit`, 0 in the file and null in `effective` are the engine's own limit.
+- `dungeons` are all that exist and all that the file names. A folder's `dungeon` is set with
+  `config set default_dungeon NAME --folder PATH`; `dungeon` works there as the key too.
+- If the file has a mistake, `error` says so, the exit code is still 0, each `value` and `effective` is null
+  and `folders` is empty. `boot.on` is null where the engine decides or it is not known; `commands` are
+  what `dungeon config boot` would run.
+
+To change a setting, run `dungeon [-d NAME] config set KEY VALUE... [--folder PATH]`, or `unset`. For
+lists, `--add` and `--remove` leave entries of other writers alone. The keys are in one table,
+`SETTINGS` in `src/settings.rs`; `help` is the comment above the key in `src/config.toml`.
+
+With the hidden `--ask TOKEN`, a command sends its yes-or-no questions to the program that started
+it instead of needing a terminal. `src/question.rs` has the format. They are the same questions:
+`--yes` still does not answer for stopping running work. The error that a command ends with is then also
+JSON, with the token, so that output of a dungeon cannot pass for it.
+
+[`gui/`](../gui/README.md) is the optional desktop app. It reads this JSON, runs `dungeon` commands and
+shows their questions, on this computer or through the user's own `ssh` on another one. It decides
+nothing itself and never passes `--yes`; what it can do, commands can too. What needs a terminal, such
+as an agent, opens in one. It is a separate crate with its own lockfile, and no part of the main binary.
 
 ## State
 

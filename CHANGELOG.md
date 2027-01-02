@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased
+
+**New**
+
+- **An optional desktop app.** It shows your dungeons and creates, starts, restarts, updates and deletes
+  them. It shares folders, reviews safe copies, opens agents in your terminal and has every setting. It also
+  manages dungeons on other computers through your own SSH. It runs on Linux x64, Windows and macOS; on macOS
+  only for dungeons on other computers. It runs the same commands you can type, and nothing needs it. On
+  Linux, add it to your install with:
+
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scripts/install.sh | sh -s -- --gui
+  ```
+
+  `--remove-gui` in place of `--gui` removes it. See [the guide](docs/guide.md#desktop-app).
+- **`dungeon update self` also updates an installed release,** and the desktop app with it.
+- **See what can be updated.** `dungeon update --check` shows newer versions of Dungeon and of the
+  agents in each dungeon, with the command for each. It asks GitHub and npm, and changes nothing.
+- **More for other programs.** `dungeon status --json` describes one dungeon completely,
+  `dungeon update --check --json` has the versions, and `dungeon list --json` says which dungeon is the
+  default. See [architecture](docs/architecture.md#modules).
+- **Change any setting from a terminal.** `dungeon config set KEY VALUE` and `dungeon config unset KEY`
+  write `config.toml` for you, for everything, one dungeon (`-d NAME`) or one folder (`--folder PATH`).
+  `--add` and `--remove` change lists. They restart nothing and say which running dungeons wait for a
+  `dungeon reload`. `dungeon config set --help` lists the settings.
+- **`dungeon config --json`** shows every setting to other programs.
+
+**Changed**
+
+- The terminal interface `dungeon-tui` is gone. The desktop app replaces it.
+- **A container engine that hangs costs less time.** `dungeon list` asks about all dungeons at once.
+
+**Fixed**
+
+- `dungeon doctor` reports a mistake in `config.toml` with the rest of its checks, instead of stopping at it.
+- Two `dungeon` commands at the same time no longer take each other's checks for running work, which led to
+  a needless question before a restart.
+- Commands that take a setting out of `config.toml`, such as `dungeon destroy`, leave its explanation there.
+- A comment at the end of `config.toml` stays where it is when a command adds a section.
+
 ## 0.4.4
 
 Still an early preview, and still a prerelease. Linux x64 is the tested platform; Windows 11 is new,

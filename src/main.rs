@@ -48,6 +48,7 @@ mod network;
 mod packages;
 #[cfg(unix)]
 mod paths;
+mod question;
 #[cfg(unix)]
 mod remote;
 #[cfg(test)]
@@ -104,7 +105,10 @@ fn main() {
     std::process::exit(match result {
         Ok(code) => code,
         Err(error) => {
-            ui::error(error);
+            match question::token() {
+                Some(token) => question::error(token, &error.to_string()),
+                None => ui::error(error),
+            }
             1
         }
     });
@@ -113,7 +117,7 @@ fn main() {
 #[cfg(windows)]
 fn main() {
     std::process::exit(windows::front::run().unwrap_or_else(|error| {
-        eprintln!("dungeon: {error}");
+        windows::front::report(&error);
         1
     }));
 }
