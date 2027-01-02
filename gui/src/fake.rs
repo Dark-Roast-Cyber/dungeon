@@ -45,7 +45,8 @@ pub const STATUS: &str = r#"{"format":1,"name":"work","engine":"podman","state":
     {"agent":"codex","name":"Codex","selected":false,"installed":false,"version":null,
       "signed_in":null}],
   "running":["claude (running 01:02)"],
-  "opencode":{"mode":"follow","imported":["AGENTS.md","agents"],"shared":false,"outdated":false},
+  "opencode":{"mode":"follow","imported":["AGENTS.md","agents"],"shared":false,"outdated":false,
+    "available":["AGENTS.md","opencode.json","agents","commands","plugins"]},
   "ssh":{"name":"dungeon-work.desk","port":42022,"user":"dungeon",
     "key_file":"/home/me/.config/dungeon/envs/work/id_ed25519","host_key":"SHA256:synthetic",
     "extra_keys":0,"reachable":true},
@@ -102,6 +103,11 @@ pub const VERSIONS: &str = r#"{"format":1,
     {"name":"new","state":"not started yet","agents":[],"image_built":null,"restart_needed":false,"error":null}
   ]}"#;
 
+/// `usage --disk --json` of "work".
+pub const DISK: &str = r#"{"format":1,"time":1798856971.5,"computer":{"processors":8,"memory":33554432000},
+  "dungeons":[{"name":"work","state":"running","cpu_seconds":812.5,"memory":1400000000,"processes":42,
+    "disk":{"home":2310000000,"copies":184000000,"image":1420000000},"error":null}]}"#;
+
 /// `usage --json`, which says nothing else the second time: there is no chart of it.
 pub const USAGE: &str = r#"{"format":1,"time":1798856971.5,"computer":{"processors":8,"memory":33554432000},
   "dungeons":[{"name":"work","state":"running","cpu_seconds":812.5,"memory":1400000000,"processes":42,
@@ -141,6 +147,7 @@ impl Fake {
                 ("config --json", Ok(CONFIG.into())),
                 ("update --check --json", Ok(VERSIONS.into())),
                 ("usage --json", Ok(USAGE.into())),
+                ("usage --disk --json", Ok(DISK.into())),
             ]),
             ran: Mutex::default(),
         }

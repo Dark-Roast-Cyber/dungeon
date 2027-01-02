@@ -315,15 +315,21 @@ impl App {
         access: impl Fn(&mut App) -> &mut TextEdit + 'static,
         tx: &mut Tx,
     ) {
-        let options = rune::FileDialogOptions::default();
-        tx.open_folder(options, move |app: &mut App, answer, _| match answer {
-            Ok(Some(folder)) => *access(app) = TextEdit::new(folder.to_string_lossy()),
-            Ok(None) => {}
-            Err(e) => {
-                let text = format!("The dialog did not open: {e}. You can type the folder.");
-                app.problem = Some(text);
-            }
-        });
+        tx.open_folder(rune::FileDialogOptions::default(), chosen(access));
+    }
+
+    /// The same for a file whose name ends with `.` and `ending`.
+    pub fn choose_file(
+        &mut self,
+        ending: &str,
+        access: impl Fn(&mut App) -> &mut TextEdit + 'static,
+        tx: &mut Tx,
+    ) {
+        let options = rune::FileDialogOptions {
+            filters: vec![(format!("*.{ending}"), vec![ending.to_owned()])],
+            ..rune::FileDialogOptions::default()
+        };
+        tx.open_file(options, chosen(access));
     }
 
     /// Run `dungeon` with `args` in a terminal window, in `folder` or else the home.
@@ -408,6 +414,20 @@ impl App {
         // They can change in an editor or another window too.
         if self.screen == Screen::Settings {
             settings::load(self);
+        }
+    }
+}
+
+/// Takes the answer of a system dialog into a field.
+fn chosen(
+    access: impl Fn(&mut App) -> &mut TextEdit + 'static,
+) -> impl FnOnce(&mut App, rune::FileDialogResult, &mut Tx) {
+    move |app, answer, _| match answer {
+        Ok(Some(path)) => *access(app) = TextEdit::new(path.to_string_lossy()),
+        Ok(None) => {}
+        Err(e) => {
+            let text = format!("The dialog did not open: {e}. You can type it instead.");
+            app.problem = Some(text);
         }
     }
 }
