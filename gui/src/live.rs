@@ -296,7 +296,7 @@ fn uses(app: &mut Runtime<App>, terminal: &Terminal) {
     });
     press(app, "check");
     wait_for(app, "No problems found.");
-    assert!(app.find("check-list").is_some(), "{}", says(app));
+    assert!(app.find("check-fine").is_some(), "{}", says(app));
     press(app, "check-close");
 }
 
@@ -352,7 +352,7 @@ fn key(app: &mut Runtime<App>, terminal: &Terminal, beside: &Path) {
     app.paste(public.to_string_lossy());
     press(app, "ssh-go");
     press(app, "question-agree");
-    wait_done(app, "This key can no longer connect.");
+    wait_done(app, "This key cannot connect.");
     wait_for(app, "Only Dungeon's own key can connect.");
     assert!(!connects());
     forget();

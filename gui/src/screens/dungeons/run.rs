@@ -91,9 +91,13 @@ pub fn open_in_code(app: &mut App, name: &str, folder: &Folder, shown: &str, tx:
     job::start_then(app, task, then, tx);
 }
 
-/// The dungeon's shell reads what was typed, so that it means what it does in a terminal:
-/// quotes, pipes and all.
+/// The shell that `dungeon shell` opens reads what was typed, so that it means what it does
+/// there: quotes, pipes and the programs it finds.
 fn run(app: &mut App, name: &str, tx: &mut Tx) {
+    // Enter comes here too.
+    if job::is_working(app, name) {
+        return;
+    }
     let Some(dungeon) = app.list.iter().find(|dungeon| dungeon.name == name) else {
         return;
     };
@@ -120,7 +124,9 @@ fn run(app: &mut App, name: &str, tx: &mut Tx) {
     let folder = form.folder.as_ref();
     let place = folder.map(|folder| facts::place(app, dungeon, folder));
     let dungeon = format!("--dungeon={name}");
-    let args = [&dungeon, "exec", "--", "sh", "-c", &typed].map(ToString::to_string);
+    // It can start with a dash.
+    let args = [&dungeon, "exec", "--", "bash", "-lc", "--", &typed];
+    let args = args.map(ToString::to_string);
     app.terminal_to_read(&args, place.as_deref());
     close(app, tx);
 }
@@ -132,6 +138,9 @@ fn close(app: &mut App, tx: &mut Tx) {
 }
 
 fn preview(app: &mut App, name: &str, _: &mut Tx) {
+    if job::is_working(app, name) {
+        return;
+    }
     let form = &mut app.dungeons.page.run;
     let port = |typed: &TextEdit| typed.text.trim().parse().ok().filter(|port| *port != 0);
     let inside: Option<u16> = port(&form.port);

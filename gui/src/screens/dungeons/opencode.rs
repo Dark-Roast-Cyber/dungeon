@@ -41,6 +41,10 @@ impl State {
         Self(Some(entries.iter().map(ToString::to_string).collect()))
     }
 
+    pub fn asks(&self) -> bool {
+        self.0.is_some()
+    }
+
     fn toggle(&mut self, entry: &String) {
         let Some(chosen) = &mut self.0 else {
             return;

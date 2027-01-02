@@ -17,6 +17,9 @@ const KNOWN: [&str; 3] = ["opencode", "claude", "codex"];
 /// What `dungeon login` takes instead of a code, where an organization has switched codes off.
 const BROWSER: &str = "--browser";
 
+/// An agent that the user did not choose, where it is not known whether it is there anyway.
+const ELSEWHERE: &str = "Not used in this dungeon";
+
 fn sign_in(app: &mut App, name: &str, agent: &str, how: Option<&str>) {
     let mut args = vec![format!("--dungeon={name}"), "login".into(), agent.into()];
     args.extend(how.map(Into::into));
@@ -43,22 +46,25 @@ fn install(app: &mut App, name: &str, agent: &str, is_there: bool, tx: &mut Tx) 
     job::start(app, task, tx);
 }
 
+/// What is known of it. Dungeon cannot tell whether OpenCode is signed in.
 fn about(agent: &Agent, running: bool) -> String {
-    let login = match agent.signed_in {
-        Some(true) => "signed in",
-        Some(false) => "not signed in",
-        None => "sign-in unknown",
-    };
     match (agent.installed, agent.selected) {
-        (Some(true), _) => match &agent.version {
-            Some(version) => format!("{}, {login}", ui::line(version)),
-            None => ui::sentence(login),
-        },
+        (Some(true), _) => {
+            let login = match agent.signed_in {
+                Some(true) => Some("Signed in".to_owned()),
+                Some(false) => Some("Not signed in".to_owned()),
+                None => None,
+            };
+            let version = agent.version.as_ref();
+            let version = version.map(|version| format!("version {}", ui::line(version)));
+            let known: Vec<String> = login.into_iter().chain(version).collect();
+            ui::sentence(&known.join(", "))
+        }
         (None, Some(true)) if running => "Could not be checked".into(),
-        // What it knows more needs a dungeon that runs.
-        (None, Some(true)) => "In this dungeon".into(),
+        // More is known only while it runs.
+        (None, Some(true)) => String::new(),
         (Some(false), _) => "Not installed".into(),
-        (None, _) => "Not chosen for this dungeon".into(),
+        (None, _) => ELSEWHERE.into(),
     }
 }
 
@@ -68,7 +74,7 @@ pub fn view(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool, layer: &mut Vec<E
         Some(facts) => rows(app, k, dungeon, facts, busy, layer),
         None => from_list(app, k, dungeon, busy, layer),
     };
-    let agents = ui::section(k, "Agents in this dungeon", rows);
+    let agents = ui::section(k, "Agents", rows);
     let settings = facts.and_then(|facts| opencode::view(app, k, dungeon, facts, busy, layer));
     std::iter::once(agents).chain(settings).collect()
 }
@@ -101,12 +107,9 @@ fn from_list(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool, layer: &mut Vec<
         let there = dungeon.agents.iter().any(|a| a == agent);
         let (about, control) = if there {
             let controls = controls(app, k, dungeon, agent, false, busy, layer);
-            ("In this dungeon", controls)
+            ("", controls)
         } else {
-            {
-                let install = install_button(k, dungeon, agent, busy);
-                ("Not chosen for this dungeon", install)
-            }
+            (ELSEWHERE, install_button(k, dungeon, agent, busy))
         };
         ui::item(k, &dungeon::agent(agent), about, control)
     };

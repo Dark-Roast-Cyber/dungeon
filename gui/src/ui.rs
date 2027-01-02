@@ -17,6 +17,8 @@ use crate::look::{self, EDGE, GAP, HAIR, INSET, NEAR, READABLE, ROW, TIGHT};
 
 /// The width of a label beside its value.
 const VALUE_LABEL: f32 = 112.0;
+/// Lines of a [`copyable`] that show before it scrolls.
+const LINES: usize = 6;
 /// Longest name or path that is shown.
 const MAX_LINE: usize = 300;
 
@@ -386,7 +388,8 @@ pub fn file_field(
     app: &App,
     k: &Kit,
     key: &str,
-    [label, hint, ending]: [&'static str; 3],
+    [label, hint]: [&str; 2],
+    ending: &'static str,
     typed: &TextEdit,
     access: impl Fn(&mut App) -> &mut TextEdit + Clone + 'static,
 ) -> El {
@@ -429,17 +432,19 @@ pub fn copyable(k: &Kit, key: &str, what: &str, value: &str) -> El {
         .grow(1.0)
         .min_w(0.0)
         .child(shown.wrap_anywhere().selectable(true).w_full());
-    if value.lines().count() > 6 {
+    let lines = value.lines().count();
+    if lines > LINES {
         shown = col()
             .key(format!("{key}-text"))
             .grow(1.0)
             .min_w(0.0)
-            .h(k.text_size(88.0))
+            // Whole lines, and what is around them.
+            .h(LINES as f32 * k.ty.mono.line_height + 2.0 * TIGHT)
             .scroll(ScrollSpec::default())
             .child(shown.grow(0.0))
             .scroll_bar(k);
     }
-    row()
+    let shown = row()
         .w_full()
         .gap(NEAR)
         .pl(INSET)
@@ -449,7 +454,10 @@ pub fn copyable(k: &Kit, key: &str, what: &str, value: &str) -> El {
         .fill(k.c.bg_deep)
         .border(1.0, k.c.border_weak)
         .child(shown.py(TIGHT))
-        .child(copy.build(k).key(key.to_owned()))
+        .child(copy.build(k).key(key.to_owned()));
+    let more =
+        (lines > LINES).then(|| note(k, format!("{}. Scroll to see all.", count(lines, "line"))));
+    col().w_full().gap(TIGHT).child(shown).children(more)
 }
 
 /// Short values to copy below each other: a key, a label and the value of each. One that
