@@ -69,6 +69,14 @@ pub fn sentence(text: &str) -> String {
     first.chain(letters).collect()
 }
 
+/// What the `help` of a setting says besides its `title`, which it starts with where the settings
+/// file needs that.
+pub fn caption(title: &str, help: &str) -> String {
+    let rest = help.strip_prefix(title);
+    let rest = rest.and_then(|rest| rest.strip_prefix([':', '.']));
+    sentence(rest.unwrap_or(help).trim())
+}
+
 // Pages
 
 /// A scrolling page of `parts` in one column. `key` keeps its scroll position.
@@ -708,6 +716,8 @@ mod tests {
         assert_eq!(line(&"x".repeat(1000)).chars().count(), MAX_LINE + 1);
         assert_eq!(count(1, "line") + &count(2, "line"), "1 line2 lines");
         assert_eq!(sentence("élan"), "Élan");
+        assert_eq!(caption("The net", "The net: all of it."), "All of it.");
+        assert_eq!(caption("The net", "The network."), "The network.");
         assert_eq!(sentence("pids_limit is 1"), "pids_limit is 1");
     }
 

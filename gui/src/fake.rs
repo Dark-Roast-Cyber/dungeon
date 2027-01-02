@@ -75,18 +75,18 @@ pub const STATUS_STOPPED: &str = r#"{"format":1,"name":"scratch","engine":"docke
 pub const CONFIG: &str = r#"{"format":1,"error":null,"settings":[
   {"key":"agent","effective":"claude","title":"Agent to open","help":""},
   {"key":"agents","effective":[],"title":"More agents to install","help":""},
-  {"key":"network.localhost","effective":true,"title":"This computer's servers",
+  {"key":"network.localhost","effective":true,"title":"Servers on this computer",
     "help":"Servers on this computer. Those listening only on 127.0.0.1 are never reachable."},
   {"key":"network.local_network","effective":true,"title":"Devices near you",
-    "help":"Other devices near you: private, VPN (Tailscale) and link-local addresses."},
+    "help":"Devices near you: private, VPN (Tailscale) and link-local addresses."},
   {"key":"network.internet","effective":true,"title":"The internet",
-    "help":"Everything that is neither this computer nor near you. Agents need it to work and to be installed."},
+    "help":"Everything else. Agents need it to work and to be installed."},
   {"key":"limits.git_guard","effective":false,"title":"Protect Git settings and hooks",
-    "help":"Agents cannot change Git settings and hooks in shared folders. Commits still work."},
+    "help":"Git settings and hooks are read-only in shared folders. Commits still work."},
   {"key":"limits.no_nested_containers","effective":false,"title":"Protect this computer's kernel",
-    "help":"Programs cannot make containers or sandboxes of their own, which exposes less of this computer's kernel. Codex's own sandbox stops working."},
-  {"key":"limits.pids_limit","effective":null,"title":"Most processes at once",
-    "help":"The most processes and threads a dungeon may run, at least 64. 0 is the container engine's own limit."}
+    "help":"Protect this computer's kernel: no containers or sandboxes inside. Codex's own sandbox stops working."},
+  {"key":"limits.pids_limit","effective":null,"title":"Most processes",
+    "help":"Most processes: at least 64, or 0 for the engine's own limit. Threads count too."}
   ],"dungeons":[],"folders":[],"boot":{"on":null,"commands":[]}}"#;
 
 /// `update --check --json`.
@@ -114,7 +114,7 @@ pub const DISK: &str = r#"{"format":1,"time":1798856971.5,"computer":{"processor
   "dungeons":[{"name":"work","state":"running","cpu_seconds":812.5,"memory":1400000000,"processes":42,
     "disk":{"home":2310000000,"copies":184000000,"image":1420000000},"error":null}]}"#;
 
-/// `usage --json`, which says nothing else the second time: there is no chart of it.
+/// `usage --json`. It is the same each time, so nothing was used between two readings.
 pub const USAGE: &str = r#"{"format":1,"time":1798856971.5,"computer":{"processors":8,"memory":33554432000},
   "dungeons":[{"name":"work","state":"running","cpu_seconds":812.5,"memory":1400000000,"processes":42,
     "disk":null,"error":null}]}"#;
