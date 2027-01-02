@@ -4,7 +4,9 @@
 //! | To change | Look in |
 //! | --- | --- |
 //! | What is known about the dungeon, and when it is read | `facts.rs` |
-//! | Shared folders, safe copies, opening an agent or a shell | `folders.rs` |
+//! | Shared folders, opening an agent or a shell | `folders.rs` |
+//! | What changed in a safe copy, applying and deleting it | `changes.rs` |
+//! | VS Code, running a command, previewing a web app | `run.rs` |
 //! | Charts of what it uses | `usage.rs` |
 //! | Signing in and installing agents | `agents.rs` |
 //! | Desktop apps and other computers | `connect.rs` |
@@ -12,23 +14,25 @@
 //! | Starting, stopping, changes that wait | here |
 
 mod agents;
+mod changes;
 mod connect;
 mod details;
 mod facts;
 mod folders;
+mod run;
 mod usage;
 
 use std::rc::Rc;
 
 use rune::{El, Tx, col, row, text};
-use rune_kit::shell::{RowStatus, SidebarRow, Toolbar};
-use rune_kit::{Callout, Kit, SegmentedControl, SegmentedLook};
+use rune_kit::shell::{SidebarRow, Toolbar};
+use rune_kit::{Callout, Kit, Loader, SegmentedControl, SegmentedLook};
 
 use crate::app::App;
 use crate::cli::Problem;
 use crate::dungeon::Dungeon;
 use crate::job::{self, Task};
-use crate::look::{EDGE, HAIR, INSET, NEAR, SIDEBAR_ROW};
+use crate::look::{EDGE, HAIR, INSET, NEAR, SIDEBAR_ROW, TIGHT};
 use crate::screens::Screen;
 use crate::ui::{self, Confirm, Look, Output};
 
@@ -54,7 +58,9 @@ struct Page {
     menu: Option<String>,
     form: folders::Form,
     /// The safe copy whose changes are shown.
-    changes: Option<(String, Shown)>,
+    changes: Option<changes::Changes>,
+    /// It shows below the folders, where that for sharing one does.
+    run: run::Form,
     guide: Option<connect::Guide>,
     /// What the check for problems said.
     checked: Option<Shown>,
@@ -166,7 +172,7 @@ pub fn sidebar(app: &App, k: &Kit) -> Vec<El> {
                 app.open(Screen::Dungeons);
             });
         if job::is_working(app, &dungeon.name) {
-            row = row.status(RowStatus::Busy);
+            row = row.trailing(Loader::new().build(k));
         } else {
             row = row.detail(ui::line(&status));
         }
@@ -227,6 +233,9 @@ fn running(app: &App, dungeon: &Dungeon) -> Option<String> {
     let running = facts::of(app, dungeon)?.running.as_ref()?;
     (dungeon.is_running() && !running.is_empty()).then(|| ui::line(&running.join(", ")))
 }
+
+/// Changes that are listed before a restart. Dungeon lists all when it asks.
+const WAITING: usize = 5;
 
 type Press = fn(&mut App, &str, &mut Tx);
 
@@ -351,23 +360,29 @@ fn tabs(k: &Kit, chosen: Tab) -> El {
         .child(tabs.build(k))
 }
 
-/// Changes that wait for a restart, and what a restart would stop.
+/// Changes that wait for a restart, and what a restart would stop. Dungeon says what is kept
+/// before it restarts. A new version can have made them, so they are not called the user's.
 fn waiting(app: &App, k: &Kit, dungeon: &Dungeon) -> El {
     let changes = facts::of(app, dungeon).map(|facts| facts.restart.changes.as_slice());
-    let mut about: String = changes
-        .unwrap_or_default()
-        .iter()
-        .map(|change| format!("• {}\n", ui::line(change)))
-        .collect();
-    about.push_str("Logins, sessions and files are kept.");
+    let changes = changes.unwrap_or_default();
+    let words = |words: String, color| {
+        let words = text(words).font(k.ty.ui).color(color);
+        words.wrap_anywhere().w_full()
+    };
+    let shown = changes.iter().take(WAITING);
+    let shown = shown.map(|change| words(ui::line(change), k.c.text_base));
+    let mut lines = col().w_full().gap(TIGHT).children(shown);
+    if let Some(more) = changes.len().checked_sub(WAITING).filter(|more| *more > 0) {
+        lines = lines.child(words(format!("and {more} more"), k.c.text_base));
+    }
     if let Some(running) = running(app, dungeon) {
-        about.push_str(&format!("\nA restart stops: {running}"));
+        let stops = format!("A restart stops: {running}");
+        lines = lines.child(words(stops, k.c.text_muted));
     }
     let restart = act(k, &dungeon.name, "Restart", Look::Plain, false, restart);
     Callout::warning()
-        .title("Restart it to apply your changes")
-        .description(about)
-        .wrap_anywhere()
+        .title("Changes are waiting for a restart")
+        .child(lines)
         .trailing(restart)
         .build(k)
         .key("waiting")
@@ -425,6 +440,11 @@ pub enum Scene {
     Menu,
     Share,
     Changes,
+    /// The form for a command.
+    Run,
+    Preview,
+    /// The preview was opened.
+    Previewing,
     Agents,
     Connect,
     ConnectRemote,
@@ -504,7 +524,8 @@ pub fn scene(app: &mut App, scene: Scene) {
             Fake::new().answers(WORK, &wrong)
         }
         Scene::Changes => {
-            let long = format!("{DIFF}+{}\n", "let packed=1;".repeat(200));
+            let packed = format!("+{}\n\nM\t", "let packed=1;".repeat(200));
+            let long = DIFF.replacen("\nM\t", &packed, 1);
             quiet().answers("diff -- trial", &long)
         }
         Scene::Connect => {
@@ -541,7 +562,7 @@ pub fn scene(app: &mut App, scene: Scene) {
             quiet().on("connect", lines, 0)
         }
         Scene::Details => quiet().answers("doctor", CHECKED),
-        Scene::Calm | Scene::Menu | Scene::Share | Scene::Agents | Scene::Stopped => quiet(),
+        _ => quiet(),
     };
     show(app, fake);
     let name = match scene {
@@ -562,7 +583,13 @@ pub fn scene(app: &mut App, scene: Scene) {
         Scene::Wrong => page.tab = Tab::Connect,
         Scene::Menu => page.menu = Some("live-app".into()),
         Scene::Share => page.form.open = true,
-        Scene::Changes => folders::see_changes(app, name, "trial"),
+        Scene::Changes => changes::read(app, name, "trial"),
+        Scene::Run => {
+            let list: Vec<Dungeon> = serde_json::from_str(LIST).unwrap_or_default();
+            run::ask(app, list.first().and_then(|work| work.folders.first()), tx);
+        }
+        Scene::Preview => run::ask_port(app, tx),
+        Scene::Previewing => run::scene(app, name, tx),
         Scene::Agents | Scene::Stopped => page.tab = Tab::Agents,
         Scene::Connect | Scene::ConnectRemote => {
             page.tab = Tab::Connect;
@@ -743,7 +770,10 @@ mod tests {
     fn a_restart_says_what_changes_and_what_it_stops() {
         let mut runtime = runtime(app(Fake::new()));
         let shown = says(&runtime);
-        assert!(shown.contains("• The safe copy trial is added"), "{shown}");
+        assert!(
+            shown.contains("| The safe copy trial is added |"),
+            "{shown}"
+        );
         assert!(
             shown.contains("A restart stops: claude (running 01:02)"),
             "{shown}"
@@ -804,6 +834,155 @@ mod tests {
         let mut form = folders::Form::new(access);
         form.folder = rune::TextEdit::new(folder);
         form
+    }
+
+    #[test]
+    fn a_shared_folder_can_have_its_own_name() {
+        let mut runtime = runtime(app(Fake::new()));
+        runtime.click("share");
+        settle(&mut runtime);
+        press(&mut runtime, "share-name-it");
+        settle(&mut runtime);
+        runtime.update(|app, _| {
+            let form = &mut app.dungeons.page.form;
+            form.folder = rune::TextEdit::new("/srv/app");
+            form.name = Some(rune::TextEdit::new(" -app 2 "));
+        });
+        settle(&mut runtime);
+        press(&mut runtime, "share-go");
+        settle(&mut runtime);
+        let wanted = ["--dungeon=work share --name=-app 2 -- /srv/app"];
+        assert_eq!(changes(&runtime), wanted);
+        // The access of a folder changes without touching its name.
+        pick(&mut runtime, 0, "access");
+        assert!(!changes(&runtime)[1].contains("--name"));
+    }
+
+    fn type_in(runtime: &mut rune::Runtime<App>, key: &str, words: &str) {
+        press(runtime, key);
+        runtime.paste(words);
+        settle(runtime);
+    }
+
+    #[test]
+    fn a_command_runs_in_the_chosen_folder_as_it_was_typed() {
+        let mut runtime = runtime(app(Fake::new()));
+        pick(&mut runtime, 2, "run-here");
+        assert!(says(&runtime).contains("Command to run in ~/src/docs:"));
+        press(&mut runtime, "run-go");
+        settle(&mut runtime);
+        assert!(says(&runtime).contains("Type a command."));
+        let typed = "grep \"a  b\" * | wc -l";
+        type_in(&mut runtime, "run-command", typed);
+        runtime.key(rune::Key::Enter.into());
+        settle(&mut runtime);
+        let launch = launched(&runtime)[0].clone();
+        let wanted = ["--dungeon=work", "exec", "--", "sh", "-c", typed];
+        assert_eq!(launch.args, wanted);
+        assert!(launch.stays && launch.folder.ends_with("src/docs"));
+        assert!(runtime.find("run-go").is_none());
+        // In no folder, and an agent that is not there.
+        runtime.click("run-more");
+        settle(&mut runtime);
+        runtime.click("run");
+        settle(&mut runtime);
+        type_in(&mut runtime, "run-command", "codex exec hi");
+        press(&mut runtime, "run-go");
+        settle(&mut runtime);
+        assert!(says(&runtime).contains("Codex is not installed in this dungeon."));
+        assert_eq!(launched(&runtime).len(), 1);
+    }
+
+    fn open_preview(runtime: &mut rune::Runtime<App>, port: &str, here: &str) {
+        runtime.click("run-more");
+        settle(runtime);
+        runtime.click("preview");
+        settle(runtime);
+        type_in(runtime, "preview-port", port);
+        type_in(runtime, "preview-here", here);
+        press(runtime, "run-go");
+        settle(runtime);
+    }
+
+    #[test]
+    fn a_web_app_is_previewed_on_this_computer() {
+        for (port, here, args, address) in [
+            (
+                "3000",
+                "",
+                "--dungeon=work tunnel 3000",
+                "http://127.0.0.1:3000",
+            ),
+            (
+                "3000",
+                "13000",
+                "--dungeon=work tunnel 3000 --local-port=13000",
+                "http://127.0.0.1:13000",
+            ),
+        ] {
+            let mut runtime = runtime(app(Fake::new()));
+            open_preview(&mut runtime, port, here);
+            assert_eq!(opened(&runtime)[0].0, args);
+            assert!(says(&runtime).contains(address));
+            press(&mut runtime, "preview-browse");
+            assert_eq!(runtime.take_url_requests(), [address]);
+        }
+        for (port, here) in [("", ""), ("0", ""), ("70000", ""), ("3000", "x")] {
+            let mut runtime = runtime(app(Fake::new()));
+            open_preview(&mut runtime, port, here);
+            assert!(
+                says(&runtime).contains("A port is a number"),
+                "{port} {here}"
+            );
+            assert!(opened(&runtime).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_dungeon_that_is_stopped_has_nothing_to_preview() {
+        let mut runtime = runtime(app(Fake::new()));
+        choose(&mut runtime, "scratch");
+        runtime.click("run-more");
+        settle(&mut runtime);
+        runtime.click("preview");
+        settle(&mut runtime);
+        assert!(runtime.find("run-form").is_none());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_folder_or_a_copy_opens_in_vs_code_on_this_computer() {
+        let why = Reply::Error("VS Code's `code` command is not on PATH".into());
+        let mut missing = runtime(app(Fake::new().on("code", vec![why], 1)));
+        pick(&mut missing, 0, "in-code");
+        assert!(says(&missing).contains("command is not on PATH"));
+        let mut runtime = runtime(app(Fake::new()));
+        pick(&mut runtime, 0, "in-code");
+        assert!(says(&runtime).contains("set it up once: see Connect"));
+        pick(&mut runtime, 1, "in-code");
+        let wanted = [
+            "--dungeon=work code -- /home/me/src/app",
+            "--dungeon=work code -- /workspace/trial",
+        ];
+        assert_eq!(changes(&runtime), wanted);
+    }
+
+    #[test]
+    fn what_opens_only_on_this_computer_is_not_offered_for_another() {
+        let mut runtime = runtime(app(Fake::new()));
+        runtime.update(|app, _| {
+            let host = crate::computers::Host::new("box").unwrap();
+            app.computers.add(host).unwrap();
+        });
+        settle(&mut runtime);
+        runtime.click("more-0");
+        settle(&mut runtime);
+        assert!(runtime.find("run-here").is_some() && runtime.find("in-code").is_none());
+        runtime.update(|app, _| app.dungeons.page.menu = None);
+        settle(&mut runtime);
+        runtime.click("run-more");
+        settle(&mut runtime);
+        assert!(runtime.find("run").is_some() && runtime.find("preview").is_none());
     }
 
     #[test]

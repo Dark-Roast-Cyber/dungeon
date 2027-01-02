@@ -56,6 +56,9 @@ pub struct FolderFacts {
     local_path: String,
     name: String,
     mode: String,
+    /// Where it is in the dungeon.
+    #[serde(default)]
+    pub inside: Option<String>,
     pub exists: bool,
     #[serde(default)]
     pub settings_folder: bool,

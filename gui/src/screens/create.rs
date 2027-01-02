@@ -897,7 +897,9 @@ mod tests {
         press(&mut runtime, "create-go");
         // Windows joins the home and the rest with its own separator.
         let slashes = |text: String| text.replace('\\', "/");
-        assert!(slashes(says(&runtime)).contains("Step 3 of 5: sharing ~/src/my app"));
+        assert!(says(&runtime).contains("Step 3 of 5"));
+        let now = slashes(job::steps_told(&runtime)[2].clone());
+        assert_eq!(now, "Sharing ~/src/my app: now");
         runtime.state.fake().set_list(Ok(&with_play()));
         press(&mut runtime, "question-agree");
         press(&mut runtime, "question-agree");
@@ -992,16 +994,16 @@ mod tests {
         let before = changes(&runtime);
         assert_eq!(before.last().unwrap(), "--dungeon=play share /b");
         let shown = says(&runtime);
-        for words in [
-            "You said no",
-            "Created play | Done",
-            "Shared /a | Done",
-            "Sharing /b | Not done",
-            "installing Claude Code | Not done",
-            "play exists already",
-        ] {
+        for words in ["Cancelled; nothing changed", "play exists already"] {
             assert!(shown.contains(words), "{words}: {shown}");
         }
+        let wanted = [
+            "Created play: done",
+            "Shared /a: done",
+            "Sharing /b: not done",
+            "Starting play and installing Claude Code: not done",
+        ];
+        assert_eq!(job::steps_told(&runtime), wanted);
         // It is there, with what was done.
         assert!(runtime.find("dungeon-play").is_some());
         press(&mut runtime, "job-again");

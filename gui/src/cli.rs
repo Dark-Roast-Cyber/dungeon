@@ -278,6 +278,7 @@ impl Cli {
                 program: program.clone(),
                 args: args.iter().map(Into::into).collect(),
                 folder: folder.map_or(home, Path::to_path_buf),
+                stays: false,
             },
             Self::Other { ssh, host } => {
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -289,6 +290,7 @@ impl Cli {
                         .map(Into::into)
                         .into(),
                     folder: home,
+                    stays: false,
                 }
             }
             #[cfg(any(test, feature = "tooling"))]

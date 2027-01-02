@@ -334,6 +334,17 @@ impl App {
         }
     }
 
+    /// [`App::terminal`] for what may only print something and end: the window stays.
+    pub fn terminal_to_read(&mut self, args: &[String], folder: Option<&Path>) {
+        if let Some(cli) = &self.cli {
+            let launch = cli.in_terminal(args, folder);
+            self.launch(Launch {
+                stays: true,
+                ..launch
+            });
+        }
+    }
+
     /// Sign in on another computer by hand, to accept its key.
     pub fn connect_once(&mut self, host: &Host) {
         let launch = Launch {
@@ -343,6 +354,7 @@ impl App {
                 .map(Into::into)
                 .into(),
             folder: self.home.clone(),
+            stays: false,
         };
         self.launch(launch);
     }

@@ -64,7 +64,7 @@ pub fn warning(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool) -> Option<El> 
     // With changes that wait, the button is below.
     if !dungeon.needs_restart() {
         let restart = act(k, &dungeon.name, "Restart now", Look::Plain, busy, restart);
-        callout = callout.action(restart);
+        callout = callout.trailing(restart);
     }
     Some(callout.build(k).key("limits-warning"))
 }

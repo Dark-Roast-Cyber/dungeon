@@ -130,6 +130,15 @@ pub const SCENES: &[Scene] = &[
     ("dungeon-changes", |app| {
         dungeons::scene(app, dungeons::Scene::Changes)
     }),
+    ("dungeon-run", |app| {
+        dungeons::scene(app, dungeons::Scene::Run)
+    }),
+    ("dungeon-preview", |app| {
+        dungeons::scene(app, dungeons::Scene::Preview)
+    }),
+    ("dungeon-previewing", |app| {
+        dungeons::scene(app, dungeons::Scene::Previewing)
+    }),
     ("dungeon-agents", |app| {
         dungeons::scene(app, dungeons::Scene::Agents)
     }),

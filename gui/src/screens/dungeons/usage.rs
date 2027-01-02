@@ -4,14 +4,14 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use rune::{El, col, row};
+use rune::{El, col, row, text};
 use rune_kit::{Kit, LineChart};
 use serde::Deserialize;
 
 use crate::app::App;
 use crate::cli::Problem;
 use crate::dungeon::Dungeon;
-use crate::look::EDGE;
+use crate::look::{EDGE, TIGHT};
 use crate::ui;
 
 /// How many answers a chart has room for: five minutes here, more over SSH.
@@ -146,10 +146,9 @@ pub fn view(app: &App, k: &Kit, dungeon: &Dungeon) -> Option<El> {
         .collect();
     let busy: Vec<f32> = gap.clone().chain(points.iter().map(|p| p.1)).collect();
     let memory: Vec<f32> = gap.chain(points.iter().map(|p| p.2)).collect();
-    // Without the pointer, the newest: its value is then above the chart.
     let at = state.hovered.filter(|at| *at >= empty);
-    let at = at.unwrap_or(labels.len() - 1);
     let chart = |key: &str, name: &str, values: Vec<f32>, least: f32, unit: fn(f32) -> String| {
+        let newest = values.last().copied().unwrap_or_default();
         let most = values.iter().copied().filter(|v| v.is_finite());
         let most = most.fold(least, f32::max);
         let chart = LineChart::new(key)
@@ -161,9 +160,17 @@ pub fn view(app: &App, k: &Kit, dungeon: &Dungeon) -> Option<El> {
             .range(0.0, most * 1.1)
             .format(unit)
             .series(name, values)
-            .hovered(Some(at))
+            .hovered(at)
             .on_hover(|app: &mut App, at| app.dungeons.usage.hovered = at);
-        col().grow(1.0).min_w(0.0).child(chart.build(k))
+        let chart = col().grow(1.0).min_w(0.0).child(chart.build(k));
+        // The chart says above itself what the pointer is on, and leaves that line empty
+        // without one: then it has the newest value.
+        let now = row()
+            .absolute(0.0, 0.0)
+            .gap(TIGHT)
+            .child(text(name.to_owned()).font(k.ty.small).color(k.c.text_muted))
+            .child(text(unit(newest)).font(k.ty.small).color(k.c.text_base));
+        chart.children(at.is_none().then_some(now))
     };
     let charts = row()
         .w_full()
@@ -171,7 +178,10 @@ pub fn view(app: &App, k: &Kit, dungeon: &Dungeon) -> Option<El> {
         .child(chart("cpu", "Processor", busy, 25.0, percent))
         .child(chart("memory", "Memory", memory, 0.25, gigabytes));
     let minutes = KEPT as f64 * App::reads_every(app.is_remote()) / 60.0;
-    let span = ui::note(k, format!("Last {minutes:.0} minutes"));
+    let span = ui::note(
+        k,
+        format!("Last {minutes:.0} minutes. 100% is one processor."),
+    );
     Some(ui::section_with(k, "Activity", span, [ui::block([charts])]).key("usage"))
 }
 
