@@ -599,7 +599,7 @@ fn the_file_opens_in_a_terminal_and_dungeon_asks_before_tab_completion() {
     let launched: Vec<String> = launched.map(|one| format!("{:?}", one.args)).collect();
     assert_eq!(launched, [r#"["config", "edit"]"#]);
     settle(&mut runtime);
-    assert!(says(&runtime).contains("Set up tab completion?"));
+    assert!(says(&runtime).contains("Set up tab completion on this computer?"));
     runtime.click("question-agree");
     settle(&mut runtime);
     assert!(says(&runtime).contains("Tab completion is set up."));

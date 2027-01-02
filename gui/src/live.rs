@@ -163,12 +163,12 @@ fn fails(app: &mut Runtime<App>) {
     let task = job::Task {
         about: NAME.into(),
         args: ["share", "/no/such/folder"].map(String::from).into(),
-        asks: String::new(),
+        asks: "Share nothing?".into(),
         doing: "Sharing nothing".into(),
         done: String::new(),
     };
     app.update(|app, tx| job::start(app, task, tx));
-    wait_done(app, "This did not work: sharing nothing");
+    wait_done(app, "Could not share nothing");
     let shown = says(app);
     assert!(shown.contains("/no/such/folder"), "{shown}");
     assert!(!shown.contains("did not say why"), "{shown}");

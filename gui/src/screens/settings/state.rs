@@ -91,13 +91,6 @@ pub enum Of {
     Folder(String),
 }
 
-/// What a command that is about no dungeon was started for here.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum General {
-    Boot,
-    Completion,
-}
-
 /// One setting of one of them, on one computer.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Place {
@@ -153,8 +146,6 @@ pub struct State {
     pub restart: bool,
     /// Dungeons whose restart was started here.
     pub restarted: Vec<String>,
-    /// "Turn on" was pressed for starting at boot.
-    pub general: Option<General>,
     /// The list that is getting an address.
     pub adding: Option<Place>,
     pub folder: NewFolder,

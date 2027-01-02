@@ -568,11 +568,20 @@ pub fn printed(k: &Kit, key: &str, words: El, height: f32, follows: bool) -> El 
         .scroll_bar(k)
 }
 
+/// Build a `callout` so that only its icon has the color of its tone: its title is to be read.
+pub fn notice(k: &Kit, callout: Callout) -> El {
+    let mut k = k.clone();
+    for tone in [&mut k.c.warning, &mut k.c.danger, &mut k.c.success] {
+        tone.fg = k.c.text_base;
+    }
+    callout.build(&k)
+}
+
 /// Something went wrong: what, why and what to do about it.
 pub fn banner(k: &Kit, title: &str, about: &str, actions: impl IntoIterator<Item = El>) -> El {
     let callout = Callout::danger().title(title).description(clean(about));
     let callout = callout.wrap_anywhere().role("alert");
-    actions.into_iter().fold(callout, Callout::action).build(k)
+    notice(k, actions.into_iter().fold(callout, Callout::action))
 }
 
 /// Whether it runs, as a dot that is hollow when it does not. Put [`Dungeon::status`] beside it
@@ -609,7 +618,6 @@ pub fn confirm(k: &Kit, id: &str, confirm: &Confirm, layer: &mut Vec<El>) {
     let question = Ask {
         id,
         title: &confirm.title,
-        place: None,
         about: &confirm.about,
         cut: None,
         action: &confirm.action,
@@ -628,9 +636,8 @@ pub fn confirm(k: &Kit, id: &str, confirm: &Confirm, layer: &mut Vec<El>) {
 pub struct Ask<'a> {
     /// From [`App::asks`]. Another question is another dialog: its safe button gets the focus.
     pub id: &'a str,
+    /// Also whose question it is: the dungeon and the computer.
     pub title: &'a str,
-    /// Whose question it is, above everything else.
-    pub place: Option<&'a str>,
     pub about: &'a str,
     /// Says that `about` is not whole.
     pub cut: Option<&'a str>,
@@ -668,16 +675,14 @@ impl Ask<'_> {
             .child(cancel.build(k).key("question-refuse").autofocus())
             .child(agree.key("question-agree"));
         let mut body = col().w_full().gap(NEAR);
-        if let Some(place) = self.place {
-            let place = text(line(place)).font(k.ty.ui_medium).color(k.c.text_base);
-            body = body.child(place.wrap_anywhere().key("question-place"));
-        }
         if let Some(cut) = self.cut {
             let cut = text(cut.to_owned()).font(k.ty.ui_medium);
             body = body.child(cut.color(k.c.danger.fg).wrap().key("question-cut"));
         }
         let about = prose(k, clean(self.about)).wrap_anywhere();
-        Dialog::alert(self.id.to_owned(), line(self.title))
+        // Not cut: what comes last in it says where this happens.
+        let title = clean(self.title).replace('\n', " ");
+        Dialog::alert(self.id.to_owned(), title)
             .open(true)
             // Dungeon breaks its lines for a terminal of 80 columns.
             .width(580.0)

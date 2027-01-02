@@ -200,7 +200,7 @@ fn task(name: &str, args: &[&str], verb: [&str; 3]) -> Task {
     Task {
         about: name.into(),
         args: args.iter().map(ToString::to_string).collect(),
-        asks: format!("{ask} {name}?"),
+        asks: format!("{ask} \u{201c}{name}\u{201d}?"),
         doing: format!("{doing} {name}"),
         done: format!("{done} {name}."),
     }
@@ -816,7 +816,7 @@ mod tests {
         open(&mut runtime, Tab::Details);
         press(&mut runtime, "delete");
         settle(&mut runtime);
-        assert!(says(&runtime).contains("Delete work?"));
+        assert!(says(&runtime).contains("Delete \u{201c}work\u{201d} on this computer?"));
         assert!(says(&runtime).contains("Delete it"));
         let others = LIST.replacen("\"work\"", "\"other\"", 1);
         runtime.state.fake().set_list(Ok(&others));
@@ -1143,11 +1143,11 @@ mod tests {
         let ask = vec![Reply::Ask(Kind::Confirm, "share it")];
         let mut runtime = runtime(app(Fake::new().on("share", ask, 0)));
         pick(&mut runtime, 0, "access");
-        assert!(says(&runtime).contains("Let agents only read ~/src/app?"));
+        assert!(says(&runtime).contains("Let agents only read ~/src/app in"));
         runtime.click("question-agree");
         settle(&mut runtime);
         pick(&mut runtime, 2, "access");
-        assert!(says(&runtime).contains("Let agents edit ~/src/docs?"));
+        assert!(says(&runtime).contains("Let agents edit ~/src/docs in"));
         let wanted = [
             "--dungeon=work share --read-only -- /home/me/src/app",
             "--dungeon=work share -- /home/me/src/docs",
