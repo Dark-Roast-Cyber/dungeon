@@ -159,6 +159,11 @@ fn one_dungeon_shows_what_it_inherits_and_what_is_its_own() {
     // Its own, over the general one.
     let label = label(&runtime, "unset-network.local_network");
     assert_eq!(label, "Reset Devices near you. As for every dungeon: off");
+    let processes = self::label(&runtime, "unset-limits.pids_limit");
+    assert_eq!(
+        processes,
+        "Reset Most processes. As for every dungeon: Engine's own"
+    );
     assert!(runtime.find("unset-network.localhost").is_none());
     assert!(
         shown.contains("10.0.0.0/8") && shown.contains("192.168.1.50"),
@@ -526,15 +531,7 @@ fn another_folder_is_chosen_and_stays_when_dungeon_calls_it_something_else() {
     assert_eq!(runtime.state.settings.of, Of::Folder("/link/new".into()));
     assert!(changes(&runtime).is_empty(), "nothing is set yet");
     // A folder that someone else adds meanwhile is not this one.
-    let add = |path: &str| {
-        let mut config: Value = serde_json::from_str(FULL).unwrap();
-        let folders = config["folders"].as_array_mut().unwrap();
-        let mut new = folders[0].clone();
-        new["path"] = json!(path);
-        folders.push(new);
-        config.to_string()
-    };
-    let other = add("/other");
+    let other = with_folder("/other", json!({"agent": "codex"}));
     runtime.state.fake().set_answer("config --json", &other);
     runtime.update(|app, _| app.changed());
     settle(&mut runtime);
@@ -542,12 +539,106 @@ fn another_folder_is_chosen_and_stays_when_dungeon_calls_it_something_else() {
     runtime.state.fake().set_answer("config --json", FULL);
     runtime.update(|app, _| app.changed());
     settle(&mut runtime);
-    let real = add("/real/new");
+    let real = with_folder("/real/new", json!({"agents": ["codex"]}));
     runtime.state.fake().set_answer("config --json", &real);
     press(&mut runtime, "set-agents-codex");
     let wanted = ["config set --folder=/link/new agents --add=codex"];
     assert_eq!(changes(&runtime), wanted);
     assert_eq!(runtime.state.settings.of, Of::Folder("/real/new".into()));
+}
+
+/// `FULL` with what `path` has of its own.
+fn with_folder(path: &str, own: Value) -> String {
+    let mut config: Value = serde_json::from_str(FULL).unwrap();
+    let folders = config["folders"].as_array_mut().unwrap();
+    folders.retain(|folder| folder["path"] != path);
+    folders.push(json!({"key": path, "path": path, "own": own}));
+    config.to_string()
+}
+
+fn type_folder(runtime: &mut Runtime<App>, typed: &str) {
+    press(runtime, "folder-open");
+    runtime.update(|app, _| app.settings.folder.typed = TextEdit::new(typed));
+    settle(runtime);
+    press(runtime, "new-folder-go");
+}
+
+#[test]
+fn a_folder_that_has_settings_is_known_in_every_spelling() {
+    for typed in ["/home/me/src/api/", "/home/me//src/./api", " ~/src/api/ "] {
+        let mut runtime = on(fake(), None);
+        type_folder(&mut runtime, typed);
+        let at = Of::Folder("/home/me/src/api".into());
+        assert_eq!(runtime.state.settings.of, at, "{typed}");
+        assert_eq!(value(&runtime, "agent"), json!("codex"), "{typed}");
+    }
+}
+
+#[test]
+fn a_link_to_a_folder_with_settings_leads_to_it_once_something_is_set() {
+    let mut runtime = on(fake(), None);
+    type_folder(&mut runtime, "/link");
+    // One more agent than before, which the link did not show.
+    let own = json!({"agent": "codex", "agents": ["claude", "opencode"]});
+    let real = with_folder("/home/me/src/api", own);
+    runtime.state.fake().set_answer("config --json", &real);
+    press(&mut runtime, "set-agents-claude");
+    let at = Of::Folder("/home/me/src/api".into());
+    assert_eq!(runtime.state.settings.of, at);
+    // The same when it had this already.
+    runtime.update(|app, _| state::choose(app, Of::Folder("/link".into())));
+    settle(&mut runtime);
+    press(&mut runtime, "set-agents-claude");
+    assert_eq!(runtime.state.settings.of, at);
+}
+
+fn elsewhere(runtime: &mut Runtime<App>) {
+    runtime.update(|app, _| {
+        let host = crate::computers::Host::new("me@box").unwrap();
+        app.computers.add(host).unwrap();
+        app.computer_changed();
+        app.open(Screen::Settings);
+    });
+    settle(runtime);
+}
+
+#[test]
+fn another_computer_is_called_by_its_name() {
+    let mut runtime = on(fake(), None);
+    elsewhere(&mut runtime);
+    let shown = says(&runtime);
+    for words in [
+        "Servers on me@box",
+        "Protect me@box's kernel",
+        "For terminals on me@box, not here.",
+    ] {
+        assert!(shown.contains(words), "{words}: {shown}");
+    }
+    assert!(!shown.contains("on this computer"), "{shown}");
+    // Its home is not known here, but what the file says is.
+    type_folder(&mut runtime, "~/src/api/");
+    let at = Of::Folder("/home/me/src/api".into());
+    assert_eq!(runtime.state.settings.of, at);
+    runtime.update(|app, _| state::choose(app, Of::Every));
+    settle(&mut runtime);
+    type_folder(&mut runtime, "~/src/new");
+    let label = runtime.elements().into_iter();
+    let mut label = label.filter_map(|element| element.text);
+    assert!(label.any(|text| text == "~/src/new"));
+}
+
+#[test]
+fn a_line_below_a_title_does_not_repeat_it() {
+    let runtime = on(fake(), None);
+    let shown = says(&runtime);
+    for twice in [
+        "Devices near you:",
+        "computer. Those",
+        "asks the first time",
+    ] {
+        assert!(!shown.contains(twice), "{twice}: {shown}");
+    }
+    assert!(shown.contains("Private, VPN (Tailscale)"), "{shown}");
 }
 
 #[test]
@@ -568,7 +659,7 @@ fn start_at_boot_shows_what_dungeon_says_it_runs_and_says_when_it_is_on() {
     for (boot, says_so) in [
         (
             json!({"on": true, "commands": []}),
-            "start again with this computer",
+            "For dungeons you leave running.",
         ),
         (
             json!({"on": null, "commands": []}),
@@ -588,6 +679,7 @@ fn start_at_boot_shows_what_dungeon_says_it_runs_and_says_when_it_is_on() {
     }
 }
 
+#[cfg(not(windows))]
 #[test]
 fn the_file_opens_in_a_terminal_and_dungeon_asks_before_tab_completion() {
     let ask = vec![Reply::Ask(Kind::Confirm, "set it up")];
@@ -604,6 +696,17 @@ fn the_file_opens_in_a_terminal_and_dungeon_asks_before_tab_completion() {
     settle(&mut runtime);
     assert!(says(&runtime).contains("Tab completion is set up."));
     assert_eq!(changes(&runtime), ["completion install"]);
+}
+
+/// There it only prints what to do, and the window closes at once.
+#[cfg(windows)]
+#[test]
+fn the_file_opens_in_a_terminal_and_tab_completion_is_a_command_to_copy() {
+    let mut runtime = on(fake(), None);
+    press(&mut runtime, "edit-file");
+    assert_eq!(launched(&runtime)[0].args, ["config", "edit"]);
+    assert!(runtime.find("completion").is_none());
+    assert!(says(&runtime).contains("dungeon completion install"));
 }
 
 #[test]
@@ -634,13 +737,7 @@ fn changes_that_wait_go_to_the_computer_they_were_made_for() {
     let mut runtime = on(fake().on("set", vec![Reply::Hang], 0), None);
     runtime.click("set-keep_running");
     runtime.click("set-network.internet");
-    runtime.update(|app, _| {
-        let host = crate::computers::Host::new("me@box").unwrap();
-        app.computers.add(host).unwrap();
-        app.computer_changed();
-        app.open(Screen::Settings);
-    });
-    settle(&mut runtime);
+    elsewhere(&mut runtime);
     assert_eq!(value(&runtime, "keep_running"), json!(false));
     end(&mut runtime, 0);
     assert_eq!(changes(&runtime).len(), 2);

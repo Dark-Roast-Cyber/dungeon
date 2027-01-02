@@ -15,6 +15,11 @@ const NUMBER: f32 = 110.0;
 const CHOICE: f32 = 180.0;
 /// The least room for the words. With less, the control goes below them.
 const WORDS: f32 = 220.0;
+/// Their title and their choices say it all.
+const CLEAR: [&str; 2] = ["agent", "agents"];
+/// What holds for this one without a number, or with 0.
+const PROCESSES: &str = "limits.pids_limit";
+const ENGINE: &str = "Engine's own";
 
 pub fn view(app: &App, k: &Kit, setting: &Setting, layer: &mut Vec<El>) -> Option<El> {
     let state = &app.settings;
@@ -80,20 +85,27 @@ fn words(app: &App, setting: &Setting, place: &Place) -> (String, String) {
         return (title, about.into());
     }
     if matches!(place.of, Of::Folder(_)) && setting.key == USUAL {
-        return (
-            "Dungeon".into(),
-            "The dungeon that opens this folder.".into(),
-        );
+        return ("Dungeon".into(), String::new());
     }
     if setting.key == "network.internet" && state.value(place) == Value::Bool(false) {
         let about = "While this is off, agents cannot reach their models or be installed.";
         return (title, about.into());
     }
-    let mut about = ui::line(&setting.help);
+    let mut about = match CLEAR.contains(&setting.key.as_str()) {
+        true => String::new(),
+        false => caption(&title, &ui::line(&setting.help)),
+    };
     if setting.applies == "next_open" && state.was_changed(place) {
         about.push_str(" Your change counts from the next time you open an agent.");
     }
-    (title, about)
+    (title, about.trim_start().into())
+}
+
+/// What `help` says besides the title. It starts with that where the settings file needs it.
+fn caption(title: &str, help: &str) -> String {
+    let rest = help.strip_prefix(title);
+    let rest = rest.and_then(|rest| rest.strip_prefix([':', '.']));
+    ui::sentence(rest.unwrap_or(help).trim())
 }
 
 /// The way back for what was set here. Its help says what holds then.
@@ -114,6 +126,7 @@ fn reset(
     let is_list = matches!(setting.kind, Kind::Addresses | Kind::Choices);
     let shown = match setting.kind {
         Kind::Choice => dungeon::agent(&plain(Some(&without))),
+        _ if setting.key == PROCESSES && without.is_null() => ENGINE.into(),
         _ => ui::line(&plain(Some(&without))),
     };
     let about = match place.of {
@@ -209,6 +222,7 @@ fn choice(
 fn field(app: &App, k: &Kit, setting: &Setting, place: &Place, off: bool) -> El {
     let inherited = plain(Some(&app.settings.inherited(place)));
     let hint = match inherited.as_str() {
+        "" | "0" if setting.key == PROCESSES => ENGINE,
         "" => "Not set",
         other => other,
     };

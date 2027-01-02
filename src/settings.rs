@@ -152,7 +152,7 @@ pub(crate) const SETTINGS: &[Setting] = {
             kind: Kind::Bool,
             levels: &[General, Dungeon],
             applies: Applies::Restart,
-            title: "This computer",
+            title: "Servers on this computer",
             effective: |s, dungeon| json!(s.network(dungeon).localhost),
         },
         Setting {
@@ -208,7 +208,7 @@ pub(crate) const SETTINGS: &[Setting] = {
             kind: Kind::Number,
             levels: &[General, Dungeon],
             applies: Applies::Restart,
-            title: "Most processes at once",
+            title: "Most processes",
             effective: |s, dungeon| json!(s.limits(dungeon).pids_limit),
         },
     ]

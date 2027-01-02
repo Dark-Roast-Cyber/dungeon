@@ -13,18 +13,16 @@
 # Agents to install besides the one that opens.
 #agents = ["claude", "codex"]
 
-# Claude Code and Codex go on when you close a terminal, as OpenCode does. Open the folder
-# again to return.
+# Claude Code and Codex go on when you close the terminal, as OpenCode does.
 #keep_running = true
 
-# Commits in dungeons carry your Git name and email unless you turn this off. Git there then
-# asks for them.
+# Commits in dungeons carry your Git name and email.
 #git_identity = false
 
 # The dungeon that commands use without -d, unless only one other has the folder.
 #default_dungeon = "work"
 
-# An image of your own for new dungeons, built from Dungeon's.
+# Your own system image: for new dungeons, built from Dungeon's.
 #image = "localhost/my-dungeon:dev"
 
 
@@ -34,30 +32,30 @@
 # Servers on this computer. Those listening only on 127.0.0.1 are never reachable.
 #localhost = false
 
-# Other devices, at private, VPN (Tailscale) and link-local addresses.
+# Devices near you: private, VPN (Tailscale) and link-local addresses.
 #local_network = false
 
 # Everything else. Agents need it to work and to be installed.
 #internet = false
 
-# IPv4 addresses and ranges that can always be reached, whatever is turned off.
+# Always reachable: IPv4 addresses and ranges, whatever is turned off.
 #allow = ["192.168.1.50", "10.0.0.0/8"]
 
-# IPv4 addresses and ranges that can never be reached, even if allowed.
+# Never reachable: IPv4 addresses and ranges, even if allowed.
 #block = ["203.0.113.0/24"]
 
 
 # Extra protection. Each has a cost, so none is on by itself.
 [limits]
 
-# Agents cannot change Git settings and hooks in shared folders. Commits still work.
+# Git settings and hooks are read-only in shared folders. Commits still work.
 #git_guard = true
 
-# Exposes less of this computer's kernel: no containers or sandboxes inside. Codex's own
-# sandbox stops working.
+# Protect this computer's kernel: no containers or sandboxes inside. Codex's own sandbox
+# stops working.
 #no_nested_containers = true
 
-# Most processes and threads in a dungeon, at least 64. 0 is the container engine's own limit.
+# Most processes: at least 64, or 0 for the engine's own limit. Threads count too.
 #pids_limit = 4096
 
 

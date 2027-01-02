@@ -103,14 +103,14 @@ fn scope(app: &App, k: &Kit, shown: &Shown, layer: &mut Vec<El>) -> El {
                 _ if state.is_gone() => {
                     "This dungeon is gone. Choose whose settings you want to see."
                 }
-                true => "What you do not set here follows the settings for every dungeon.",
+                true => "What is not set here is as for every dungeon.",
                 false => "There is no dungeon with this name yet. These settings wait for it.",
             };
             (name.clone(), about)
         }
         Of::Folder(path) => {
-            let about = "Also for the folders inside it. What you do not set here follows the \
-                         settings for every dungeon.";
+            let about = "Also for the folders inside it. What is not set here is as for every \
+                         dungeon.";
             (format!("{FOLDER}{path}"), about)
         }
     };
@@ -136,7 +136,12 @@ fn scope(app: &App, k: &Kit, shown: &Shown, layer: &mut Vec<El>) -> El {
     }
     let folders = paths.into_iter().map(|path| {
         let id = format!("{FOLDER}{path}");
-        SelectOption::new(id, ui::line(&app.tilde(path.as_ref())))
+        // What was typed below the home on another computer: see `App::typed_folder`.
+        let path = match path.strip_prefix("./") {
+            Some(below) => format!("~/{below}"),
+            None => app.tilde(path.as_ref()),
+        };
+        SelectOption::new(id, ui::line(&path))
     });
     let options = [every].into_iter().chain(gone).chain(dungeons);
     let closed = SelectState::default();
@@ -216,10 +221,7 @@ fn groups(app: &App, k: &Kit, shown: &Shown, layer: &mut Vec<El>) -> Vec<El> {
             "agents" => ("Agents".into(), ""),
             "dungeons" => ("Dungeons".into(), ""),
             "network" => (reach(&state.of), "Turning something off needs Podman"),
-            "limits" => (
-                "Protection".into(),
-                "Each has a cost, so none is on by itself",
-            ),
+            "limits" => ("Protection".into(), ""),
             other => (ui::sentence(&ui::line(other)), ""),
         };
         let beside = match own.len() {
@@ -288,14 +290,12 @@ fn mistake(k: &Kit, shown: &Shown, error: &str) -> El {
 
 /// Dungeon says what it runs for this, and asks.
 fn boot(app: &App, k: &Kit, boot: &Boot, off: bool) -> El {
-    let title = "Start after a restart";
+    let title = "Start after a reboot";
+    let about = "For dungeons you leave running.";
     let (about, control) = match boot.on {
-        Some(true) => (
-            "Dungeons you leave running start again with this computer.",
-            ui::note(k, "On"),
-        ),
+        Some(true) => (about, ui::note(k, "On")),
         None => (
-            "The container engine decides this here. Docker starts dungeons again by itself.",
+            "The container engine decides this. Docker does it by itself.",
             el(),
         ),
         Some(false) => {
@@ -307,21 +307,16 @@ fn boot(app: &App, k: &Kit, boot: &Boot, off: bool) -> El {
                     let task = Task {
                         about: GENERAL.into(),
                         args: vec!["config".into(), "boot".into()],
-                        asks: "Start dungeons again after a restart?".into(),
-                        doing: "Turning on start after a restart".into(),
-                        done: "Dungeons you leave running start again by themselves.".into(),
+                        asks: "Start dungeons again after a reboot?".into(),
+                        doing: "Turning on start after a reboot".into(),
+                        done: "Dungeons you leave running start again after a reboot.".into(),
                     };
                     job::start(app, task, tx);
                 });
-            let about = "Now dungeons stay stopped when this computer has restarted.";
             (about, turn_on.build(k).key("boot-on"))
         }
     };
-    let about = match app.is_remote() {
-        true => about.replace("this computer", "that computer"),
-        false => about.into(),
-    };
-    ui::item(k, title, &about, control)
+    ui::item(k, title, about, control)
 }
 
 /// Which folder opens what.
@@ -362,8 +357,13 @@ fn new_folder(app: &App, k: &Kit, form: &NewFolder) -> El {
     });
     let go = ui::button("Next", Look::Plain);
     let go = go.on_press(|app: &mut App, _: &mut Tx| {
-        match app.typed_folder(&app.settings.folder.typed.text) {
-            Ok(path) => state::choose(app, Of::Folder(path)),
+        let typed = &app.settings.folder.typed.text;
+        match app.typed_folder(typed) {
+            Ok(path) => {
+                let known = app.settings.folder(typed, &path);
+                let path = known.map_or(path, |folder| folder.path.clone());
+                state::choose(app, Of::Folder(path));
+            }
             Err(wrong) => app.settings.folder.wrong = Some(wrong),
         }
     });
@@ -452,22 +452,19 @@ fn terminal(app: &App, k: &Kit, shown: &Shown) -> El {
         edit.key("edit-file"),
     );
     // There it only prints what to do, and the window closes at once.
-    let prints = cfg!(windows) && !app.is_remote();
-    let (about, control) = match prints {
-        true => (
-            "Run `dungeon completion install` in PowerShell to complete commands with Tab.",
-            el(),
-        ),
-        false => {
-            let busy = job::is_working(app, GENERAL);
-            let set_up = ui::button("Set up…", Look::Plain).disabled(busy);
-            let set_up = set_up.on_press(set_up_completion);
-            let about = "Complete commands, dungeons and folders in your terminal with Tab.";
-            let label = "Set up tab completion";
-            (about, set_up.build(k).label(label).key("completion"))
-        }
+    let completion = if cfg!(windows) && !app.is_remote() {
+        let command = "dungeon completion install";
+        let item = ui::item(k, "Tab completion", "Run this in PowerShell:", el());
+        let command = ui::copyable(k, "completion-command", "the command", command);
+        col().w_full().child(item).child(command)
+    } else {
+        let busy = job::is_working(app, GENERAL);
+        let set_up = ui::button("Set up…", Look::Plain).disabled(busy);
+        let set_up = set_up.on_press(set_up_completion).build(k);
+        let set_up = set_up.label("Set up tab completion").key("completion");
+        let about = elsewhere(app).map(|name| format!("For terminals on {name}, not here."));
+        ui::item(k, "Tab completion", &about.unwrap_or_default(), set_up)
     };
-    let completion = ui::item(k, "Tab completion", about, control);
     let panel =
         (app.settings.general == Some(General::Completion)).then(|| job::panel(app, k, GENERAL));
     let section = ui::section(k, "Terminal", [file, completion]).key("terminal");
@@ -478,15 +475,23 @@ fn terminal(app: &App, k: &Kit, shown: &Shown) -> El {
         .children(panel.flatten())
 }
 
+/// The chosen computer's name, if it is another one.
+fn elsewhere(app: &App) -> Option<String> {
+    let computer = app.computers.chosen().filter(|_| app.is_remote());
+    computer.map(|computer| ui::line(&computer.to_string()))
+}
+
 /// Dungeon shows what it adds to which file, and asks.
 fn set_up_completion(app: &mut App, tx: &mut Tx) {
     app.settings.general = Some(General::Completion);
+    let place = elsewhere(app).map(|name| format!(" on {name}"));
+    let place = place.unwrap_or_default();
     let task = Task {
         about: GENERAL.into(),
         args: ["completion", "install"].map(String::from).into(),
         asks: "Set up tab completion?".into(),
-        doing: "Setting up tab completion".into(),
-        done: "Tab completion is set up. Open a new terminal to use it.".into(),
+        doing: format!("Setting up tab completion{place}"),
+        done: format!("Tab completion is set up{place}. Open a new terminal to use it."),
     };
     job::start(app, task, tx);
 }

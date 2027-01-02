@@ -3,6 +3,7 @@
 //! the last one wins, and then `config --json` has the last word.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::path::Path;
 
 use rune::TextEdit;
 use rune_kit::SelectState;
@@ -71,8 +72,10 @@ struct Own {
     own: Option<Value>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Folder {
+    /// As the file has it, such as "~/src/api".
+    key: String,
     pub path: String,
     pub own: BTreeMap<String, Option<Value>>,
 }
@@ -256,22 +259,42 @@ impl State {
         !shown.broken && !shown.dungeons.iter().any(|dungeon| dungeon.name == *name)
     }
 
+    /// The one with settings that was typed, in another spelling perhaps. `path` is what
+    /// [`App::typed_folder`] makes of it.
+    pub fn folder(&self, typed: &str, path: &str) -> Option<&Folder> {
+        // Paths are equal whatever slashes they have.
+        let is = |one: &str| {
+            [typed.trim(), path]
+                .map(Path::new)
+                .contains(&Path::new(one))
+        };
+        let mut folders = self.shown.iter().flat_map(|shown| &shown.folders);
+        folders.find(|folder| is(&folder.key) || is(&folder.path))
+    }
+
     /// The folder whose settings were just written and that Dungeon calls by another name: it
     /// resolves links, and `~` on another computer.
     fn follow(&mut self, before: &[Folder]) {
         let (Of::Folder(path), Some(shown)) = (&self.of, &self.shown) else {
             return;
         };
-        let set = |(place, want): (&Place, &Option<Value>)| place.of == self.of && want.is_some();
-        if !self.saved.iter().any(set) {
+        let set = self.saved.iter().filter(|(place, _)| place.of == self.of);
+        let set: Vec<(&str, &Value)> = set
+            .filter_map(|(place, want)| Some((place.key.as_str(), want.as_ref()?)))
+            .collect();
+        if set.is_empty() || shown.folders.iter().any(|folder| folder.path == *path) {
             return;
         }
-        let has = |folders: &[Folder], path: &str| folders.iter().any(|one| one.path == path);
-        let mut new = (shown.folders.iter()).filter(|folder| !has(before, &folder.path));
-        if !has(&shown.folders, path)
-            && let (Some(only), None) = (new.next(), new.next())
-        {
-            self.of = Of::Folder(only.path.clone());
+        // It was written, so it is one of these, and most likely one that has changed.
+        let fits = |folder: &&Folder| {
+            let own = |key| folder.own.get(key).and_then(Option::as_ref);
+            set.iter().all(|(key, want)| holds(own(*key), want))
+        };
+        let fits: Vec<&Folder> = shown.folders.iter().filter(fits).collect();
+        let new = fits.iter().filter(|folder| !before.contains(folder));
+        let new: Vec<&Folder> = new.copied().collect();
+        if let ([folder], _) | (_, [folder]) = (&new[..], &fits[..]) {
+            self.of = Of::Folder(folder.path.clone());
         }
     }
 
@@ -366,6 +389,17 @@ pub fn entries(value: Option<&Value>) -> Vec<String> {
     list.map(|entry| plain(Some(entry))).collect()
 }
 
+/// Whether `want` was written there. A list can have had other entries.
+fn holds(own: Option<&Value>, want: &Value) -> bool {
+    match want {
+        Value::Array(_) => {
+            let own = entries(own);
+            entries(Some(want)).iter().all(|entry| own.contains(entry))
+        }
+        _ => plain(own) == plain(Some(want)),
+    }
+}
+
 pub fn choose(app: &mut App, of: Of) {
     app.settings.of = of;
     (app.settings.adding, app.settings.folder) = (None, NewFolder::default());
@@ -399,6 +433,7 @@ pub fn load(app: &mut App) {
 }
 
 fn read(app: &mut App, result: Result<Shown, Problem>) {
+    let computer = super::elsewhere(app);
     let state = &mut app.settings;
     let mut shown = match result {
         Ok(shown) => shown,
@@ -408,6 +443,14 @@ fn read(app: &mut App, result: Result<Shown, Problem>) {
         }
     };
     state.trouble = None;
+    // Dungeon means the computer it runs on.
+    if let Some(name) = computer {
+        for setting in &mut shown.settings {
+            for words in [&mut setting.title, &mut setting.help] {
+                *words = words.replace("this computer", &name);
+            }
+        }
+    }
     // Also an unreadable folder of dungeons is an error, but then there are values.
     let unknown = |setting: &Setting| setting.effective.is_null();
     shown.broken = shown.error.is_some() && shown.settings.iter().all(unknown);
