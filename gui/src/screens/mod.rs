@@ -60,6 +60,7 @@ impl Screen {
     pub fn toolbar(self, app: &App, k: &Kit, toolbar: Toolbar) -> Toolbar {
         match self {
             Self::Dungeons => dungeons::toolbar(app, k, toolbar),
+            Self::Updates => updates::toolbar(app, k, toolbar),
             _ => toolbar,
         }
     }
@@ -69,7 +70,7 @@ impl Screen {
         match self {
             Self::Dungeons => dungeons::view(app, k, layer),
             Self::Create => create::view(app, k),
-            Self::Updates => updates::view(app, k),
+            Self::Updates => updates::view(app, k, layer),
             Self::Settings => settings::view(app, k, layer),
             Self::Computers => computers::view(app, k),
         }
@@ -167,6 +168,12 @@ pub const SCENES: &[Scene] = &[
     }),
     ("updates-errors", |app| {
         updates::scene(app, updates::Scene::Errors)
+    }),
+    ("updates-menu", |app| {
+        updates::scene(app, updates::Scene::Menu)
+    }),
+    ("updates-working", |app| {
+        updates::scene(app, updates::Scene::Working)
     }),
     ("updates-restart", |app| {
         updates::scene(app, updates::Scene::OldApp)
