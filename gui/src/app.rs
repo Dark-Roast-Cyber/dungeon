@@ -376,9 +376,9 @@ impl App {
 
     fn launch(&mut self, launch: Launch) {
         self.left = true;
-        // Made-up dungeons never open a terminal.
+        // Tests and made-up dungeons never open a terminal.
         #[cfg(any(test, feature = "tooling"))]
-        if matches!(self.cli, Some(Cli::Fake(_))) {
+        if cfg!(test) || matches!(self.cli, Some(Cli::Fake(_))) {
             return self.launched.push(launch);
         }
         self.problem = None;

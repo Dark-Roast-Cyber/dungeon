@@ -13,6 +13,10 @@
 **Fixed**
 
 - `dungeon code` without VS Code's `code` command fails with an error that other programs can show.
+- After `dungeon import opencode --remove`, agents can write their own `AGENTS.md`, `agents` and so on in the
+  dungeon. The container engine had left empty ones there that belonged to root.
+- `dungeon import opencode --remove` no longer asks for a restart that would change nothing.
+- `dungeon key` names the file it cannot read.
 
 ## 0.5.0
 

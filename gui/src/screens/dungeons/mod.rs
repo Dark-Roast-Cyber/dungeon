@@ -532,8 +532,8 @@ pub fn scene(app: &mut App, scene: Scene) {
     use crate::cli::Kind;
     use crate::fake::{Fake, LIST, Reply, STATUS, show};
     const WORK: &str = "--dungeon=work status --json";
-    const DIFF: &str = "modified  src/main.rs\n@@ -1,4 +1,5 @@\n fn main() {\n-    println!(\"hi\");\n\
-        +    let name = std::env::args().nth(1);\n+    println!(\"hi {name:?}\");\n }\n\nadded  \
+    const DIFF: &str = "== modified: src/main.rs\n@@ -1,4 +1,5 @@\n fn main() {\n-    println!(\"hi\");\n\
+        +    let name = std::env::args().nth(1);\n+    println!(\"hi {name:?}\");\n }\n\n== added: \
         notes.md\n@@ -0,0 +1 @@\n+Ideas\n\nM\tsrc/main.rs\nA\tnotes.md\n";
     const CHECKED: &str = "-- This computer\n[ok] ssh is installed\n[ok] your settings can be read\n\n\
         -- Dungeon \"work\"\n[ok] podman works\n[failed] the dungeon runs with your current settings\n\
@@ -981,6 +981,8 @@ mod tests {
         assert_eq!(launch.args, wanted);
         assert!(launch.stays && launch.folder.ends_with("src/docs"));
         assert!(runtime.find("run-go").is_none());
+        // Another Enter must not press what is beside it.
+        assert_eq!(key_of_focus(&runtime).as_deref(), Some("run-more"));
         // In no folder, and an agent that is not there.
         runtime.click("run-more");
         settle(&mut runtime);

@@ -102,18 +102,12 @@ impl Sum {
     }
 }
 
-/// How `diff` starts the contents of a file.
-const TITLES: [&str; 3] = ["added  ", "modified  ", "deleted  "];
-
-/// Of a line of a diff.
+/// Of a line of a diff. Each file starts with `== modified: NAME`.
 fn mark(line: &str) -> Option<Mark> {
     match line.as_bytes().first() {
         Some(b'+') => Some(Mark::Good),
         Some(b'-') => Some(Mark::Bad),
-        _ => TITLES
-            .iter()
-            .any(|title| line.starts_with(title))
-            .then_some(Mark::Title),
+        _ => line.starts_with("== ").then_some(Mark::Title),
     }
 }
 
@@ -228,8 +222,8 @@ pub fn view(app: &App, k: &Kit, dungeon: &Dungeon, copy: &Folder, busy: bool) ->
 mod tests {
     use super::*;
 
-    const CONTENTS: &str = "modified  src/main.rs\n@@ -1,2 +1,3 @@\n fn main() {\n-A\tb\n+A\tb\n+c\n\n\
-        added  notes.md\n@@ -0,0 +1 @@\n+M\tnotes\n\n";
+    const CONTENTS: &str = "== modified: src/main.rs\n@@ -1,2 +1,3 @@\n fn main() {\n-A\tb\n+A\tb\n+c\n\n\
+        == added: notes.md\n@@ -0,0 +1 @@\n+M\tnotes\n\n";
 
     #[test]
     fn the_files_are_told_apart_from_what_is_in_them() {
@@ -247,6 +241,14 @@ mod tests {
         assert_eq!(files("D\ta\nD\tb\n"), ("D\ta\nD\tb", ""));
         assert_eq!(Sum::new("D\ta\nD\tb", "").words(), "2 files deleted");
         assert_eq!(files(""), ("", ""));
+    }
+
+    #[test]
+    fn what_each_line_is_shows() {
+        let first = CONTENTS.lines().map(mark);
+        let (good, bad) = (Some(Mark::Good), Some(Mark::Bad));
+        let wanted = [Some(Mark::Title), None, None, bad, good, good, None];
+        assert_eq!(first.take(7).collect::<Vec<_>>(), wanted);
     }
 
     #[test]

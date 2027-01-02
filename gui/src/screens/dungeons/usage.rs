@@ -117,6 +117,7 @@ fn percent(value: f32) -> String {
 
 pub fn gigabytes(value: f32) -> String {
     match value {
+        v if v > 0.0 && v < 0.0005 => "< 1 MB".into(),
         v if v > 0.0 && v < 0.995 => format!("{:.0} MB", v * 1000.0),
         v if v >= 9.95 || v == v.trunc() => format!("{v:.0} GB"),
         v => format!("{v:.1} GB"),
@@ -235,8 +236,8 @@ mod tests {
 
     #[test]
     fn numbers_are_read_at_a_glance() {
-        let all = [0.0, 0.42, 1.0, 1.44, 12.3].map(gigabytes);
-        assert_eq!(all, ["0 GB", "420 MB", "1 GB", "1.4 GB", "12 GB"]);
+        let all = [0.0, 5e-5, 0.42, 1.0, 1.44, 12.3].map(gigabytes);
+        assert_eq!(all, ["0 GB", "< 1 MB", "420 MB", "1 GB", "1.4 GB", "12 GB"]);
         let times = [1.0, 12.0, 150.0].map(ago);
         assert_eq!(times, ["Now", "12 seconds ago", "2:30 minutes ago"]);
     }

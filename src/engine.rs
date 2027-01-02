@@ -562,23 +562,31 @@ impl<'a> Guest<'a> {
         for place in covered {
             args.extend(bind(self.engine, &self.service_file(), &place, false)?);
         }
-        let snapshot = crate::import::snapshot_dir(env);
-        for entry in &env.config.opencode_import {
-            // A shared directory replaces the snapshot.
-            if env.supplier(&format!("{config}/{entry}")).is_some() {
-                continue;
-            }
-            let source = snapshot.join(entry);
+        for (source, target) in self.imports() {
             if !source.exists() {
                 return Err(Error::new(format!(
-                    "the copy of your OpenCode settings is missing {entry}. Make it again with `dungeon import opencode`"
+                    "the copy of your OpenCode settings is missing {}. Make it again with `dungeon import opencode`",
+                    source.file_name().unwrap_or_default().display()
                 )));
             }
-            let target = format!("{config}/{entry}");
             args.extend(bind(self.engine, &source, &target, true)?);
         }
         args.push(self.image()?);
         Ok(args)
+    }
+
+    /// The copied OpenCode settings, here and where the guest sees them. A shared
+    /// directory replaces them.
+    fn imports(&self) -> Vec<(PathBuf, String)> {
+        let snapshot = crate::import::snapshot_dir(self.env);
+        let entries = self.env.config.opencode_import.iter();
+        let mounted = entries.map(|entry| {
+            let target = format!("{}/{entry}", crate::import::guest_dir());
+            (snapshot.join(entry), target)
+        });
+        mounted
+            .filter(|(_, target)| self.env.supplier(target).is_none())
+            .collect()
     }
 
     pub(crate) fn spec(&self) -> Result<String> {
@@ -942,9 +950,15 @@ impl<'a> Guest<'a> {
             "sh".into(),
             self.image()?,
             "-c".into(),
-            format!("{UNLINK}\n{MOUNT_POINTS}"),
+            format!("{UNLINK}\n{IMPORT_POINTS}\n{MOUNT_POINTS}"),
             "sh".into(),
         ]);
+        let imports = self.imports();
+        args.push(imports.len().to_string());
+        args.extend(imports.into_iter().map(|(source, target)| {
+            let end = if source.is_dir() { "/" } else { "" };
+            format!("{target}{end}")
+        }));
         args.extend(self.env.home_mounts());
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let (status, out) = self.run(&refs, 120)?;
@@ -1367,6 +1381,20 @@ fi
 mkdir -p "$HOME/.dungeon"
 : > "$list""#;
 
+/// Takes a number and as many arguments: where the copied OpenCode settings are mounted,
+/// with a slash at the end for a directory. What is made here stays when they are removed,
+/// and then the guest can write its own there. What the engine makes is root's.
+const IMPORT_POINTS: &str = r#"imports=$1
+shift
+while [ "$imports" -gt 0 ]; do
+  case "$1" in
+    */) mkdir -p -- "$1" ;;
+    *) mkdir -p -- "${1%/*}" && { [ -e "$1" ] || [ -L "$1" ] || : > "$1"; } ;;
+  esac 2>/dev/null
+  imports=$((imports - 1))
+  shift
+done"#;
+
 /// Create the directories given as arguments for mounting. Empty ones left by
 /// projects no longer mounted go away; hidden ones may be the guest's own.
 const MOUNT_POINTS: &str = r#"made="$HOME/.dungeon/mounts"
@@ -1638,6 +1666,33 @@ mod tests {
         );
         let hostile = some("x\"\n[core]\n\tpager = \"evil");
         assert_eq!(identity_file(hostile, None), "");
+    }
+
+    /// The guest makes them itself, so that it can write there when they are not mounted.
+    #[test]
+    fn places_for_settings_are_made_before_folders_and_nothing_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let settings = home.join(".config/opencode");
+        std::fs::create_dir_all(&settings).unwrap();
+        std::fs::create_dir(home.join(".dungeon")).unwrap();
+        std::fs::write(settings.join("AGENTS.md"), "own").unwrap();
+        std::os::unix::fs::symlink("gone", settings.join("tui.json")).unwrap();
+        let places = ["AGENTS.md", "tui.json", "opencode.json", "agents/"];
+        let places = places.map(|entry| settings.join(entry).display().to_string());
+        let folder = home.join("src/a b");
+        let done = Command::new("sh")
+            .args(["-c", &format!("{IMPORT_POINTS}\n{MOUNT_POINTS}"), "sh", "4"])
+            .args(places)
+            .arg(&folder)
+            .env("HOME", &home)
+            .status();
+        assert!(done.unwrap().success());
+        assert!(settings.join("agents").is_dir() && folder.is_dir());
+        let text = |entry: &str| std::fs::read_to_string(settings.join(entry)).ok();
+        assert_eq!(text("AGENTS.md").as_deref(), Some("own"));
+        assert_eq!(text("opencode.json").as_deref(), Some(""));
+        assert_eq!(text("tui.json"), None);
     }
 
     fn env(engine: Engine) -> Env {
