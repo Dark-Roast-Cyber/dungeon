@@ -28,6 +28,11 @@ pub const FIELD: f32 = 320.0;
 pub const ROW: f32 = 48.0;
 pub const SIDEBAR_ROW: f32 = 32.0;
 
+/// The icon's two colors: behind the castle, and the castle.
+pub fn icon() -> [Color; 2] {
+    [color("#16303a"), color("#5fd3e6")]
+}
+
 pub fn kit(dark: bool) -> Kit {
     let mut kit = Kit::from_palette(if dark {
         PaletteSeed {
@@ -60,10 +65,11 @@ pub fn kit(dark: bool) -> Kit {
     kit.c.depth_top = Color::TRANSPARENT;
     kit.c.depth_bottom = Color::TRANSPARENT;
     // The main button, in the two colors of the icon.
+    let [deep, bright] = icon();
     (kit.c.bg_contrast, kit.c.text_contrast) = if dark {
-        (color("#5fd3e6"), color("#0c2229"))
+        (bright, color("#0c2229"))
     } else {
-        (color("#16303a"), Color::WHITE)
+        (deep, Color::WHITE)
     };
     // A notice is told by its icon and its title, so its box can stay quiet.
     for tone in [&mut kit.c.warning, &mut kit.c.danger, &mut kit.c.success] {

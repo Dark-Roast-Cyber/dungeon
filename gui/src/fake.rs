@@ -83,7 +83,9 @@ pub const CONFIG: &str = r#"{"format":1,"error":null,"settings":[
   {"key":"limits.git_guard","effective":false,"title":"Protect Git settings and hooks",
     "help":"Agents cannot change Git settings and hooks in shared folders. Commits still work."},
   {"key":"limits.no_nested_containers","effective":false,"title":"Protect this computer's kernel",
-    "help":"Programs cannot make containers or sandboxes of their own, which exposes less of this computer's kernel. Codex's own sandbox stops working."}
+    "help":"Programs cannot make containers or sandboxes of their own, which exposes less of this computer's kernel. Codex's own sandbox stops working."},
+  {"key":"limits.pids_limit","effective":null,"title":"Most processes at once",
+    "help":"The most processes and threads a dungeon may run, at least 64. 0 is the container engine's own limit."}
   ],"dungeons":[],"folders":[],"boot":{"on":null,"commands":[]}}"#;
 
 /// `update --check --json`.
