@@ -2404,7 +2404,13 @@ fn projects_under_the_home_keep_their_path_in_a_home_with_the_same_path() {
     let app = f.home.join("src/my app");
     fs::create_dir_all(app.join("sub")).unwrap();
     let app = app.display().to_string();
+    let settings = f.home.join(".config/opencode");
+    fs::create_dir_all(settings.join("agents")).unwrap();
+    fs::write(settings.join("agents/a.md"), "a").unwrap();
+    fs::write(settings.join("AGENTS.md"), "synthetic").unwrap();
+    let settings = settings.display();
     f.ok(&["init", "--project", &app, "--ssh-port", "42999"]);
+    f.ok(&["import", "opencode", "--yes"]);
     f.ok(&["up"]);
     let args = f.read("create-args");
     assert!(
@@ -2416,9 +2422,10 @@ fn projects_under_the_home_keep_their_path_in_a_home_with_the_same_path() {
         calls.contains(&format!("DUNGEON_HOME={}", f.home.display())),
         "{calls}"
     );
-    // The mount point is made as the guest user, before the container exists.
+    // The mount points are made as the guest user, before the container exists.
     let prepared = calls.find(&format!(
-        "exit 9; }}\n  printf '%s\\n' \"$dir\" >> \"$made\"\ndone sh {app}"
+        "exit 9; }}\n  printf '%s\\n' \"$dir\" >> \"$made\"\ndone sh \
+         2 {settings}/AGENTS.md {settings}/agents/ {app}"
     ));
     assert!(
         prepared.unwrap() < calls.find("\ncreate ").unwrap(),
