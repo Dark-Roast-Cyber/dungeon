@@ -1450,6 +1450,10 @@ fn parse_sessions(out: &str) -> Vec<String> {
             continue;
         }
         let mut name = process.args.first().map(|a| base(a)).unwrap_or_default();
+        // The engine, about to become a command that only now starts.
+        if process.parent == 0 && (name == "crun" || name.starts_with("runc")) {
+            continue;
+        }
         // `cat` is what OpenCode Desktop holds its tunnel open with.
         if name == "cat" && process.args.len() == 1 {
             continue;
@@ -1648,6 +1652,7 @@ mod tests {
             90 0 ? 00:00 ps -eo pid=\n\
             95 0 ? 00:00 sh -c echo \"self $$\" exec ps dungeon-script /src/app\n\
             96 95 ? 00:00 git status\n\
+            99 0 ? 00:00 /usr/bin/crun\n\
             98 2 ? 00:00 /usr/lib/openssh/sshd-session -D -R\n\
             97 0 ? 00:00 ps -eo pid=,ppid=,tty=,etime=,args=\n";
         assert!(
