@@ -6,7 +6,7 @@ use std::rc::Rc;
 use rune::{El, ScrollSpec, Span, TextEdit, Tx, col, el, rich, row, text};
 use rune_kit::{
     Button, ButtonVariant, Callout, ControlSize, CopyButton, Dialog, IconButton, IconButtonVariant,
-    Kit, ScrollBar, Spinner, Switch, TextInput, glyphs,
+    Kit, Loader, ScrollBar, Switch, TextInput, glyphs,
 };
 
 use crate::app::App;
@@ -262,7 +262,7 @@ pub fn castle() -> El {
 }
 
 pub fn loading(k: &Kit, words: &str) -> El {
-    let spinner = Spinner::new().size(18.0).color(k.c.icon_muted).build(k);
+    let spinner = Loader::new().build(k);
     let page = col().w_full().grow(1.0).gap(NEAR).center().role("status");
     page.child(spinner).child(note(k, words))
 }
@@ -501,6 +501,8 @@ pub struct Output {
 pub enum Mark {
     Good,
     Bad,
+    /// A heading.
+    Title,
     /// Something is not shown.
     Cut,
 }
@@ -558,6 +560,7 @@ impl Output {
             Span::new(*start, *end).color(match mark {
                 Mark::Good => k.c.success.fg,
                 Mark::Bad => k.c.danger.fg,
+                Mark::Title => k.c.text_base,
                 Mark::Cut => k.c.warning.fg,
             })
         });

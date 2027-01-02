@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use rune::{El, Tx, col, el, row, text};
-use rune_kit::{Callout, Kit, Spinner, glyphs};
+use rune_kit::{Callout, Kit, Loader, Progress, glyphs};
 
 use crate::app::App;
 use crate::cli::{Cli, End, Event, Kind, Printed, Problem, Question, Running};
@@ -20,6 +20,9 @@ use crate::ui::{self, Look};
 pub const GENERAL: &str = "";
 /// Bytes of an answer that are kept for [`Then::run`].
 const MAX_ANSWER: usize = 256 * 1024;
+
+/// How high the bar of an image that is built is.
+const BAR: f32 = 4.0;
 
 /// A command to run, and how to call it.
 #[derive(Clone)]
@@ -54,6 +57,8 @@ pub struct Sequence {
 pub struct Then {
     /// Show what Dungeon said since its last question: it has more to tell than `done`.
     pub tells: bool,
+    /// What else the user may need to know, below `done`.
+    pub about: &'static str,
     /// Gets what the last command printed, if its computer is still the chosen one.
     pub run: Option<fn(&mut App, &str, &Printed)>,
 }
@@ -96,6 +101,8 @@ pub struct Job {
     /// Why it will fail, in Dungeon's words.
     error: Option<String>,
     progress: String,
+    /// How much of the system image is built, if that is what it does.
+    built: Option<(u16, u16)>,
     /// With its number: see [`Jobs::asking`].
     question: Option<(u64, Question)>,
     refused: bool,
@@ -238,6 +245,7 @@ pub fn start_all(app: &mut App, sequence: Sequence, tx: &mut Tx) {
         recent: Kept::default(),
         error: None,
         progress: String::new(),
+        built: None,
         question: None,
         refused: false,
         details: false,
@@ -275,6 +283,7 @@ fn run_step(app: &mut App, key: &Key, tx: &mut Tx) {
     job.recent = Kept::default();
     job.error = None;
     job.progress.clear();
+    job.built = None;
     job.printed = Printed::default();
     (job.question, job.refused) = (None, false);
     let (turn, about) = (job.turn, key.clone());
@@ -340,11 +349,11 @@ fn answer(app: &mut App, number: u64, yes: bool) {
 }
 
 /// The numbers of "step 3/12  00:41", of an image that is being built.
-fn build_step(line: &str) -> Option<(&str, &str)> {
+fn build_step(line: &str) -> Option<(u16, u16)> {
     let count = line.trim().strip_prefix("step ")?.split_whitespace().next();
     let (at, of) = count?.split_once('/')?;
-    let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-    (number(at) && number(of)).then_some((at, of))
+    let (at, of) = (at.parse().ok()?, of.parse().ok()?);
+    (1..=of).contains(&at).then_some((at, of))
 }
 
 impl Job {
@@ -357,12 +366,11 @@ impl Job {
         self.at + usize::from(self.state == State::Done)
     }
 
-    /// "Step 2 of 4: sharing ~/src/app", or only what it does if that is all.
+    /// What it does, or "Step 2 of 4" above the list that says it.
     fn heading(&self) -> String {
-        let doing = &self.step().doing;
         match self.steps.len() {
-            1 => doing.clone(),
-            all => format!("Step {} of {all}: {}", self.at + 1, lower(doing)),
+            1 => self.step().doing.clone(),
+            all => format!("Step {} of {all}", self.at + 1),
         }
     }
 
@@ -387,13 +395,17 @@ impl Job {
     }
 
     fn line(&mut self, line: String) {
-        if let Some((at, of)) = build_step(&line) {
-            self.progress = format!("Building the system image: step {at} of {of}");
+        let built = build_step(&line);
+        if !line.trim().is_empty() {
+            self.built = built;
+        }
+        if let Some((at, of)) = built {
+            self.progress = format!("System image: step {at} of {of}");
         } else if !line.trim().is_empty() {
             // There is room for one line of a window.
             self.progress = line.trim().chars().take(400).collect();
         }
-        if build_step(&line).is_none() {
+        if built.is_none() {
             self.recent.push(line.clone());
         }
         self.log.push(line);
@@ -454,6 +466,9 @@ pub fn panel(app: &App, k: &Kit, about: &str) -> Option<El> {
         State::Working => working(k, job, about),
         State::Done => {
             let mut callout = Callout::success().title(ui::line(&job.done));
+            if !job.then.about.is_empty() {
+                callout = callout.description(job.then.about);
+            }
             if job.then.tells && !job.recent.is_empty() {
                 callout = callout.child(output(k, job));
             }
@@ -469,10 +484,8 @@ pub fn panel(app: &App, k: &Kit, about: &str) -> Option<El> {
             ended(callout).role("status")
         }
         State::Refused(said) => {
-            let mut callout = Callout::neutral().title("You said no");
-            if !said.is_empty() {
-                callout = callout.description(said.as_str());
-            }
+            let said = if said.is_empty() { "You said no" } else { said };
+            let callout = Callout::neutral().title(ui::clean(said));
             ended(with_output(stopped(callout))).role("status")
         }
         State::Failed(problem) => {
@@ -492,28 +505,27 @@ pub fn panel(app: &App, k: &Kit, about: &str) -> Option<El> {
     Some(panel.key("job"))
 }
 
-/// What is done, what is not, and what is at work between them.
+/// What is done, what is not, and what is at work between them. The icon says which, and words
+/// do for those who do not see it.
 fn steps(k: &Kit, job: &Job) -> El {
     let rows = job.steps.iter().enumerate().map(|(at, step)| {
         let is_here = at == job.at && job.state != State::Done;
-        let (icon, color, words, status) = if at < job.steps_done() {
+        let dot = || el().size(6.0, 6.0).radius(3.0);
+        let icon = |icon, color| rune::icon(icon, 14.0).color(color);
+        let doing = step.doing.as_str();
+        let (mark, words, status) = if at < job.steps_done() {
             let done = step.done.trim_end_matches('.');
-            (Some(&glyphs::CHECK), k.c.success.icon, done, "Done")
+            (icon(&glyphs::CHECK, k.c.success.icon), done, "done")
         } else if is_here && job.state == State::Working {
-            (None, k.c.text_base, step.doing.as_str(), "Now")
+            (dot().fill(k.c.text_base), doing, "now")
         } else if is_here && matches!(job.state, State::Failed(_)) {
-            let words = step.doing.as_str();
-            (Some(&glyphs::CLOSE), k.c.danger.icon, words, "Failed")
+            (icon(&glyphs::CLOSE, k.c.danger.icon), doing, "failed")
         } else {
-            let words = step.doing.as_str();
-            (None, k.c.icon_faint, words, "Not done")
+            (dot().border(1.0, k.c.icon_muted), doing, "not done")
         };
-        let mark = match icon {
-            Some(icon) => rune::icon(icon, 14.0).color(color),
-            None => el().size(6.0, 6.0).radius(3.0).fill(color),
-        };
-        let words = text(ui::line(words)).font(k.ty.small);
-        let words = words.color(if is_here {
+        let words = ui::line(words);
+        let label = format!("{words}: {status}");
+        let words = text(words).font(k.ty.small).color(if is_here {
             k.c.text_base
         } else {
             k.c.text_muted
@@ -523,8 +535,7 @@ fn steps(k: &Kit, job: &Job) -> El {
             .gap(NEAR)
             .center_y()
             .child(el().size(16.0, 16.0).center().child(mark).a11y_hidden())
-            .child(words.truncate().grow(1.0).min_w(0.0))
-            .child(ui::note(k, status))
+            .child(words.truncate().grow(1.0).min_w(0.0).label(label))
             .key(format!("step-{at}"))
     });
     col().w_full().gap(TIGHT).children(rows).key("job-steps")
@@ -559,7 +570,7 @@ fn working(k: &Kit, job: &Job, about: &str) -> El {
         .w_full()
         .gap(INSET)
         .center_y()
-        .child(Spinner::new().size(18.0).color(k.c.icon_muted).build(k))
+        .child(Loader::new().build(k))
         .child(words.child(doing).child(progress))
         .child(elapsed.font_features([(*b"tnum", 1)]))
         .child(details(k, job, about));
@@ -571,6 +582,13 @@ fn working(k: &Kit, job: &Job, about: &str) -> El {
         .border(1.0, k.c.border_weak)
         .role("status")
         .child(head);
+    if let Some((at, of)) = job.built {
+        // The step at work is not done yet.
+        let done = f32::from(at - 1) / f32::from(of);
+        let bar = Progress::new(Some(done)).height(BAR).color(k.c.bg_accent);
+        let bar = bar.track_color(k.c.border_weak);
+        panel = panel.child(bar.value_text(format!("Step {at} of {of}")).build(k));
+    }
     if job.steps.len() > 1 {
         panel = panel.child(steps(k, job));
     }
@@ -668,6 +686,16 @@ pub fn dialog(app: &App, k: &Kit, id: &str, layer: &mut Vec<El>) {
         danger: question.kind == Kind::Loss,
     };
     ask.build(k, layer, move |app, yes, _| answer(app, number, yes));
+}
+
+/// The steps as they are read out.
+#[cfg(test)]
+pub fn steps_told(runtime: &rune::Runtime<App>) -> Vec<String> {
+    let elements = runtime.elements();
+    let steps = elements
+        .iter()
+        .filter(|e| !e.exiting && e.path.contains("/step-"));
+    steps.filter_map(|step| step.label.clone()).collect()
 }
 
 #[cfg(test)]
@@ -782,6 +810,24 @@ mod tests {
         assert!(matches!(state, State::Refused(_)), "{state:?}");
     }
 
+    #[test]
+    fn an_image_that_is_built_has_a_bar_until_something_else_is_said() {
+        let bar = |replies: &[&str]| {
+            let mut script = lines(replies);
+            script.push(Reply::Hang);
+            let mut runtime = runtime(app(Fake::new().on("reload", script, 0)));
+            runtime.update(|app, tx| start(app, task("work"), tx));
+            settle(&mut runtime);
+            let elements = runtime.elements();
+            elements.iter().any(|e| e.key.as_deref() == Some("fill"))
+        };
+        assert!(bar(&["step 3/12  00:41"]));
+        assert!(!bar(&[
+            "step 12/12  04:00",
+            "Starting dungeon \"work\" ..."
+        ]));
+    }
+
     fn sequence(words: &[&str]) -> Sequence {
         let step = |word: &&str| Step {
             args: vec![(*word).into()],
@@ -808,15 +854,15 @@ mod tests {
         runtime.update(|app, tx| start_all(app, sequence(&["one", "two", "three"]), tx));
         settle(&mut runtime);
         let shown = says(&runtime);
-        for words in [
-            "This did not work: doing two",
-            "No space left",
-            "Did one | Done",
-            "Doing two | Failed",
-            "Doing three | Not done",
-        ] {
+        for words in ["This did not work: doing two", "No space left"] {
             assert!(shown.contains(words), "{words}: {shown}");
         }
+        let wanted = [
+            "Did one: done",
+            "Doing two: failed",
+            "Doing three: not done",
+        ];
+        assert_eq!(steps_told(&runtime), wanted);
         assert!(runtime.state.problem.is_none());
         runtime.click("job-again");
         settle(&mut runtime);
@@ -993,8 +1039,15 @@ mod tests {
 
     #[test]
     fn build_steps_are_progress_and_not_an_explanation() {
-        assert_eq!(build_step("step 3/12  00:41"), Some(("3", "12")));
-        for line in ["step by step", "steps 1/2", "step 1/x", ""] {
+        assert_eq!(build_step("step 3/12  00:41"), Some((3, 12)));
+        for line in [
+            "step by step",
+            "steps 1/2",
+            "step 1/x",
+            "step 0/3",
+            "step 4/3",
+            "",
+        ] {
             assert!(build_step(line).is_none(), "{line}");
         }
     }

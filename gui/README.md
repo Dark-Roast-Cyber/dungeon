@@ -87,7 +87,8 @@ Then, in the screen:
 - For several commands in a row, call `job::start_all(app, Sequence { .. }, tx)`. The first that fails
   or is refused stops them, and the panel offers to go on from there. Each has to be safe to repeat.
 - To show another screen, call `app.open(Screen::Name)`.
-- To open a terminal, call `app.terminal(&args, folder)`.
+- To open a terminal, call `app.terminal(&args, folder)`, or `app.terminal_to_read` if it may
+  only print something and end.
 - Never show what a command printed as Dungeon's words: only `Event::Error` is. Say so where something
   is cut: `ui::Output` and `Kept` do.
 - Clean text from Dungeon with `ui::line` or `ui::clean` before you show it.

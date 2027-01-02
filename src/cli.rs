@@ -547,10 +547,9 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
                 shared = shared.display(),
             );
             if !on_path("code") {
-                ui::say(&format!(
+                return Err(Error::new(format!(
                     "VS Code's `code` command is not on PATH, so nothing was opened.\n{setup}"
-                ));
-                return Ok(1);
+                )));
             }
             let status = std::process::Command::new("code")
                 .arg("--remote")
