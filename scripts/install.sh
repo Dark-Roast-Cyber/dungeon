@@ -4,7 +4,7 @@
 # With the optional desktop app, or to remove that again:
 #   curl -fsSL https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scripts/install.sh | sh -s -- --gui
 #   curl -fsSL https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scripts/install.sh | sh -s -- --remove-gui
-# DUNGEON_VERSION=0.4.4 picks a release. It writes only ~/.local/bin/dungeon, and for the app
+# DUNGEON_VERSION=0.5.0 picks a release. It writes only ~/.local/bin/dungeon, and for the app
 # ~/.local/bin/dungeon-gui, dungeon-gui.install next to it, a menu entry and an icon.
 # `dungeon update self` runs the copy of this script inside the installed program.
 set -eu
