@@ -152,6 +152,12 @@ pub const SCENES: &[Scene] = &[
     ("dungeon-ssh", |app| {
         dungeons::scene(app, dungeons::Scene::Ssh)
     }),
+    ("dungeon-ssh-elsewhere", |app| {
+        dungeons::scene(app, dungeons::Scene::SshElsewhere)
+    }),
+    ("dungeon-key-remove", |app| {
+        dungeons::scene(app, dungeons::Scene::KeyRemove)
+    }),
     ("dungeon-connect", |app| {
         dungeons::scene(app, dungeons::Scene::Connect)
     }),

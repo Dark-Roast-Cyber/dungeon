@@ -23,15 +23,20 @@ tail -n 2000 "$f" | grep -a "failed to load plugin" | sed -n 's/.* target=\([^ ]
   [ -e "$path" ] && echo "$count $path"
 done | head -n 10"#;
 
-pub(super) fn check(problems: &mut u32, ok: bool, text: &str, fix: &str) {
+/// `good` or `bad`, whichever is so, and what to do about `bad`.
+fn check(problems: &mut u32, ok: bool, [good, bad]: [&str; 2], fix: &str) {
     if ok {
-        ui::ok(text);
+        ui::ok(good);
     } else {
-        *problems += 1;
-        ui::failed(text);
-        if !fix.is_empty() {
-            ui::say(&format!("    {fix}"));
-        }
+        problem(problems, bad, fix);
+    }
+}
+
+fn problem(problems: &mut u32, text: &str, fix: &str) {
+    *problems += 1;
+    ui::failed(text);
+    if !fix.is_empty() {
+        ui::say(&format!("    {fix}"));
     }
 }
 
@@ -43,7 +48,10 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
         check(
             &mut problems,
             on_path(tool),
-            &format!("{tool} is installed"),
+            [
+                &format!("`{tool}` is installed"),
+                &format!("`{tool}` is not installed"),
+            ],
             "Install the OpenSSH client.",
         );
     }
@@ -53,7 +61,7 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
             true
         }
         Err(e) => {
-            check(&mut problems, false, &e.to_string(), "");
+            problem(&mut problems, &e.to_string(), "");
             false
         }
     };
@@ -68,7 +76,7 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
     if !readable || !exists {
         match Engine::select(EngineChoice::Auto) {
             Ok(engine) => ui::ok(&format!("{} works", engine.program())),
-            Err(e) => check(&mut problems, false, &e.to_string(), ""),
+            Err(e) => problem(&mut problems, &e.to_string(), ""),
         }
         ui::note(&if readable {
             format!(
@@ -86,7 +94,7 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
     let (state, spec) = match guest.state() {
         Ok(found) => found,
         Err(e) => {
-            check(&mut problems, false, &e.to_string(), "");
+            problem(&mut problems, &e.to_string(), "");
             return Ok(1);
         }
     };
@@ -105,15 +113,15 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
         check(
             &mut problems,
             source.is_dir(),
-            &format!(
-                "{} exists ({})",
-                crate::paths::tilde(&project.path),
-                project.mode.access()
-            ),
-            &format!(
-                "{} is missing. Put it back, or stop sharing it with `dungeon unshare`.",
-                source.display()
-            ),
+            [
+                &format!(
+                    "{} exists ({})",
+                    crate::paths::tilde(&project.path),
+                    project.mode.access()
+                ),
+                &format!("{} is missing", source.display()),
+            ],
+            "Put it back, or stop sharing it with `dungeon unshare`.",
         );
     }
     if state == State::Absent {
@@ -126,11 +134,11 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
     check(
         &mut problems,
         spec == guest.spec()?,
-        "the dungeon runs with your current settings",
-        &format!(
-            "Some changes are waiting for a restart. Review and apply them with {}.",
-            hint(name, "reload")
-        ),
+        [
+            "the dungeon runs with your current settings",
+            "some changes are waiting for a restart",
+        ],
+        &format!("Review and apply them with {}.", hint(name, "reload")),
     );
     if state != State::Running {
         ui::note(&format!(
@@ -139,6 +147,7 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
         ));
         return Ok(i32::from(problems > 0));
     }
+    let port = env.config.ssh_port;
     let reachable = require_ssh(&env).is_ok()
         && ssh::command(&env)
             .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"])
@@ -151,10 +160,10 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
     check(
         &mut problems,
         reachable,
-        &format!(
-            "apps can reach the dungeon over SSH (port {})",
-            env.config.ssh_port
-        ),
+        [
+            &format!("apps can reach the dungeon over SSH (port {port})"),
+            &format!("apps cannot reach the dungeon over SSH (port {port})"),
+        ],
         &format!("Set up its SSH access again with {}.", hint(name, "up")),
     );
     if let Ok((status, out)) = guest.script(PLUGIN_FAILURES, &[], None, 30)
@@ -176,9 +185,8 @@ pub(super) fn doctor(name: &str) -> Result<i32> {
             } else {
                 String::new()
             };
-            check(
+            problem(
                 &mut problems,
-                false,
                 &format!("OpenCode in the dungeon could not load the plugin {file}{looping}"),
                 "OpenCode's log in the dungeon says why. If it needs a file that is only on this\n    \
                  computer, importing your settings again leaves it out.",

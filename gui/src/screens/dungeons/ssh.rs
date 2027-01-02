@@ -20,7 +20,21 @@ use crate::ui::{self, Confirm, Look};
 pub struct State {
     pub open: bool,
     config: Option<Config>,
-    pub form: Option<Form>,
+    form: Option<Form>,
+    /// What is typed in the form. Not in it: the answer of the system's dialog can come when it
+    /// is closed.
+    file: TextEdit,
+}
+
+impl State {
+    /// A command has ended, and what was read before it can be wrong.
+    pub fn changed(&mut self) {
+        self.config = None;
+    }
+
+    pub fn asks(&self) -> bool {
+        self.open && self.form.is_some()
+    }
 }
 
 /// What `dungeon ssh-config` printed.
@@ -35,20 +49,16 @@ enum Config {
 }
 
 /// Naming a key: Dungeon does not say which ones there are, only how many.
-pub struct Form {
+struct Form {
     removes: bool,
-    file: TextEdit,
     wrong: Option<String>,
 }
 
-impl Form {
-    pub fn new(removes: bool, file: &str) -> Self {
-        Self {
-            removes,
-            file: TextEdit::new(file),
-            wrong: None,
-        }
-    }
+pub fn ask_key(app: &mut App, removes: bool, tx: &mut Tx) {
+    let ssh = &mut app.dungeons.page.ssh;
+    let wrong = None;
+    (ssh.form, ssh.file) = (Some(Form { removes, wrong }), TextEdit::default());
+    tx.focus("ssh-file", true);
 }
 
 pub fn read_config(app: &mut App, name: &str) {
@@ -86,6 +96,8 @@ fn change(app: &mut App, name: &str, args: &[&str], [doing, done]: [&str; 2], tx
                 app.dungeons.page.ssh.form = None;
             }
         }),
+        // Such as that the key was not allowed anyway.
+        tells: args.contains(&"--remove"),
         ..Then::default()
     };
     job::start_then(app, task, then, tx);
@@ -120,16 +132,20 @@ fn submit(app: &mut App, name: &str, running: bool, tx: &mut Tx) {
     let Some(form) = &app.dungeons.page.ssh.form else {
         return;
     };
-    let (removes, typed) = (form.removes, form.file.text.clone());
+    let (removes, typed) = (form.removes, app.dungeons.page.ssh.file.text.clone());
     let wrong = match file(app, &typed) {
         Err(wrong) => Some(wrong.to_owned()),
         Ok(file) if removes => {
+            let title = format!("Remove this key from “{name}”?");
+            let about = format!(
+                "{}\nWhoever has this key can no longer connect to the dungeon. What is \
+                 connected now stays until it ends.",
+                typed.trim()
+            );
             let name = name.to_owned();
-            let about = "Whoever has this key can no longer connect to the dungeon. What is \
-                         connected now stays until it ends.";
-            ask(app, "Remove this key?", about, "Remove", move |app, tx| {
+            ask(app, &title, &about, "Remove", move |app, tx| {
                 let args = ["--remove", &file];
-                let words = ["Removing the key", "This key can no longer connect."];
+                let words = ["Removing the key", "This key cannot connect."];
                 change(app, &name, &args, words, tx);
             });
             None
@@ -150,13 +166,21 @@ fn submit(app: &mut App, name: &str, running: bool, tx: &mut Tx) {
 
 fn remove_all(app: &mut App, name: &str) {
     let name = name.to_owned();
-    let about = "Other computers that you connected, and apps with a key of their own, can no \
-                 longer connect. Dungeon's own key stays, so this computer still can.";
+    // The one the user sits at has a key of its own then.
+    let too = match app.is_remote() {
+        true => " That includes this computer, if you connected it.",
+        false => "",
+    };
+    let about = format!(
+        "Other computers that you connected, and apps with a key of their own, can no longer \
+         connect.{too} Dungeon's own key stays, for apps on {}.",
+        connect::here(app)
+    );
     let action = "Remove all";
     ask(
         app,
         "Remove all other keys?",
-        about,
+        &about,
         action,
         move |app, tx| {
             let words = [
@@ -187,7 +211,7 @@ fn rotate(app: &mut App, name: &str) {
 pub fn view(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool, layer: &mut Vec<El>) -> Option<El> {
     let ssh = &facts::of(app, dungeon)?.ssh;
     let state = &app.dungeons.page.ssh;
-    let fold = Collapsible::new("SSH for other apps", state.open)
+    let fold = Collapsible::new("SSH details", state.open)
         .key("ssh")
         .arrow_always()
         .on_toggle(|app: &mut App| app.dungeons.page.ssh.open ^= true);
@@ -195,7 +219,9 @@ pub fn view(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool, layer: &mut Vec<E
         return Some(fold.build(k));
     }
     let mut rows = vec![ui::block([values(app, k, ssh)])];
-    rows.push(config_row(k, dungeon, state));
+    if !is_windows(ssh) {
+        rows.push(config_row(k, dungeon, state));
+    }
     if let Some(config @ (Config::Text { .. } | Config::Failed(_))) = &state.config {
         rows.push(config_block(k, config));
     }
@@ -207,6 +233,13 @@ pub fn view(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool, layer: &mut Vec<E
             .map(|form| form_row(app, k, dungeon, form, busy)),
     );
     Some(fold.child(ui::section(k, "", rows).pt(TIGHT)).build(k))
+}
+
+/// Dungeon is in WSL there, and its configuration names files as WSL does, which Windows' `ssh`
+/// does not find. `connect local` writes one for Windows.
+fn is_windows(ssh: &Ssh) -> bool {
+    let file = ssh.key_file.as_ref();
+    file.is_some_and(|file| file.starts_with(r"\\"))
 }
 
 fn values(app: &App, k: &Kit, ssh: &Ssh) -> El {
@@ -278,10 +311,7 @@ fn keys(app: &App, k: &Kit, dungeon: &Dungeon, ssh: &Ssh, busy: bool, layer: &mu
         Some(count) => format!("{count} keys besides Dungeon's own can connect."),
     };
     let add = ui::button("Add a key…", Look::Plain).disabled(busy);
-    let add = add.on_press(|app: &mut App, tx: &mut Tx| {
-        app.dungeons.page.ssh.form = Some(Form::new(false, ""));
-        tx.focus("ssh-file", true);
-    });
+    let add = add.on_press(|app: &mut App, tx: &mut Tx| ask_key(app, false, tx));
     let mut more = More::new(app, k, "ssh-keys", "More for SSH keys", busy);
     let name = dungeon.name.clone();
     more = more.item(
@@ -293,8 +323,7 @@ fn keys(app: &App, k: &Kit, dungeon: &Dungeon, ssh: &Ssh, busy: bool, layer: &mu
     );
     if others > 0 {
         more = more.item("key-remove", "Remove a key…", |app, tx| {
-            app.dungeons.page.ssh.form = Some(Form::new(true, ""));
-            tx.focus("ssh-file", true);
+            ask_key(app, true, tx);
         });
         let name = dungeon.name.clone();
         more = more.item("key-clear", "Remove all other keys…", move |app, _| {
@@ -307,18 +336,26 @@ fn keys(app: &App, k: &Kit, dungeon: &Dungeon, ssh: &Ssh, busy: bool, layer: &mu
 }
 
 fn form_row(app: &App, k: &Kit, dungeon: &Dungeon, form: &Form, busy: bool) -> El {
-    let words = ["Public key", "~/.ssh/id_ed25519.pub", "pub"];
-    // It can be gone when the answer of the system's dialog comes.
-    let field = ui::file_field(app, k, "ssh-file", words, &form.file, |app| {
-        let form = &mut app.dungeons.page.ssh.form;
-        &mut form.get_or_insert_with(|| Form::new(false, "")).file
-    });
-    let about = if form.removes {
-        "The public key to remove:"
-    } else {
-        "Whoever has this key can use the dungeon's logins and edit the folders you share."
+    let label = match app.is_remote() {
+        true => format!("Public key on {}", connect::here(app)),
+        false => "Public key".into(),
     };
-    let mut parts = vec![ui::prose(k, about), field];
+    let words = [&*label, "~/.ssh/id_ed25519.pub"];
+    let typed = &app.dungeons.page.ssh.file;
+    let field = ui::file_field(app, k, "ssh-file", words, "pub", typed, |app| {
+        &mut app.dungeons.page.ssh.file
+    });
+    let mut parts = vec![ui::prose(k, label).a11y_hidden(), field];
+    if !form.removes {
+        let about =
+            "Whoever has this key can use the dungeon's logins and edit the folders you share.";
+        parts.push(ui::note(k, about));
+    }
+    if !form.removes && app.is_remote() {
+        let about = "To connect a computer whose key is not there, use “From another computer”, \
+                     above.";
+        parts.push(ui::note(k, about));
+    }
     if let Some(wrong) = &form.wrong {
         let wrong = ui::note(k, wrong.clone()).color(k.c.danger.fg);
         parts.push(wrong.role("alert").key("ssh-wrong"));
@@ -335,4 +372,14 @@ fn form_row(app: &App, k: &Kit, dungeon: &Dungeon, form: &Form, busy: bool) -> E
         .child(go.build(k).key("ssh-go"));
     parts.push(buttons);
     ui::block(parts).key("ssh-form")
+}
+
+/// The form for a key, and the question before one is removed, for pictures.
+#[cfg(feature = "tooling")]
+pub fn scene(app: &mut App, name: &str, removes: bool, tx: &mut Tx) {
+    ask_key(app, removes, tx);
+    if removes {
+        app.dungeons.page.ssh.file = TextEdit::new("~/.ssh/id_ed25519.pub");
+        submit(app, name, true, tx);
+    }
 }

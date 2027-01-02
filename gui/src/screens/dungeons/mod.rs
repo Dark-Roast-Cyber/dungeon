@@ -94,6 +94,24 @@ const TABS: [(Tab, &str); 4] = [
     (Tab::Details, "Details"),
 ];
 
+impl Page {
+    /// A command has ended: what was printed before it can be wrong.
+    fn changed(&mut self) {
+        self.checked = None;
+        self.ssh.changed();
+    }
+
+    /// Whether a form is open, which has the main button then.
+    fn asks(&self, dungeon: &Dungeon) -> bool {
+        match self.tab {
+            Tab::Work => self.form.open || self.run.is_open(dungeon),
+            Tab::Agents => self.opencode.asks(),
+            Tab::Connect => self.ssh.asks(),
+            Tab::Details => false,
+        }
+    }
+}
+
 /// Text of a command that only reads.
 enum Shown {
     Reading,
@@ -132,6 +150,7 @@ pub fn load(app: &mut App) {
             ..Page::default()
         };
     }
+    app.dungeons.page.changed();
     // It may have been deleted.
     if !app.ready || app.list.iter().any(|dungeon| dungeon.name == name) {
         facts::read(app);
@@ -487,7 +506,11 @@ pub fn toolbar(app: &App, k: &Kit, toolbar: Toolbar) -> Toolbar {
         // Dungeon starts it only together with its changes.
         toolbar
     } else {
-        toolbar.trailing(act(k, name, "Start", Look::Main, busy, start))
+        let look = match app.dungeons.page.asks(dungeon) {
+            true => Look::Plain,
+            false => Look::Main,
+        };
+        toolbar.trailing(act(k, name, "Start", look, busy, start))
     }
 }
 
@@ -522,6 +545,9 @@ pub enum Scene {
     ConnectRemote,
     /// The values, the configuration and adding a key.
     Ssh,
+    /// Adding a key on another computer.
+    SshElsewhere,
+    KeyRemove,
     Details,
     Stopped,
     /// Everything that can be wrong at once.
@@ -536,9 +562,9 @@ pub fn scene(app: &mut App, scene: Scene) {
     const DIFF: &str = "== modified: src/main.rs\n@@ -1,4 +1,5 @@\n fn main() {\n-    println!(\"hi\");\n\
         +    let name = std::env::args().nth(1);\n+    println!(\"hi {name:?}\");\n }\n\n== added: \
         notes.md\n@@ -0,0 +1 @@\n+Ideas\n\nM\tsrc/main.rs\nA\tnotes.md\n";
-    const CHECKED: &str = "-- This computer\n[ok] ssh is installed\n[ok] your settings can be read\n\n\
-        -- Dungeon \"work\"\n[ok] podman works\n[failed] the dungeon runs with your current settings\n\
-        \u{20}   Some changes are waiting for a restart.\n\n[failed] 1 problem found.\n";
+    const CHECKED: &str = "-- This computer\n[ok] `ssh` is installed\n[ok] your settings can be read\n\n\
+        -- Dungeon \"work\"\n[ok] podman works\n[failed] some changes are waiting for a restart\n\
+        \u{20}   Review and apply them with `dungeon -d work reload`.\n\n[failed] 1 problem found.\n";
     const CONFIG: &str = "Host dungeon-work.desk dungeon-work\n  HostName 127.0.0.1\n  Port 42022\n  \
         User dungeon\n  IdentityFile \"/home/me/.config/dungeon/envs/work/id_ed25519\"\n  \
         IdentitiesOnly yes\n  StrictHostKeyChecking yes\n";
@@ -649,6 +675,13 @@ pub fn scene(app: &mut App, scene: Scene) {
         Scene::Ssh => quiet().answers("ssh-config", CONFIG),
         _ => quiet(),
     };
+    if let Scene::SshElsewhere = scene {
+        let host = crate::computers::Host::new("me@workstation").expect("a good name");
+        // Not the user's own list.
+        let prefs = rune::prefs::Prefs::memory();
+        app.computers = crate::computers::Computers::new(prefs, None, true);
+        let _ = app.computers.add(host);
+    }
     show(app, fake);
     let name = match scene {
         Scene::Stopped => "scratch",
@@ -691,8 +724,13 @@ pub fn scene(app: &mut App, scene: Scene) {
         Scene::Ssh => {
             page.tab = Tab::Connect;
             page.ssh.open = true;
-            page.ssh.form = Some(ssh::Form::new(false, ""));
+            ssh::ask_key(app, false, tx);
             ssh::read_config(app, name);
+        }
+        Scene::SshElsewhere | Scene::KeyRemove => {
+            page.tab = Tab::Connect;
+            page.ssh.open = true;
+            ssh::scene(app, name, matches!(scene, Scene::KeyRemove), tx);
         }
         Scene::Details => {
             show_tab(app, Tab::Details);
@@ -978,7 +1016,7 @@ mod tests {
         runtime.key(rune::Key::Enter.into());
         settle(&mut runtime);
         let launch = launched(&runtime)[0].clone();
-        let wanted = ["--dungeon=work", "exec", "--", "sh", "-c", typed];
+        let wanted = ["--dungeon=work", "exec", "--", "bash", "-lc", "--", typed];
         assert_eq!(launch.args, wanted);
         assert!(launch.stays && launch.folder.ends_with("src/docs"));
         assert!(runtime.find("run-go").is_none());
@@ -1255,7 +1293,7 @@ mod tests {
         let mut runtime = runtime(app(Fake::new()));
         open(&mut runtime, Tab::Agents);
         let shown = says(&runtime);
-        assert!(shown.contains("2.1.358, not signed in"), "{shown}");
+        assert!(shown.contains("Not signed in, version 2.1.358"), "{shown}");
         press(&mut runtime, "login-claude");
         assert_eq!(opened(&runtime)[0].0, "--dungeon=work login claude");
         let read = "--dungeon=work status --json";
@@ -1415,7 +1453,9 @@ mod tests {
 
     /// The form for a key, with a file typed.
     fn name_key(runtime: &mut rune::Runtime<App>, removes: bool, file: &str) {
-        runtime.update(|app, _| app.dungeons.page.ssh.form = Some(ssh::Form::new(removes, file)));
+        runtime.update(|app, tx| ssh::ask_key(app, removes, tx));
+        settle(runtime);
+        runtime.paste(file);
         settle(runtime);
         press(runtime, "ssh-go");
         settle(runtime);
@@ -1445,7 +1485,9 @@ mod tests {
     #[test]
     fn taking_access_away_is_asked_first_because_dungeon_does_not() {
         let keys = STATUS.replace("\"extra_keys\":0", "\"extra_keys\":2");
-        let mut runtime = runtime(app(Fake::new().answers("work status", &keys)));
+        let said = Reply::Line("Key SHA256:synthetic was not allowed.".into());
+        let fake = Fake::new().answers("work status", &keys);
+        let mut runtime = runtime(app(fake.on("--remove", vec![said], 0)));
         open(&mut runtime, Tab::Connect);
         press(&mut runtime, "ssh-trigger");
         settle(&mut runtime);
@@ -1460,10 +1502,19 @@ mod tests {
                 name_key(&mut runtime, true, "/home/me/.ssh/id.pub");
             }
             assert_eq!(changes(&runtime), wanted, "{item}");
+            if item == "key-remove" {
+                let shown = says(&runtime);
+                assert!(shown.contains("Remove this key from “work”?"), "{shown}");
+                assert!(shown.contains("/home/me/.ssh/id.pub\n"), "{shown}");
+            }
             runtime.click("question-agree");
             settle(&mut runtime);
             wanted.push(format!("--dungeon=work key {args}"));
             assert_eq!(changes(&runtime), wanted);
+            if item == "key-remove" {
+                let said = "Key SHA256:synthetic was not allowed.";
+                assert!(says(&runtime).contains(said), "{}", says(&runtime));
+            }
         }
     }
 
@@ -1498,17 +1549,124 @@ mod tests {
     fn details_check_for_problems_and_lead_to_the_settings() {
         // It fails when it finds one.
         let found =
-            Problem::Said("-- This computer\n[failed] ssh is installed\n    Install it.".into());
+            Problem::Said("-- This computer\n[failed] some changes wait\n    Restart it.".into());
         let mut runtime = runtime(app(Fake::new().refuses("doctor", found)));
         open(&mut runtime, Tab::Details);
         press(&mut runtime, "check");
         settle(&mut runtime);
         assert_eq!(runtime.state.fake().count("--dungeon=work doctor"), 1);
         let shown = says(&runtime);
-        assert!(shown.contains("ssh is installed | Install it."), "{shown}");
+        assert!(shown.contains("Some changes wait | Restart it."), "{shown}");
         assert!(shown.contains("The internet | Allowed"), "{shown}");
         press(&mut runtime, "settings…");
         assert_eq!(runtime.state.screen, Screen::Settings);
+    }
+
+    #[test]
+    fn what_was_printed_before_a_command_goes_when_it_ends() {
+        let fake = Fake::new()
+            .answers("doctor", "-- This computer\n[ok] podman works\n")
+            .answers("ssh-config", "Host dungeon-work\n");
+        let mut runtime = runtime(app(fake));
+        open(&mut runtime, Tab::Connect);
+        press(&mut runtime, "ssh-trigger");
+        settle(&mut runtime);
+        press(&mut runtime, "ssh-config");
+        open(&mut runtime, Tab::Details);
+        press(&mut runtime, "check");
+        settle(&mut runtime);
+        assert!(says(&runtime).contains("Podman works"));
+        runtime.update(|app, tx| restart(app, "work", tx));
+        settle(&mut runtime);
+        assert!(!says(&runtime).contains("Podman works"));
+        open(&mut runtime, Tab::Connect);
+        assert!(!says(&runtime).contains("Host dungeon-work"));
+    }
+
+    #[test]
+    fn enter_runs_nothing_while_a_command_changes_the_dungeon() {
+        let mut runtime = runtime(app(Fake::new().on("reload", vec![Reply::Hang], 0)));
+        pick(&mut runtime, 0, "run-here");
+        type_in(&mut runtime, "run-command", "npm test");
+        runtime.update(|app, tx| restart(app, "work", tx));
+        settle(&mut runtime);
+        runtime.key(rune::Key::Enter.into());
+        settle(&mut runtime);
+        assert!(opened(&runtime).is_empty());
+        assert!(runtime.find("run-go").is_some());
+    }
+
+    #[test]
+    fn keys_of_another_computer_are_told_apart_from_those_of_this_one() {
+        let keys = STATUS.replace("\"extra_keys\":0", "\"extra_keys\":1");
+        let mut runtime = runtime(app(Fake::new().answers("work status", &keys)));
+        runtime.update(|app, _| {
+            let host = crate::computers::Host::new("box").unwrap();
+            app.computers.add(host).unwrap();
+        });
+        settle(&mut runtime);
+        open(&mut runtime, Tab::Connect);
+        press(&mut runtime, "ssh-trigger");
+        settle(&mut runtime);
+        press(&mut runtime, "key-add");
+        settle(&mut runtime);
+        let shown = says(&runtime);
+        assert!(shown.contains("Public key on box"), "{shown}");
+        assert!(shown.contains("use “From another computer”"), "{shown}");
+        choose_from(&mut runtime, "ssh-keys", "key-clear");
+        let shown = says(&runtime);
+        assert!(shown.contains("includes this computer"), "{shown}");
+        assert!(shown.contains("for apps on box."), "{shown}");
+    }
+
+    #[test]
+    fn a_late_answer_of_the_file_dialog_does_not_open_the_form_again() {
+        let mut runtime = runtime(app(Fake::new()));
+        open(&mut runtime, Tab::Connect);
+        press(&mut runtime, "ssh-trigger");
+        settle(&mut runtime);
+        let mut form = |close: bool| {
+            press(&mut runtime, "key-add");
+            settle(&mut runtime);
+            press(&mut runtime, "ssh-file-choose");
+            if close {
+                press(&mut runtime, "ssh-cancel");
+            }
+            let file = Some("/home/me/.ssh/id.pub".into());
+            runtime.resolve_file_dialog(file).unwrap();
+            settle(&mut runtime);
+            says(&runtime).contains("/home/me/.ssh/id.pub")
+        };
+        assert!(!form(true));
+        assert!(form(false));
+    }
+
+    #[test]
+    fn a_configuration_that_windows_cannot_use_is_not_offered() {
+        let file = "/home/me/.config/dungeon/envs/work/id_ed25519";
+        assert!(STATUS.contains(file));
+        let windows = STATUS.replace(file, r"\\\\wsl.localhost\\dungeon\\home\\me\\id_ed25519");
+        let mut runtime = runtime(app(Fake::new().answers("work status", &windows)));
+        open(&mut runtime, Tab::Connect);
+        press(&mut runtime, "ssh-trigger");
+        settle(&mut runtime);
+        assert!(says(&runtime).contains(r"\\wsl.localhost\dungeon"));
+        assert!(runtime.find("key-add").is_some() && runtime.find("ssh-config").is_none());
+    }
+
+    #[test]
+    fn an_open_form_has_the_only_main_button() {
+        let mut runtime = runtime(app(Fake::new()));
+        choose(&mut runtime, "scratch");
+        let asks = |app: &App| app.dungeons.page.asks(selected(app).unwrap());
+        assert!(!asks(&runtime.state));
+        runtime.click("run-more");
+        settle(&mut runtime);
+        runtime.click("run");
+        settle(&mut runtime);
+        assert!(asks(&runtime.state));
+        open(&mut runtime, Tab::Connect);
+        assert!(!asks(&runtime.state));
     }
 
     #[test]
