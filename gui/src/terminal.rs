@@ -1,5 +1,8 @@
 //! Opens a command in the user's terminal program. Folder and dungeon names are untrusted:
-//! they are arguments of a fixed script, or quoted where there has to be a script.
+//! they are arguments of a fixed script, or quoted where there has to be a script. An error
+//! stays readable: the window closes only after Enter.
+//!
+//! [`open`] takes a moment, to see if a window comes up. Do not call it on the UI thread.
 
 use std::ffi::OsString;
 #[cfg(all(unix, any(test, not(target_os = "macos"))))]
@@ -26,13 +29,26 @@ pub fn open(launch: &Launch) -> Result<(), String> {
     linux(launch)
 }
 
-/// Start it without waiting, apart from this app: closing the app leaves it open.
+/// How long a program that should open a window may take to fail. Later it is the user's.
+#[cfg(unix)]
+const EARLY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Start it apart from this app: closing the app leaves it open. Fails also if it ends with an
+/// error at once, as a launcher without a terminal does.
 #[cfg(unix)]
 fn start(command: &mut Command) -> std::io::Result<()> {
     command.stdin(Stdio::null());
     command.stdout(Stdio::null()).stderr(Stdio::null());
     std::os::unix::process::CommandExt::process_group(command, 0);
     let mut child = command.spawn()?;
+    let until = std::time::Instant::now() + EARLY;
+    while std::time::Instant::now() < until {
+        match child.try_wait()? {
+            Some(status) if status.success() => return Ok(()),
+            Some(status) => return Err(std::io::Error::other(status.to_string())),
+            None => std::thread::sleep(std::time::Duration::from_millis(20)),
+        }
+    }
     std::thread::spawn(move || child.wait());
     Ok(())
 }
@@ -58,7 +74,7 @@ const TERMINALS: [(&str, &[&str]); 14] = [
 ];
 
 /// The folder is `$1` and the command the rest. A terminal that is already open would
-/// ignore the folder of a process that asks it for a window. An error stays readable.
+/// ignore the folder of a process that asks it for a window.
 #[cfg(all(unix, any(test, not(target_os = "macos"))))]
 const SCRIPT: &str = r#"cd -- "$1" && shift && "$@" || {
 printf '\nPress Enter to close this window.'; read -r _; }"#;
@@ -66,19 +82,33 @@ printf '\nPress Enter to close this window.'; read -r _; }"#;
 #[cfg(not(any(windows, target_os = "macos")))]
 fn linux(launch: &Launch) -> Result<(), String> {
     let path = std::env::var_os("PATH").unwrap_or_default();
+    let chosen = std::env::var_os("TERMINAL");
+    first_that_opens(launch, &path, chosen.as_deref().map(Path::new))
+}
+
+#[cfg(all(unix, any(test, not(target_os = "macos"))))]
+fn first_that_opens(
+    launch: &Launch,
+    path: &std::ffi::OsStr,
+    chosen: Option<&Path>,
+) -> Result<(), String> {
     let find = |name: &Path| {
         // An absolute name stays as it is when joined.
-        let mut places = std::env::split_paths(&path).map(|folder| folder.join(name));
+        let mut places = std::env::split_paths(path).map(|folder| folder.join(name));
         places.find(|path| crate::cli::is_program(path))
     };
-    let chosen = std::env::var_os("TERMINAL");
-    for terminal in candidates(chosen.as_deref().map(Path::new)) {
+    let mut failed = None;
+    for terminal in candidates(chosen) {
         let Some(found) = find(terminal) else {
             continue;
         };
-        if start(&mut linux_command(&found, launch)).is_ok() {
-            return Ok(());
+        match start(&mut linux_command(&found, launch)) {
+            Ok(()) => return Ok(()),
+            Err(e) => failed = Some(format!("{} did not open: {e}.", terminal.display())),
         }
+    }
+    if let Some(failed) = failed {
+        return Err(format!("No terminal window could be opened. {failed}"));
     }
     Err("No terminal program was found. Install one, such as GNOME Terminal or kitty.".into())
 }
@@ -153,15 +183,62 @@ fn macos_script(launch: &Launch) -> Vec<u8> {
     script
 }
 
+/// What runs in the new console. This app has no console of its own to wait in, so PowerShell
+/// waits. It gets everything in its environment and hands it on as it is: no name is ever
+/// part of a command of PowerShell's or of `cmd.exe`'s.
+#[cfg(any(windows, test))]
+const WAITS: &str = "$start = New-Object Diagnostics.ProcessStartInfo \
+    $env:DUNGEON_GUI_PROGRAM, $env:DUNGEON_GUI_ARGS; \
+    $start.WorkingDirectory = $env:DUNGEON_GUI_FOLDER; \
+    $start.UseShellExecute = $false; \
+    $code = 1; \
+    try { $run = [Diagnostics.Process]::Start($start); $run.WaitForExit(); $code = $run.ExitCode } \
+    catch { Write-Host $_ } \
+    if ($code -ne 0) { Write-Host ''; Write-Host 'Press Enter to close this window.'; \
+    $null = [Console]::ReadLine() }";
+
+/// `args` as one line that Windows programs take apart again, by the rules of Microsoft's C
+/// runtime, which Rust programs and OpenSSH follow.
+#[cfg(any(windows, test))]
+fn windows_line<'a>(args: impl IntoIterator<Item = &'a str>) -> String {
+    let words = args.into_iter().map(|arg| {
+        let mut word = String::from('"');
+        let mut slashes = 0;
+        for c in arg.chars() {
+            if c == '"' {
+                // Those before a quote count double, and one more keeps the quote.
+                word.extend(std::iter::repeat_n('\\', slashes + 1));
+            }
+            slashes = if c == '\\' { slashes + 1 } else { 0 };
+            word.push(c);
+        }
+        word.extend(std::iter::repeat_n('\\', slashes));
+        word.push('"');
+        word
+    });
+    words.collect::<Vec<_>>().join(" ")
+}
+
 /// A new console, which Windows opens in the terminal program the user chose. `wt.exe` is
 /// not named, because it reads a `;` in an argument as the start of another command.
 #[cfg(windows)]
 fn windows(launch: &Launch) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
-    let mut command = Command::new(&launch.program);
-    command.args(&launch.args).current_dir(&launch.folder);
-    command.creation_flags(CREATE_NEW_CONSOLE);
+    let args: Option<Vec<&str>> = launch.args.iter().map(|arg| arg.to_str()).collect();
+    let args = args.ok_or("A name here cannot be given to a terminal.")?;
+    let system = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let place = PathBuf::from(system).join(r"System32\WindowsPowerShell\v1.0");
+    let mut command = Command::new(place.join("powershell.exe"));
+    command
+        .args(["-NoLogo", "-NoProfile", "-Command", WAITS])
+        .env("DUNGEON_GUI_PROGRAM", &launch.program)
+        .env("DUNGEON_GUI_ARGS", windows_line(args))
+        .env("DUNGEON_GUI_FOLDER", &launch.folder)
+        // Windows looks for a program without a path here first. In a shared folder it could
+        // be an agent's.
+        .current_dir(&place)
+        .creation_flags(CREATE_NEW_CONSOLE);
     let mut child = command
         .spawn()
         .map_err(|e| format!("The terminal could not be opened: {e}"))?;
@@ -221,6 +298,42 @@ mod tests {
             command
         });
         assert_eq!(macos, wanted);
+    }
+
+    #[test]
+    fn windows_programs_get_each_argument_as_it_is() {
+        let line = |args: &[&str]| windows_line(args.iter().copied());
+        assert_eq!(line(&["a b", "", "c"]), r#""a b" "" "c""#);
+        assert_eq!(line(&[r"C:\a b\"]), r#""C:\a b\\""#);
+        assert_eq!(
+            line(&[r#"say "x\" & del %x%"#]),
+            r#""say \"x\\\" & del %x%""#
+        );
+        assert!(!WAITS.contains('"') && !WAITS.contains('\n'));
+    }
+
+    #[test]
+    fn a_launcher_that_fails_is_passed_over() {
+        let root = tempfile::tempdir().unwrap();
+        let launch = Launch {
+            program: "/d".into(),
+            args: vec![],
+            folder: "/f".into(),
+        };
+        let path = root.path().as_os_str();
+        let none = first_that_opens(&launch, path, None).unwrap_err();
+        assert!(none.starts_with("No terminal program was found"), "{none}");
+        crate::fake::script(root.path(), "xdg-terminal-exec", "exit 3");
+        let failed = first_that_opens(&launch, path, None).unwrap_err();
+        assert!(
+            failed.contains("xdg-terminal-exec did not open"),
+            "{failed}"
+        );
+        let opened = root.path().join("opened");
+        let body = format!("echo > '{}'", opened.display());
+        crate::fake::script(root.path(), "kitty", &body);
+        assert_eq!(first_that_opens(&launch, path, None), Ok(()));
+        assert!(opened.exists());
     }
 
     #[test]
