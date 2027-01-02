@@ -195,6 +195,9 @@ pub const SCENES: &[Scene] = &[
     ("updates-menu", |app| {
         updates::scene(app, updates::Scene::Menu)
     }),
+    ("updates-question", |app| {
+        updates::scene(app, updates::Scene::Question)
+    }),
     ("updates-working", |app| {
         updates::scene(app, updates::Scene::Working)
     }),

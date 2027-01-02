@@ -76,7 +76,6 @@ struct Dungeon {
     state: Option<String>,
     agents: Vec<Agent>,
     image_built: Option<String>,
-    restart_needed: Option<bool>,
     error: Option<String>,
 }
 
@@ -105,13 +104,6 @@ impl Versions {
         self.own.error.is_some()
             || self.agents.values().any(|agent| agent.error.is_some())
             || self.dungeons.iter().any(|one| one.error.is_some())
-    }
-
-    /// Nothing to do.
-    fn is_calm(&self) -> bool {
-        let mut dungeons = self.dungeons.iter();
-        let waits = dungeons.any(|one| one.restart_needed == Some(true));
-        !self.has_news() && !self.has_gaps() && !waits
     }
 }
 
@@ -263,40 +255,25 @@ fn update_all(app: &mut App, name: &str, tx: &mut Tx) {
     run(app, task, tx);
 }
 
-/// Without the agents.
-fn update_system(name: &str) -> Task {
-    Task {
+/// Without the agents. Changes that wait for a restart apply with it, and this command does not ask
+/// about them. What this app knows about them can be old, so it always asks.
+fn update_system(app: &mut App, name: &str) {
+    let task = Task {
         about: name.into(),
         args: ["update", "system"].map(String::from).into(),
         asks: format!("Update the system image of {name} and restart it?"),
         doing: format!("Updating the system image of {name}"),
         done: format!("Updated the system image of {name} and restarted it."),
-    }
-}
-
-/// Dungeon applies what waits for a restart with it, and this command does not ask about that.
-fn ask_update_system(app: &mut App, name: &str) {
-    let task = update_system(name);
+    };
     app.confirm = Some(Confirm {
         title: format!("Update the system image of {name}?"),
-        about: "This restarts the dungeon, so the changes that wait for a restart apply too. \
-                To see them first, cancel and restart the dungeon."
+        about: "This takes minutes and restarts the dungeon. Changes that wait for a restart \
+                apply too: to see them first, cancel and restart the dungeon."
             .into(),
         action: "Update and restart".into(),
         refuse: "Cancel",
         run: Rc::new(move |app, tx| run(app, task.clone(), tx)),
     });
-}
-
-fn restart(app: &mut App, name: &str, tx: &mut Tx) {
-    let task = Task {
-        about: name.into(),
-        args: vec!["reload".into()],
-        asks: format!("Restart {name}?"),
-        doing: format!("Restarting {name}"),
-        done: format!("Restarted {name}."),
-    };
-    run(app, task, tx);
 }
 
 /// How it is, and the way to look again.
@@ -327,10 +304,10 @@ impl State {
             _ if self.checking => "Looking for new versions\u{2026}",
             _ if self.problem.is_some() => "",
             _ if self.old => "This may be out of date",
-            Some(found) if found.is_calm() => "Everything is up to date",
-            Some(found) if found.has_news() => "There are new versions",
+            // What is new stands on the page.
+            Some(found) if found.has_news() => "",
             Some(found) if found.has_gaps() => "Not everything could be checked",
-            _ => "No new versions found",
+            _ => "No new versions",
         }
     }
 }
@@ -413,7 +390,7 @@ fn own(app: &App, k: &Kit, own: &Own) -> El {
     let row = col().w_full().child(ui::item(k, &label, &about, actions));
     let mut rows = vec![row.children(error)];
     if own.installed != OWN_VERSION {
-        rows.push(own_app(app, k, &installed));
+        rows.push(own_app(app, k));
     }
     let place = app.computers.chosen().map(ToString::to_string);
     let place = place.unwrap_or_default();
@@ -421,7 +398,7 @@ fn own(app: &App, k: &Kit, own: &Own) -> El {
 }
 
 /// This app has another version than Dungeon.
-fn own_app(app: &App, k: &Kit, installed: &str) -> El {
+fn own_app(app: &App, k: &Kit) -> El {
     let label = format!("This app {OWN_VERSION}");
     if let Some(replaced) = &app.updates.replaced {
         let busy = app.working().is_some();
@@ -436,15 +413,8 @@ fn own_app(app: &App, k: &Kit, installed: &str) -> El {
         let restart = restart.on_press(restart_app).build(k);
         return ui::item(k, &label, &about, restart.key("restart-app"));
     }
-    let about = format!(
-        "Dungeon there is {installed}. They are made for each other at the same version, so \
-         something here may not work."
-    );
-    let about = match app.is_remote() {
-        true => about,
-        false => about.replace("Dungeon there", "Dungeon"),
-    };
-    ui::item(k, &label, &about, el())
+    let about = "Not the same version as Dungeon, so something here may not work.";
+    ui::item(k, &label, about, el())
 }
 
 fn dungeons(app: &App, k: &Kit, found: &Versions, layer: &mut Vec<El>) -> El {
@@ -467,12 +437,6 @@ fn dungeons(app: &App, k: &Kit, found: &Versions, layer: &mut Vec<El>) -> El {
         let error = ui::note(k, error).color(k.c.danger.fg);
         error.wrap_anywhere().w_full()
     }));
-    if found.dungeons.iter().any(Dungeon::is_built) {
-        let about = "Updating agents does not restart a dungeon. Updating everything, or only \
-                     the system image, takes minutes and does. Logins, sessions and files are \
-                     kept.";
-        section = section.child(ui::note(k, about).w_full().key("updates-about"));
-    }
     section.key("dungeons")
 }
 
@@ -504,7 +468,6 @@ fn of_dungeon(
     let name = one.name.as_str();
     let busy = job::is_working(app, name);
     let key = |what: &str| format!("{what}-{name}");
-    let waits = one.restart_needed == Some(true);
     let old = one.names(|agent| agent.available == Some(true));
     let mut words = col().grow(1.0).min_w(0.0).gap(HAIR);
     let label = text(ui::line(name)).font(k.ty.ui_medium);
@@ -515,31 +478,19 @@ fn of_dungeon(
         let about = "Not started yet. It gets the newest agents and system image then.";
         words = words.child(ui::note(k, about));
     }
-    if waits {
-        words = words.child(ui::note(k, "Changes wait for a restart").color(k.c.warning.fg));
-    }
     if let Some(error) = &one.error {
         let error = ui::note(k, sentences(error)).color(k.c.danger.fg);
         words = words.child(error.wrap_anywhere().w_full().key(key("error")));
     }
     let mut buttons = row().gap(NEAR).center_y();
-    let button = |what: &str, label: &str| {
-        let button = ui::button(label, Look::Plain).disabled(busy);
-        let label = format!("{label} in {}", ui::line(name));
-        (button, label, key(what))
-    };
     if !old.is_empty() {
-        let (button, label, key) = button("update-agents", "Update agents");
-        let (name, old) = (name.to_owned(), old.clone());
+        let label = format!("Update agents in {}", ui::line(name));
+        let again = name.to_owned();
+        let button = ui::button("Update agents", Look::Plain).disabled(busy);
         let button = button.on_press(move |app: &mut App, tx: &mut Tx| {
-            update_agents(app, &name, &old, tx);
+            update_agents(app, &again, &old, tx);
         });
-        buttons = buttons.child(button.build(k).label(label).key(key));
-    } else if waits {
-        let (button, _, key) = button("restart", "Restart");
-        let (again, label) = (name.to_owned(), format!("Restart {}", ui::line(name)));
-        let button = button.on_press(move |app: &mut App, tx: &mut Tx| restart(app, &again, tx));
-        buttons = buttons.child(button.build(k).label(label).key(key));
+        buttons = buttons.child(button.build(k).label(label).key(key("update-agents")));
     }
     if one.is_built() {
         buttons = buttons.child(menu(app, k, one, busy, layer));
@@ -612,7 +563,6 @@ fn menu(app: &App, k: &Kit, one: &Dungeon, busy: bool, layer: &mut Vec<El>) -> E
                 pick(app, &name, &unknown, tx);
             })
     };
-    let waits = one.restart_needed == Some(true);
     let (toggled, label) = (name.to_owned(), format!("More for {}", ui::line(name)));
     let mut menu = Menu::new(format!("menu-{name}"))
         .label(label.clone())
@@ -624,8 +574,7 @@ fn menu(app: &App, k: &Kit, one: &Dungeon, busy: bool, layer: &mut Vec<El>) -> E
         })
         .on_close(|app: &mut App| app.updates.menu = None)
         .trigger(ui::more_button(k, label).key(format!("more-{name}")));
-    let has_button = one.agents.iter().any(is_new);
-    if !has_button && !unknown.is_empty() {
+    if !one.agents.iter().any(is_new) && !unknown.is_empty() {
         let label = match one.is_running() {
             true => "Update agents",
             false => "Start it and update agents",
@@ -634,26 +583,14 @@ fn menu(app: &App, k: &Kit, one: &Dungeon, busy: bool, layer: &mut Vec<El>) -> E
     }
     menu = menu.item(item(
         "update-all",
-        "Update everything",
-        |app, name, _, tx| {
-            update_all(app, name, tx);
-        },
+        "Update everything and restart",
+        |app, name, _, tx| update_all(app, name, tx),
     ));
-    let image = "Update only the system image";
-    menu = menu.item(match waits {
-        true => item("update-system", image, |app, name, _, _| {
-            ask_update_system(app, name)
-        }),
-        false => item("update-system", image, |app, name, _, tx| {
-            run(app, update_system(name), tx);
-        }),
-    });
-    if waits && has_button {
-        let label = "Restart to apply changes";
-        menu = menu.item(item("restart", label, |app, name, _, tx| {
-            restart(app, name, tx);
-        }));
-    }
+    menu = menu.item(item(
+        "update-system",
+        "Update only the system image…",
+        |app, name, _, _| update_system(app, name),
+    ));
     menu.build(k, layer)
 }
 
@@ -707,6 +644,7 @@ pub enum Scene {
     Errors,
     OldApp,
     Menu,
+    Question,
     Working,
 }
 
@@ -719,14 +657,14 @@ pub fn scene(app: &mut App, scene: Scene) {
         Scene::OldApp => VERSIONS
             .replace(&format!("\"{OWN_VERSION}\""), "\"99.1.0\"")
             .replacen("true", "false", 1),
-        Scene::Menu | Scene::Working => VERSIONS.into(),
+        Scene::Menu | Scene::Question | Scene::Working => VERSIONS.into(),
     };
     let wait = vec![Reply::Line("step 3/12  00:41".into()), Reply::Hang];
     show(
         app,
         Fake::new()
             .answers("update --check", &json)
-            .on("system", wait, 0),
+            .on("update", wait, 0),
     );
     app.program = None;
     app.open(crate::screens::Screen::Updates);
@@ -734,7 +672,8 @@ pub fn scene(app: &mut App, scene: Scene) {
     app.ui().send(move |app, tx| match scene {
         Scene::OldApp => app.updates.replaced = Some("99.1.0".into()),
         Scene::Menu => app.updates.menu = Some("work".into()),
-        Scene::Working => run(app, update_system("scratch"), tx),
+        Scene::Working => update_all(app, "scratch", tx),
+        Scene::Question => update_system(app, "scratch"),
         _ => {}
     });
 }
@@ -744,8 +683,7 @@ pub fn scene(app: &mut App, scene: Scene) {
 fn current() -> String {
     let json = crate::fake::VERSIONS.replace("99.1.0", OWN_VERSION);
     let json = json.replace("2.6.7", "2.7.0");
-    let json = json.replace("\"available\":true", "\"available\":false");
-    json.replace("\"restart_needed\":true", "\"restart_needed\":false")
+    json.replace("\"available\":true", "\"available\":false")
 }
 
 /// Neither GitHub nor npm answers, and one dungeon cannot be used.
@@ -858,30 +796,28 @@ mod tests {
             "OpenCode 2.6.7 \u{2192} 2.7.0 \u{b7} Claude Code 2.1.358 \u{b7} System image built",
             "only while it runs",
             "Not started yet",
-            "takes minutes and does. Logins, sessions and files are kept.",
         ] {
             assert!(shown.contains(words), "{words}: {shown}");
         }
         // Dungeon builds the last one when it starts.
-        for key in ["update-agents-scratch", "restart-scratch", "more-new"] {
+        for key in ["update-agents-scratch", "more-new"] {
             assert!(runtime.find(key).is_none(), "{key}");
         }
         press(&mut runtime, "update-own");
         press(&mut runtime, "update-agents-work");
         for (name, what) in [
             ("work", "update-all"),
-            ("work", "restart"),
             ("scratch", "update-agents"),
             ("scratch", "update-all"),
             ("scratch", "update-system"),
         ] {
             pick(&mut runtime, name, what);
         }
+        press(&mut runtime, "question-agree");
         let wanted = [
             "update self",
             "--dungeon=work update agent opencode",
             "--dungeon=work update",
-            "--dungeon=work reload",
             "--dungeon=scratch update agent codex",
             "--dungeon=scratch update",
             "--dungeon=scratch update system",
@@ -890,23 +826,18 @@ mod tests {
     }
 
     #[test]
-    fn a_new_image_alone_asks_before_it_applies_changes_that_wait() {
+    fn a_new_image_alone_always_asks_as_changes_that_wait_apply_with_it() {
+        // Also where nothing waited when the app last looked.
         let mut runtime = open(Fake::new());
-        pick(&mut runtime, "work", "update-system");
-        assert!(says(&runtime).contains("changes that wait for a restart apply too"));
+        pick(&mut runtime, "scratch", "update-system");
+        let shown = says(&runtime);
+        assert!(shown.contains("wait for a restart apply too"), "{shown}");
+        assert!(shown.contains("takes minutes and restarts the dungeon"));
         press(&mut runtime, "question-refuse");
         assert!(changes(&runtime).is_empty());
-        pick(&mut runtime, "work", "update-system");
+        pick(&mut runtime, "scratch", "update-system");
         press(&mut runtime, "question-agree");
-        assert_eq!(changes(&runtime), ["--dungeon=work update system"]);
-    }
-
-    #[test]
-    fn a_restart_has_the_button_when_no_agent_is_new() {
-        let json = VERSIONS.replace("2.6.7\",\"available\":true", "2.7.0\",\"available\":false");
-        let mut runtime = open(Fake::new().answers(CHECK, &json));
-        press(&mut runtime, "restart-work");
-        assert_eq!(changes(&runtime), ["--dungeon=work reload"]);
+        assert_eq!(changes(&runtime), ["--dungeon=scratch update system"]);
     }
 
     #[test]
@@ -928,6 +859,9 @@ mod tests {
         ] {
             let mut runtime = open(Fake::new().on("update", script.clone(), 0));
             pick(&mut runtime, "scratch", what);
+            if what == "update-system" {
+                press(&mut runtime, "question-agree");
+            }
             let shown = says(&runtime);
             assert!(
                 shown.contains(title) && shown.contains("- claude"),
@@ -986,7 +920,7 @@ mod tests {
         ] {
             assert!(shown.contains(words), "{words}: {shown}");
         }
-        assert!(!shown.contains("up to date"));
+        assert!(!shown.contains("No new versions"));
         assert!(runtime.find("update-own").is_none());
         assert!(runtime.find("more-scratch").is_none());
     }
@@ -1011,8 +945,8 @@ mod tests {
     fn nothing_new_is_one_calm_line() {
         let runtime = open(Fake::new().answers(CHECK, &current()));
         let shown = says(&runtime);
-        assert!(shown.contains("Everything is up to date"), "{shown}");
-        for words in ["available", "This app", "wait for", "\u{2192}"] {
+        assert_eq!(shown.matches("No new versions").count(), 1, "{shown}");
+        for words in ["available", "This app", "up to date", "\u{2192}"] {
             assert!(!shown.contains(words), "{words}: {shown}");
         }
         assert!(!runtime.state.updates.has_news());
@@ -1026,15 +960,15 @@ mod tests {
         );
         let hang = Fake::new()
             .answers(CHECK, &newer)
-            .on("reload", vec![Reply::Hang], 0);
+            .on("update", vec![Reply::Hang], 0);
         let mut runtime = open(hang);
-        assert!(says(&runtime).contains("made for each other at the same version"));
+        assert!(says(&runtime).contains("Not the same version as Dungeon"));
         assert!(runtime.find("restart-app").is_none());
         runtime.update(|app, _| app.updates.replaced = Some("99.1.0".into()));
         settle(&mut runtime);
         assert!(runtime.find("restart-app").is_some());
         // Not while something works.
-        pick(&mut runtime, "work", "restart");
+        pick(&mut runtime, "work", "update-all");
         assert!(says(&runtime).contains("once its work here is done"));
     }
 
