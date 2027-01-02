@@ -120,8 +120,10 @@ impl State {
     }
 }
 
-/// The screen was opened or a command has ended: read about the chosen dungeon.
+/// The screen was opened, a command has ended or the user asks: read about the chosen dungeon.
 pub fn load(app: &mut App) {
+    let every = App::reads_every(app.is_remote());
+    app.dungeons.usage.resumed(every);
     app.dungeons.disk.changed();
     let Some(name) = app.dungeons.selected.clone() else {
         return;
@@ -135,6 +137,9 @@ pub fn load(app: &mut App) {
     // It may have been deleted.
     if !app.ready || app.list.iter().any(|dungeon| dungeon.name == name) {
         facts::read(app);
+        if app.dungeons.page.tab == Tab::Details {
+            disk::read(app, &name);
+        }
     }
 }
 
@@ -148,7 +153,7 @@ pub fn list_read(app: &mut App) {
     if page.name != dungeon.name || page.reading.is_old(dungeon) {
         load(app);
     }
-    if let Some(name) = running {
+    if let Some(name) = running.filter(|_| app.dungeons.page.tab == Tab::Work) {
         usage::read(app, &name);
     }
 }
@@ -391,9 +396,14 @@ fn several(parts: Vec<El>) -> El {
 fn show_tab(app: &mut App, tab: Tab) {
     app.dungeons.page.tab = tab;
     app.dungeons.page.menu = None;
-    if tab == Tab::Details {
-        let name = app.dungeons.page.name.clone();
-        disk::read(app, &name);
+    let every = App::reads_every(app.is_remote());
+    match tab {
+        Tab::Work => app.dungeons.usage.resumed(every),
+        Tab::Details => {
+            let name = app.dungeons.page.name.clone();
+            disk::read(app, &name);
+        }
+        Tab::Agents | Tab::Connect => {}
     }
 }
 

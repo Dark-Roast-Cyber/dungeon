@@ -20,7 +20,6 @@ const FORMAT: u32 = 1;
 pub struct Facts {
     format: u32,
     pub state: Option<String>,
-    pub image: Image,
     pub restart: Restart,
     pub folders: Vec<FolderFacts>,
     pub network: Network,
@@ -32,14 +31,6 @@ pub struct Facts {
     pub ssh: Ssh,
     /// Why something is unknown.
     pub problems: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct Image {
-    pub name: Option<String>,
-    pub custom: Option<bool>,
-    pub present: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
