@@ -202,8 +202,17 @@ pub fn form_row(k: &Kit, label: &str, about: &str, parts: impl IntoIterator<Item
 
 /// What is wrong with what was typed, below the field.
 pub fn mistake(k: &Kit, wrong: &str) -> El {
-    let words = note(k, clean(wrong)).color(k.c.danger.fg);
-    words.role("alert").key("mistake")
+    wrong_note(k, clean(wrong)).role("alert").key("mistake")
+}
+
+/// A [`note`] about what went wrong, with a sign: color alone says nothing.
+pub fn wrong_note(k: &Kit, words: impl Into<String>) -> El {
+    let sign = rune::icon(&glyphs::CIRCLE_X, 14.0).color(k.c.danger.icon);
+    let words = note(k, words).color(k.c.text_base);
+    let words = words.wrap_anywhere().grow(1.0).min_w(0.0);
+    let row = row().w_full().gap(TIGHT).items_start();
+    row.child(el().pt(1.0).child(sign).a11y_hidden())
+        .child(words)
 }
 
 /// Words in a page.
@@ -280,7 +289,7 @@ pub enum Look {
     /// The one thing most people want here.
     Main,
     Plain,
-    /// Deletes something or stops work.
+    /// Deletes something or stops work. An outline with a sign: [`Look::Main`] is as red.
     Danger,
 }
 
@@ -292,14 +301,17 @@ pub fn button(label: impl Into<String>, look: Look) -> Button {
             .variant(ButtonVariant::Contrast)
             .skin_with(|skin| skin.sheen(None).shadows(Vec::new())),
         Look::Plain => button.variant(ButtonVariant::Outline).skin_with(|skin| {
-            let edge = skin.ink.alpha(0.22);
-            skin.ring(Some((1.0, edge)))
-        }),
-        Look::Danger => button.variant(ButtonVariant::Danger).skin_with(|skin| {
             let edge = skin.ink.alpha(0.4);
-            let skin = skin.fill(rune::Color::TRANSPARENT).shadows(Vec::new());
             skin.ring(Some((1.0, edge)))
         }),
+        Look::Danger => button
+            .variant(ButtonVariant::Danger)
+            .leading_with(|ink| rune::icon(&glyphs::WARNING, 14.0).color(ink))
+            .skin_with(|skin| {
+                let edge = skin.ink;
+                let skin = skin.fill(rune::Color::TRANSPARENT).shadows(Vec::new());
+                skin.ring(Some((1.0, edge)))
+            }),
     }
 }
 
@@ -632,7 +644,7 @@ pub fn dot(k: &Kit, dungeon: &Dungeon) -> El {
     let dot = match dungeon.state.as_deref() {
         Some("running") => dot.fill(k.c.success.icon),
         Some(_) => dot.border(1.5, k.c.icon_muted),
-        None => dot.fill(k.c.danger.icon),
+        None => rune::icon(&glyphs::CLOSE, 14.0).color(k.c.danger.icon),
     };
     el().size(16.0, 16.0).center().child(dot)
 }

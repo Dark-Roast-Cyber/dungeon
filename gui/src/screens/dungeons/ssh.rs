@@ -365,7 +365,7 @@ fn form_row(app: &App, k: &Kit, dungeon: &Dungeon, form: &Form, busy: bool) -> E
         parts.push(ui::note(k, about));
     }
     if let Some(wrong) = &form.wrong {
-        let wrong = ui::note(k, wrong.clone()).color(k.c.danger.fg);
+        let wrong = ui::wrong_note(k, wrong.clone());
         parts.push(wrong.role("alert").key("ssh-wrong"));
     }
     let cancel = ui::button("Cancel", Look::Plain)

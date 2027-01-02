@@ -67,10 +67,7 @@ pub fn view(app: &App, k: &Kit, setting: &Setting, layer: &mut Vec<El>) -> Optio
         .child(head.child(words.key("words")).child(beside.key("beside")))
         .children(below.map(|below| below.key("below")));
     if let Some(refusal) = state.refused.get(&place) {
-        let error = text(refusal.text.clone())
-            .font(k.ty.ui)
-            .color(k.c.danger.fg);
-        let error = error.wrap_anywhere().w_full().role("alert");
+        let error = ui::wrong_note(k, refusal.text.clone()).role("alert");
         all = all.child(error.key(format!("error-{}", setting.key)));
     }
     Some(all)

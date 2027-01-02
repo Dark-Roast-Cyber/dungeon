@@ -8,6 +8,7 @@
   connections and details, and shows the processor and memory it used in the last minutes and what it keeps on
   disk. New in it: run a command, open a folder in VS Code, preview a web app, copy OpenCode settings, manage SSH
   keys, update only the system image, set up tab completion, and settings for a folder.
+- **The app and its icon are black, white and red.**
 - `dungeon status --json` says which of your OpenCode settings can be copied, as `opencode.available`.
 
 **Changed**

@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rune::{El, Span, Tx, col, el, rich, row, text};
 use rune_kit::shell::Toolbar;
-use rune_kit::{Kit, Link, Menu, MenuItem, Spinner};
+use rune_kit::{Kit, Link, LinkUnderline, Menu, MenuItem, Spinner};
 use serde::Deserialize;
 
 use crate::app::App;
@@ -359,7 +359,10 @@ fn own(app: &App, k: &Kit, own: &Own) -> El {
     let mut actions = row().gap(NEAR).center_y();
     let notes = own.notes.clone().filter(|notes| notes.starts_with(NOTES));
     if let Some(notes) = notes.filter(|_| has_new || is_source) {
-        let link = Link::new("What's new").on_press(move |app: &mut App, tx: &mut Tx| {
+        let link = Link::new("What's new")
+            .color(k.c.text_base)
+            .underline(LinkUnderline::Always);
+        let link = link.on_press(move |app: &mut App, tx: &mut Tx| {
             if let Err(e) = tx.open_url(&notes) {
                 app.problem = Some(format!("The page did not open: {e}"));
             }
@@ -383,9 +386,9 @@ fn own(app: &App, k: &Kit, own: &Own) -> El {
         None => format!("Dungeon {installed}"),
     };
     let error = own.error.as_ref().map(|error| {
-        let error = ui::note(k, sentences(error)).color(k.c.danger.fg);
+        let error = ui::wrong_note(k, sentences(error));
         // The row above it is higher than its one line.
-        error.wrap_anywhere().w_full().mt(-NEAR).pb(NEAR)
+        error.mt(-NEAR).pb(NEAR)
     });
     let row = col().w_full().child(ui::item(k, &label, &about, actions));
     let mut rows = vec![row.children(error)];
@@ -433,10 +436,7 @@ fn dungeons(app: &App, k: &Kit, found: &Versions, layer: &mut Vec<El>) -> El {
         .filter_map(|agent| agent.error.as_ref());
     let mut errors: Vec<String> = errors.map(|error| sentences(error)).collect();
     errors.dedup();
-    section = section.children(errors.into_iter().map(|error| {
-        let error = ui::note(k, error).color(k.c.danger.fg);
-        error.wrap_anywhere().w_full()
-    }));
+    section = section.children(errors.into_iter().map(|error| ui::wrong_note(k, error)));
     section.key("dungeons")
 }
 
@@ -479,8 +479,8 @@ fn of_dungeon(
         words = words.child(ui::note(k, about));
     }
     if let Some(error) = &one.error {
-        let error = ui::note(k, sentences(error)).color(k.c.danger.fg);
-        words = words.child(error.wrap_anywhere().w_full().key(key("error")));
+        let error = ui::wrong_note(k, sentences(error));
+        words = words.child(error.key(key("error")));
     }
     let mut buttons = row().gap(NEAR).center_y();
     if !old.is_empty() {

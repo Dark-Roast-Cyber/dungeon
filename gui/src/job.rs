@@ -603,7 +603,7 @@ fn working(k: &Kit, job: &Job, about: &str) -> El {
     let bar = job.built.map(|(at, of)| {
         // The step at work is not done yet.
         let done = f32::from(at - 1) / f32::from(of);
-        let bar = Progress::new(Some(done)).height(BAR).color(k.c.bg_accent);
+        let bar = Progress::new(Some(done)).height(BAR).color(k.c.icon_accent);
         let bar = bar.track_color(k.c.border_weak);
         bar.value_text(format!("Step {at} of {of}")).build(k)
     });
