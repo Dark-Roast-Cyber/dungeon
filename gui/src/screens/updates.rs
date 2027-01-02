@@ -267,8 +267,9 @@ fn update_system(app: &mut App, name: &str) {
     };
     app.confirm = Some(Confirm {
         title: format!("Update the system image of \u{201c}{name}\u{201d}?"),
-        about: "This takes minutes and restarts the dungeon. Changes that wait for a restart \
-                apply too: to see them first, cancel and restart the dungeon."
+        about: "This takes minutes and restarts the dungeon, which stops running agents and \
+                shells. Changes that wait for a restart apply too: to see them first, cancel \
+                and restart the dungeon."
             .into(),
         action: "Update and restart".into(),
         refuse: "Cancel",

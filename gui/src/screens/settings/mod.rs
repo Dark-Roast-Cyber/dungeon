@@ -276,15 +276,14 @@ fn mistake(k: &Kit, shown: &Shown, error: &str) -> El {
         .font(k.ty.mono)
         .color(k.c.text_base);
     let error = error.wrap_anywhere().selectable(true).w_full();
-    Callout::danger()
+    let notice = Callout::danger()
         .title("Your settings file has a mistake")
         .description("You cannot change anything here until it is corrected.")
         .role("alert")
         .child(error)
         .action(edit_button(k, "Correct it", Look::Main).key("correct"))
-        .action(again(k))
-        .build(k)
-        .key("mistake")
+        .action(again(k));
+    ui::notice(k, notice).key("mistake")
 }
 
 /// Dungeon says what it runs for this, and asks.
@@ -523,7 +522,7 @@ fn restarts(app: &App, k: &Kit) -> Option<El> {
             1 => "1 running dungeon needs a restart for this".into(),
             many => format!("{many} running dungeons need a restart for this"),
         };
-        let about = "Logins, sessions and files are kept.";
+        let about = "A restart stops running agents and shells.";
         let title = text(title).font(k.ty.ui_medium).color(k.c.text_base);
         let head = col().w_full().gap(HAIR).role("status");
         let head = head.child(title.wrap()).child(ui::note(k, about));
