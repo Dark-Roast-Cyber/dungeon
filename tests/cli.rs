@@ -495,6 +495,15 @@ fn opencode_config_modes_are_persisted_and_applied_with_one_recreate() {
     assert!(!f.take_calls().lines().any(|l| l.starts_with("rm ")));
     f.ok(&["import", "opencode", "--remove"]);
     assert_eq!(config(&f.env_dir())["opencode_config"], "none");
+
+    // A restart is only needed for a copy that the dungeon has.
+    f.ok(&["import", "opencode", "--yes"]);
+    let waits = f.ok(&["import", "opencode", "--remove"]);
+    assert!(!waits.contains("Not in effect yet"), "{waits}");
+    f.ok(&["import", "opencode", "--yes"]);
+    f.ok(&["reload", "--yes"]);
+    let mounted = f.ok(&["import", "opencode", "--remove"]);
+    assert!(mounted.contains("Not in effect yet"), "{mounted}");
 }
 
 #[test]
