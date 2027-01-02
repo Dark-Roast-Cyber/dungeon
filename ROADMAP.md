@@ -50,6 +50,8 @@ never granted by project content.
 
 7. **Windows, daily use.** Check signing in after a restart, OpenCode Desktop and an
    agent's sign-in, and run the `Windows live` workflow.
+8. **Desktop app.** Use it on Windows and macOS; so far both are only built and tested in CI. Check
+   that an agent opens in a terminal there, and that macOS starts the app, which Apple did not check.
 
 ## Open questions
 

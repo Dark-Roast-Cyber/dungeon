@@ -46,6 +46,8 @@ does not apply.
 | Tab completion | Bash and Zsh; fish on Ubuntu 26.04 | – | 2026-12-27, PowerShell 5.1 |
 | Comes back without anyone starting it | Podman 4.9.3 system, 2026-12-27 | Docker service restart, 2026-12-27 | `wsl --terminate`, then the sign-in command, 2026-12-23 |
 | Stays online for days | 5 days, 2026-12-28 | No | 2 days 20 hours, 2026-12-26 |
+| Desktop app, a dungeon's whole life (`gui/src/live.rs`): create, share, safe copy, settings, restart, delete | 2027-01-01, here and over SSH to the same computer | No | No |
+| Desktop app in a window: installed with `install-local.sh --gui`, opens a shell in kitty | 2027-01-01, under Xvfb | – | No; on macOS neither |
 | `destroy` leaves nothing behind | 2026-12-28 | 2026-12-27 | No |
 
 ### Reaching a dungeon from another computer
