@@ -12,6 +12,7 @@ use serde_json::Value;
 use crate::app::App;
 use crate::cli::{Cli, Event, Problem, Running};
 use crate::computers::Computer;
+use crate::kept::Kept;
 use crate::ui;
 
 /// `dungeon config --json`, described in docs/architecture.md.
@@ -130,7 +131,9 @@ pub struct State {
     queue: VecDeque<Change>,
     running: Option<Running>,
     /// What the running one printed.
-    printed: Vec<String>,
+    printed: Kept,
+    /// Why it will fail, in Dungeon's words.
+    error: Option<String>,
     /// What changes left behind, until `config --json` has been read again.
     saved: BTreeMap<Place, Option<Value>>,
     /// Changed since the app started.
@@ -157,6 +160,7 @@ impl State {
             queue: old.queue,
             running: old.running,
             printed: old.printed,
+            error: old.error,
             refused: old.refused,
             asked: old.asked + 1,
             ..Self::default()
@@ -225,6 +229,15 @@ impl State {
     /// What holds there. Lists of one dungeon come on top of the general ones: see `list`.
     pub fn value(&self, place: &Place) -> Value {
         self.own(place).unwrap_or_else(|| self.inherited(place))
+    }
+
+    /// The chosen dungeon is not there any more. What the user does next must not go to
+    /// every dungeon instead, so they choose again.
+    pub fn is_gone(&self) -> bool {
+        let (Of::Dungeon(name), Some(shown)) = (&self.of, &self.shown) else {
+            return false;
+        };
+        !shown.broken && !shown.dungeons.iter().any(|dungeon| dungeon.name == *name)
     }
 
     pub fn is_waiting(&self, of: &Of) -> bool {
@@ -343,20 +356,16 @@ fn read(app: &mut App, result: Result<Shown, Problem>) {
     // Also an unreadable folder of dungeons is an error, but then there are values.
     let unknown = |setting: &Setting| setting.effective.is_null();
     shown.broken = shown.error.is_some() && shown.settings.iter().all(unknown);
-    if shown.broken {
-        if let Some(before) = state.shown.take() {
-            let (file, error, broken) = (shown.file, shown.error, true);
-            shown = Shown {
-                file,
-                error,
-                broken,
-                ..before
-            };
-        }
-    } else if let Of::Dungeon(name) = &state.of
-        && !shown.dungeons.iter().any(|dungeon| dungeon.name == *name)
+    if shown.broken
+        && let Some(before) = state.shown.take()
     {
-        state.of = Of::Every;
+        let (file, error, broken) = (shown.file, shown.error, true);
+        shown = Shown {
+            file,
+            error,
+            broken,
+            ..before
+        };
     }
     state.shown = Some(shown);
     let here = app.computers.chosen();
@@ -477,7 +486,7 @@ pub fn add(app: &mut App, place: &Place) {
 fn run(app: &mut App) {
     let ui = app.ui();
     let state = &mut app.settings;
-    state.printed.clear();
+    (state.printed, state.error) = (Kept::default(), None);
     let Some(next) = state.queue.front() else {
         return;
     };
@@ -492,6 +501,7 @@ pub fn receive(app: &mut App, event: Event) {
     let state = &mut app.settings;
     match event {
         Event::Line(line) | Event::Output(line) => state.printed.push(line),
+        Event::Error(error) => state.error = Some(error),
         // These commands have none today, and this screen has no place for one.
         Event::Question(question) => {
             if let Some(running) = &state.running {
@@ -501,7 +511,7 @@ pub fn receive(app: &mut App, event: Event) {
         Event::Ended(end) => {
             let result = match end.success() {
                 true => Ok(()),
-                false => Err(end.problem(&state.printed.join("\n"))),
+                false => Err(end.failure(state.error.as_deref(), &state.printed.text())),
             };
             ended(app, result);
         }
@@ -537,7 +547,11 @@ fn ended(app: &mut App, result: Result<(), Problem>) {
                 field.from = None;
                 field.edit.text.trim().to_owned()
             });
-            let text = ui::clean(&crate::job::told(&problem));
+            let mut text = crate::job::told(&problem);
+            if problem == Problem::Silent {
+                text = format!("{text}\n\nOutput:\n{}", state.printed.text());
+            }
+            let text = ui::clean(&text);
             state.refused.insert(place, Refusal { text, tried });
         }
     }

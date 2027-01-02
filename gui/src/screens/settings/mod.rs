@@ -10,7 +10,7 @@
 
 mod control;
 mod list;
-mod state;
+pub mod state;
 
 use rune::{El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{
@@ -58,7 +58,9 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     if let Some(error) = &shown.error {
         parts.push(mistake(k, shown, error));
     }
-    parts.extend(groups(app, k, layer));
+    if !state.is_gone() {
+        parts.extend(groups(app, k, layer));
+    }
     if state.of == Of::Every {
         parts.push(boot(app, k, &shown.boot, shown.broken));
         if !shown.folders.is_empty() {
@@ -100,6 +102,10 @@ fn trouble(app: &App, k: &Kit, problem: &Problem) -> El {
 fn scope(app: &App, k: &Kit, shown: &Shown, layer: &mut Vec<El>) -> El {
     let state = &app.settings;
     let (current, about) = match &state.of {
+        Of::Dungeon(name) if state.is_gone() => (
+            name.as_str(),
+            "This dungeon is gone. Choose whose settings you want to see.",
+        ),
         Of::Dungeon(name) => {
             let mut dungeons = shown.dungeons.iter();
             let exists = dungeons.any(|dungeon| dungeon.name == *name && dungeon.exists);
@@ -119,8 +125,13 @@ fn scope(app: &App, k: &Kit, shown: &Shown, layer: &mut Vec<El>) -> El {
             false => option.detail("Not created yet"),
         }
     });
+    let gone = state.is_gone().then(|| {
+        let option = SelectOption::new(current.to_owned(), ui::line(current));
+        option.detail("Gone")
+    });
+    let options = [every].into_iter().chain(gone).chain(dungeons);
     let closed = SelectState::default();
-    let select = Select::options("settings-for", [every].into_iter().chain(dungeons))
+    let select = Select::options("settings-for", options)
         .label("Settings for")
         .current(Some(current))
         .appearance(SelectAppearance::Field)
@@ -298,12 +309,14 @@ fn folders(app: &App, k: &Kit, shown: &Shown) -> El {
     let rows = shown
         .folders
         .iter()
+        .take(ui::MOST)
         .map(|entry| folder(app, k, entry, shown.broken));
     let about = "What `dungeon` opens in these folders and those inside them. To add one, use \
                  `dungeon config set` with `--folder` in a terminal.";
     let body = col().w_full().gap(NEAR).pt(NEAR);
     let body = body
         .child(ui::section(k, "", rows))
+        .children(ui::more(k, shown.folders.len(), "folder"))
         .child(ui::words(k, about));
     folders.child(body).build(k)
 }
@@ -467,6 +480,8 @@ pub const BROKEN: &str = include_str!("broken.json");
 pub enum Scene {
     Every,
     Dungeon,
+    /// The dungeon was deleted meanwhile.
+    Gone,
     Refused,
     Restart,
     Broken,
@@ -495,18 +510,19 @@ pub fn scene(app: &mut App, scene: Scene) {
         r#""state":"stopped","restart_needed":false"#,
         r#""state":"running","restart_needed":true"#,
     );
-    let refusal = "dungeon: pids_limit must be at least 64, or 0 for the engine's own limit";
+    let refusal = "pids_limit must be at least 64, or 0 for the engine's own limit";
     let mut fake = Fake::new().lists(Ok(&list));
     fake = match scene {
         Scene::TooOld => fake.refuses("config --json", Problem::TooOld),
         _ => fake.answers("config --json", &config),
     };
     if matches!(scene, Scene::Refused) {
-        fake = fake.on("set", vec![Reply::Line(refusal.into())], 1);
+        fake = fake.on("set", vec![Reply::Error(refusal.into())], 1);
     }
     show(app, fake);
     match scene {
         Scene::Dungeon | Scene::Refused => open_for(app, "work"),
+        Scene::Gone => open_for(app, "play"),
         _ => app.open(Screen::Settings),
     }
     app.catch_up();

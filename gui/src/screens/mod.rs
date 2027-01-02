@@ -36,8 +36,7 @@ impl Screen {
         }
     }
 
-    /// Read what it shows besides the list of dungeons, with `App::read`. This runs when it
-    /// is opened and after each command.
+    /// Read what it shows besides the list of dungeons, with `App::read`, when it is opened.
     pub fn load(self, app: &mut App) {
         match self {
             Self::Dungeons => dungeons::load(app),
@@ -45,6 +44,14 @@ impl Screen {
             Self::Updates => updates::load(app),
             Self::Settings => settings::load(app),
             Self::Computers => {}
+        }
+    }
+
+    /// A command has ended, or the user comes back from a terminal.
+    pub fn changed(self, app: &mut App) {
+        match self {
+            Self::Updates => updates::changed(app),
+            other => other.load(app),
         }
     }
 
@@ -90,8 +97,14 @@ pub const SCENES: &[Scene] = &[
     ("question", |app| {
         dungeons::scene(app, dungeons::Scene::Question)
     }),
+    ("question-long", |app| {
+        dungeons::scene(app, dungeons::Scene::LongQuestion)
+    }),
     ("failed", |app| {
         dungeons::scene(app, dungeons::Scene::Failed)
+    }),
+    ("failed-elsewhere", |app| {
+        dungeons::scene(app, dungeons::Scene::Elsewhere)
     }),
     ("older-dungeon", |app| {
         dungeons::scene(app, dungeons::Scene::Older)
@@ -151,6 +164,9 @@ pub const SCENES: &[Scene] = &[
     }),
     ("settings-dungeon", |app| {
         settings::scene(app, settings::Scene::Dungeon)
+    }),
+    ("settings-gone", |app| {
+        settings::scene(app, settings::Scene::Gone)
     }),
     ("settings-refused", |app| {
         settings::scene(app, settings::Scene::Refused)

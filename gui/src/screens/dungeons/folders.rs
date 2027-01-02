@@ -12,7 +12,7 @@ use crate::app::App;
 use crate::dungeon::{self, Dungeon, Folder};
 use crate::job::{Task, Then};
 use crate::look::{INSET, NEAR};
-use crate::ui::{self, Confirm, Look};
+use crate::ui::{self, Confirm, Look, Mark, Output};
 
 /// What agents can do in a folder that is added: for [`Form::access`].
 const ACCESS: [(&str, &str); 3] = [
@@ -193,6 +193,15 @@ fn add(app: &mut App, name: &str, tx: &mut Tx) {
     run_then(app, Place::Work, task, then, tx);
 }
 
+/// Of a line of a diff.
+fn mark(line: &str) -> Option<Mark> {
+    match line.as_bytes().first() {
+        Some(b'+') => Some(Mark::Good),
+        Some(b'-') => Some(Mark::Bad),
+        _ => None,
+    }
+}
+
 pub fn see_changes(app: &mut App, name: &str, copy: &str) {
     let args = [&format!("--dungeon={name}"), "diff", "--", copy];
     app.dungeons.page.changes = Some((copy.to_owned(), Shown::Reading));
@@ -202,10 +211,12 @@ pub fn see_changes(app: &mut App, name: &str, copy: &str) {
         match &mut page.changes {
             Some((name, shown)) if page.name == about && *name == copy => {
                 *shown = match result {
-                    Ok(printed) if printed.out.trim().is_empty() => {
-                        Shown::Text("No changes.".into())
+                    Ok(mut printed) => {
+                        if printed.out.trim().is_empty() {
+                            printed.out = "No changes.".into();
+                        }
+                        Shown::Text(Output::new(&printed, mark))
                     }
-                    Ok(printed) => Shown::Text(format!("{}\n{}", printed.out, printed.err)),
                     Err(problem) => Shown::Failed(problem),
                 };
             }
@@ -244,7 +255,7 @@ fn discard(app: &mut App, name: &str, copy: &Folder, tx: &mut Tx) {
 pub fn view(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool, layer: &mut Vec<El>) -> El {
     let mut rows = Vec::new();
     rows.extend(agents(app, k, dungeon));
-    for (at, folder) in dungeon.folders.iter().enumerate() {
+    for (at, folder) in dungeon.folders.iter().enumerate().take(ui::MOST) {
         let row = folder_row(app, k, dungeon, at, busy, layer);
         rows.push(row.key(format!("folder-{}", folder.name)));
         let changes = app.dungeons.page.changes.as_ref();
@@ -252,6 +263,8 @@ pub fn view(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool, layer: &mut Vec<E
             rows.push(changes_row(k, dungeon, folder, shown, busy));
         }
     }
+    let more = ui::more(k, dungeon.folders.len(), "folder");
+    rows.extend(more.map(|more| ui::block([more])));
     if dungeon.folders.is_empty() {
         let about = "Agents cannot see any of your files yet.";
         let open = open_button(app, k, dungeon, "open", "the dungeon", None, busy);
@@ -381,6 +394,11 @@ fn folder_row(
     item
 }
 
+/// Names a folder of a dungeon, which can have the same one in several ways.
+fn id(folder: &Folder) -> String {
+    format!("{}-{}", folder.mode, folder.name)
+}
+
 /// What is not done every day.
 fn menu(
     app: &App,
@@ -404,13 +422,14 @@ fn menu(
     };
     let trigger = ui::button("More", Look::Plain).build(k);
     let trigger = trigger.label(format!("More for {shown}"));
-    let mut menu = Menu::new(format!("more-{at}"))
+    let (id, toggled) = (id(folder), id(folder));
+    let mut menu = Menu::new(format!("menu-{id}"))
         .label(format!("More for {shown}"))
         .placement(rune_kit::Placement::BottomEnd)
-        .open(app.dungeons.page.menu == Some(at))
+        .open(app.dungeons.page.menu.as_ref() == Some(&id))
         .on_toggle(move |app: &mut App| {
             let menu = &mut app.dungeons.page.menu;
-            *menu = (*menu != Some(at)).then_some(at);
+            *menu = (menu.as_ref() != Some(&toggled)).then(|| toggled.clone());
         })
         .on_close(|app: &mut App| app.dungeons.page.menu = None)
         .trigger(trigger.key(format!("more-{at}")));
@@ -498,11 +517,7 @@ fn change_access(
 }
 
 fn changes_row(k: &Kit, dungeon: &Dungeon, copy: &Folder, shown: &Shown, busy: bool) -> El {
-    let text = shown.view(k, "changes-text", |line| match line.as_bytes().first() {
-        Some(b'+') => Some(k.c.success.fg),
-        Some(b'-') => Some(k.c.danger.fg),
-        _ => None,
-    });
+    let text = shown.view(k, "changes-text");
     let close = ui::button("Close", Look::Plain);
     let close = close.on_press(|app: &mut App, _: &mut Tx| app.dungeons.page.changes = None);
     let (name, copy) = (dungeon.name.clone(), copy.clone());

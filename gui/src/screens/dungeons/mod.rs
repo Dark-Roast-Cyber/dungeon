@@ -18,7 +18,7 @@ mod folders;
 
 use std::rc::Rc;
 
-use rune::{Color, El, Tx, col, el, row, text};
+use rune::{El, Tx, col, el, row, text};
 use rune_kit::shell::{RowStatus, SidebarRow};
 use rune_kit::{Callout, Collapsible, Kit};
 
@@ -28,7 +28,7 @@ use crate::dungeon::Dungeon;
 use crate::job::{self, Task, Then};
 use crate::look::{HAIR, INSET, NEAR, ROW, SIDEBAR_ROW};
 use crate::screens::Screen;
-use crate::ui::{self, Confirm, Look};
+use crate::ui::{self, Confirm, Look, Output};
 
 #[derive(Default)]
 pub struct State {
@@ -50,8 +50,8 @@ struct Page {
     open: Vec<Place>,
     /// Where the last command was started, and its progress is shown.
     place: Option<Place>,
-    /// The folder whose menu is open.
-    menu: Option<usize>,
+    /// The folder whose menu is open, by [`folders::id`]: the list can change below it.
+    menu: Option<String>,
     form: folders::Form,
     /// The safe copy whose changes are shown.
     changes: Option<(String, Shown)>,
@@ -72,15 +72,15 @@ enum Place {
 /// Text of a command that only reads.
 enum Shown {
     Reading,
-    Text(String),
+    Text(Output),
     Failed(Problem),
 }
 
 impl Shown {
-    fn view(&self, k: &Kit, key: &str, color: impl Fn(&str) -> Option<Color>) -> El {
+    fn view(&self, k: &Kit, key: &str) -> El {
         match self {
             Self::Reading => ui::note(k, "One moment …").role("status"),
-            Self::Text(text) => ui::output(k, key, text, color),
+            Self::Text(text) => text.view(k, key),
             Self::Failed(problem) => ui::banner(k, "That did not work", &job::told(problem), []),
         }
     }
@@ -133,7 +133,7 @@ pub fn title(app: &App) -> String {
 }
 
 pub fn sidebar(app: &App, k: &Kit) -> Vec<El> {
-    let rows = app.list.iter().map(|dungeon| {
+    let rows = app.list.iter().take(ui::MOST).map(|dungeon| {
         let name = dungeon.name.clone();
         let chosen =
             app.screen == Screen::Dungeons && app.dungeons.selected.as_ref() == Some(&name);
@@ -160,7 +160,7 @@ pub fn sidebar(app: &App, k: &Kit) -> Vec<El> {
         }
         k.focus_ring(row.build(k), 2.0, -2.0).label(label).key(key)
     });
-    rows.collect()
+    rows.chain(ui::more(k, app.list.len(), "dungeon")).collect()
 }
 
 fn task(name: &str, args: &[&str], verb: [&str; 3]) -> Task {
@@ -248,9 +248,15 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     if !app.ready {
         return ui::loading(k, "Looking for your dungeons");
     }
-    if let Some(dungeon) = selected(app) {
-        return detail(app, k, dungeon, layer);
+    let failed = job::without_page(app, k, None);
+    match selected(app) {
+        Some(dungeon) => detail(app, k, dungeon, failed, layer),
+        None if failed.is_empty() => nothing(app, k),
+        None => ui::page(k, "failed", failed.into_iter().chain([nothing(app, k)])),
     }
+}
+
+fn nothing(app: &App, k: &Kit) -> El {
     if app.list.is_empty() {
         let create = ui::button("Create your first dungeon", Look::Main);
         let create = create.on_press(|app: &mut App, _: &mut Tx| app.open(Screen::Create));
@@ -265,11 +271,12 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     ui::empty(k, "No dungeon chosen", "Choose one on the left.", [])
 }
 
-fn detail(app: &App, k: &Kit, dungeon: &Dungeon, layer: &mut Vec<El>) -> El {
+/// `parts`: what comes first.
+fn detail(app: &App, k: &Kit, dungeon: &Dungeon, mut parts: Vec<El>, layer: &mut Vec<El>) -> El {
     let name = dungeon.name.as_str();
     let busy = job::is_working(app, name);
     let page = &app.dungeons.page;
-    let mut parts = vec![head(k, dungeon, busy)];
+    parts.push(head(k, dungeon, busy));
     if let Some(problem) = &app.unreadable {
         let (title, about) = super::computers::explain(problem);
         let about = format!("{about}\nWhat you see here may be out of date.");
@@ -428,7 +435,11 @@ fn head(k: &Kit, dungeon: &Dungeon, busy: bool) -> El {
 pub enum Scene {
     Working,
     Question,
+    /// More than is kept of it.
+    LongQuestion,
     Failed,
+    /// A dungeon that is not in the list.
+    Elsewhere,
     /// Nothing waits, and nothing is known beyond the list.
     Older,
     Menu,
@@ -484,11 +495,23 @@ pub fn scene(app: &mut App, scene: Scene) {
             ],
             1,
         ),
+        Scene::LongQuestion => {
+            let mut script = vec![line("These changes in the safe copy are lost:")];
+            script.extend((0..6).map(|_| line(&"M src/main.rs  ".repeat(4000))));
+            script.push(Reply::Ask(Kind::Loss, "delete it"));
+            Fake::new().on("destroy", script, 0)
+        }
+        Scene::Elsewhere => {
+            let error = Reply::Error("the volume is still in use".into());
+            quiet().on("destroy", vec![error], 1)
+        }
         Scene::Failed => Fake::new().on(
             "reload",
-            vec![line(
-                "dungeon: Podman cannot start it: no space left on device",
-            )],
+            vec![
+                line("Starting dungeon \"work\" ..."),
+                line("Error: crun: write /sys/fs/cgroup: No space left on device"),
+                Reply::Error("Podman cannot start it: no space left on device".into()),
+            ],
             1,
         ),
         Scene::Older => Fake::new().lists(Ok(&calm.0)).refuses(WORK, Problem::TooOld),
@@ -499,7 +522,10 @@ pub fn scene(app: &mut App, scene: Scene) {
                 .replace("\"reachable\":true", "\"reachable\":false");
             Fake::new().answers(WORK, &wrong)
         }
-        Scene::Changes => quiet().answers("diff -- trial", DIFF),
+        Scene::Changes => {
+            let long = format!("{DIFF}+{}\n", "let packed=1;".repeat(200));
+            quiet().answers("diff -- trial", &long)
+        }
         Scene::Connect => {
             let lines = [
                 "sh -c '",
@@ -546,11 +572,12 @@ pub fn scene(app: &mut App, scene: Scene) {
     let tx = &mut Tx::default();
     let page = &mut app.dungeons.page;
     match scene {
-        Scene::Question => delete(app, name, tx),
+        Scene::Question | Scene::LongQuestion => delete(app, name, tx),
+        Scene::Elsewhere => delete(app, "play", tx),
         Scene::Working | Scene::Failed => restart(app, name, tx),
         Scene::Older => page.open = vec![Place::Agents],
         Scene::Wrong => page.open = vec![Place::Connect],
-        Scene::Menu => page.menu = Some(0),
+        Scene::Menu => page.menu = Some("live-app".into()),
         Scene::Share => page.form.open = true,
         Scene::Changes => folders::see_changes(app, name, "trial"),
         Scene::Agents | Scene::Stopped => page.open = vec![Place::Agents],
@@ -793,7 +820,7 @@ mod tests {
 
     #[test]
     fn a_folder_that_did_not_get_shared_stays_typed() {
-        let fails = vec![Reply::Line("dungeon: no such folder".into())];
+        let fails = vec![Reply::Error("no such folder".into())];
         let mut runtime = runtime(app(Fake::new().on("share", fails, 1)));
         runtime.update(|app, _| app.dungeons.page.form = form("/srv/typo", 0));
         settle(&mut runtime);
@@ -801,6 +828,44 @@ mod tests {
         settle(&mut runtime);
         assert!(says(&runtime).contains("No such folder"));
         assert_eq!(runtime.state.dungeons.page.form.folder.text, "/srv/typo");
+    }
+
+    #[test]
+    fn an_open_menu_stays_with_its_folder() {
+        let mut runtime = runtime(app(Fake::new()));
+        runtime.click("more-2");
+        settle(&mut runtime);
+        // The list is read, and a folder above is gone.
+        runtime.update(|app, _| drop(app.list[0].folders.remove(0)));
+        settle(&mut runtime);
+        runtime.click("unshare");
+        settle(&mut runtime);
+        assert!(says(&runtime).contains("Stop sharing ~/src/docs?"));
+    }
+
+    #[test]
+    fn a_list_without_end_is_cut_and_says_so() {
+        let folders: Vec<String> = (0..205)
+            .map(|at| format!(r#"{{"path":"/f/{at}","name":"{at}","mode":"live"}}"#))
+            .collect();
+        let dungeon = |at: usize| {
+            format!(
+                r#"{{"name":"d{at}","engine":"podman","state":"running","restart_needed":false,
+                "folders":[{}],"agents":[],"ssh_port":null,"error":null}}"#,
+                if at == 0 {
+                    folders.join(",")
+                } else {
+                    String::new()
+                }
+            )
+        };
+        let list: Vec<String> = (0..203).map(dungeon).collect();
+        let list = format!("[{}]", list.join(","));
+        let runtime = runtime(app(Fake::new().lists(Ok(&list))));
+        let shown = says(&runtime);
+        assert!(shown.contains("3 more dungeons not shown here."));
+        assert!(shown.contains("5 more folders not shown here."));
+        assert!(!shown.contains("/f/201") && !shown.contains("d202"));
     }
 
     #[test]

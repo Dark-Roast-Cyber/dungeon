@@ -3,8 +3,9 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use rune::prefs::Prefs;
 use rune::{AppSpec, Chrome, CloseResponse, Cx, El, QuitResponse, TextEdit, Tx, Waker, col, text};
@@ -27,12 +28,22 @@ const SIDEBAR_WIDTHS: [f32; 2] = [220.0, 360.0];
 /// In the list of computers, what opens the screen that adds one. No SSH name has a space.
 const ADD: &str = "add a computer";
 
+/// What may wait for the window. A command that prints more has to wait.
+const QUEUE: usize = 256;
+/// How much of it is done before the window is drawn again: this many at least, and then for
+/// so long.
+const AT_ONCE: (usize, Duration) = (32, Duration::from_millis(10));
+/// How long a question has to show before a yes counts: a click or a key that was meant for
+/// what was there before must not agree to it.
+const LOOK_FIRST: f64 = 0.5;
+
 type Apply = Box<dyn FnOnce(&mut App, &mut Tx) + Send>;
 
-/// Sends work to the UI thread from any other.
+/// Sends work to the UI thread from any other, which waits while there is too much of it. Only
+/// made-up dungeons send from the UI thread itself.
 #[derive(Clone)]
 pub struct Ui {
-    sender: Sender<Apply>,
+    sender: SyncSender<Apply>,
     waker: Arc<Mutex<Option<Waker>>>,
 }
 
@@ -61,6 +72,8 @@ pub struct App {
     pub unreadable: Option<Problem>,
     pub jobs: Jobs,
     pub confirm: Option<Confirm>,
+    /// The question that shows, and since when on the window's clock.
+    asked: Option<(String, f64)>,
     /// Something this app could not do, until the user closes it.
     pub problem: Option<String>,
 
@@ -92,7 +105,7 @@ pub struct App {
 
 impl App {
     pub fn new(computers: Computers) -> Self {
-        let (sender, received) = channel();
+        let (sender, received) = sync_channel(QUEUE);
         let waker = Arc::default();
         let [least, most] = SIDEBAR_WIDTHS;
         Self {
@@ -105,6 +118,7 @@ impl App {
             unreadable: None,
             jobs: Jobs::default(),
             confirm: None,
+            asked: None,
             problem: None,
             dungeons: dungeons::State::default(),
             create: create::State::default(),
@@ -127,6 +141,30 @@ impl App {
 
     pub fn ui(&self) -> Ui {
         self.ui.clone()
+    }
+
+    /// What is at work, in words: closing this app would break it off.
+    pub fn working(&self) -> Option<&str> {
+        self.jobs.working().or(self.settings.working())
+    }
+
+    /// Names the question to show. This app's own comes first: closing the window comes
+    /// before what a command asks.
+    fn asks(&self) -> Option<String> {
+        match &self.confirm {
+            Some(confirm) => Some(format!("confirm-{}", confirm.title)),
+            None => self
+                .jobs
+                .asking()
+                .map(|number| format!("question-{number}")),
+        }
+    }
+
+    /// Whether an answer is for the question that shows, and a yes does not come too soon.
+    pub fn may_answer(&self, id: &str, yes: bool, now: f64) -> bool {
+        let since = self.asked.as_ref().filter(|(asked, _)| asked == id);
+        self.asks().as_deref() == Some(id)
+            && (!yes || since.is_some_and(|(_, since)| now - since >= LOOK_FIRST))
     }
 
     /// Read JSON with a command that changes nothing, then `done`. An answer that comes after
@@ -196,7 +234,7 @@ impl App {
     /// A command has ended: everything may have changed.
     pub fn changed(&mut self) {
         self.refresh();
-        self.screen.load(self);
+        self.screen.changed(self);
     }
 
     /// Read the list as soon as possible.
@@ -209,10 +247,12 @@ impl App {
         self.computers.look_again();
         #[cfg(any(test, feature = "tooling"))]
         if matches!(self.cli, Some(Cli::Fake(_))) {
-            return self.changed();
+            self.refresh();
+            return self.screen.load(self);
         }
         self.cli = self.computers.cli();
-        self.changed();
+        self.refresh();
+        self.screen.load(self);
     }
 
     /// Show the dungeons of the computer that is chosen now.
@@ -290,7 +330,10 @@ impl App {
     pub fn connect_once(&mut self, host: &Host) {
         let launch = Launch {
             program: "ssh".into(),
-            args: ["--", host.as_str()].map(Into::into).into(),
+            // Also if the user's SSH settings say never or always: here they can decide.
+            args: ["-o", "StrictHostKeyChecking=ask", "--", host.as_str()]
+                .map(Into::into)
+                .into(),
             folder: self.home.clone(),
         };
         self.launch(launch);
@@ -303,7 +346,14 @@ impl App {
         if matches!(self.cli, Some(Cli::Fake(_))) {
             return self.launched.push(launch);
         }
-        self.problem = crate::terminal::open(&launch).err();
+        self.problem = None;
+        // Whether a terminal opens is known only after a moment.
+        let ui = self.ui();
+        std::thread::spawn(move || {
+            if let Err(problem) = crate::terminal::open(&launch) {
+                ui.send(move |app, _| app.problem = Some(problem));
+            }
+        });
     }
 
     /// Take in what the made-up `dungeon` has answered so far, without a frame.
@@ -364,10 +414,20 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
             app.listed(result, tx.clock());
         });
     }
-    let mut changed = false;
+    let (mut count, until) = (0, Instant::now() + AT_ONCE.1);
     while let Ok(apply) = app.received.try_recv() {
         apply(app, tx);
-        changed = true;
+        count += 1;
+        if count >= AT_ONCE.0 && Instant::now() > until {
+            // The rest comes with the next frame.
+            tx.wake_at(clock);
+            break;
+        }
+    }
+    let changed = count > 0;
+    let asks = app.asks();
+    if app.asked.as_ref().map(|(asked, _)| asked) != asks.as_ref() {
+        app.asked = asks.map(|asks| (asks, clock));
     }
     let working = app.jobs.working().is_some();
     if tx.window_visible() {
@@ -384,7 +444,7 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
 
 /// Closing the window while a command works would break it off half-way.
 fn may_close(app: &mut App) -> bool {
-    let Some(doing) = app.jobs.working().or(app.settings.working()) else {
+    let Some(doing) = app.working() else {
         return true;
     };
     app.confirm = Some(Confirm {
@@ -489,10 +549,10 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     }
     let content = app.screen.view(app, k, &mut layer);
     let sidebar = sidebar(app, k, &mut layer);
-    // This app's question first: closing the window comes before what a command asks.
-    match &app.confirm {
-        Some(confirm) => ui::confirm(k, confirm, &mut layer),
-        None => job::dialog(app, k, &mut layer),
+    match (app.asks(), &app.confirm) {
+        (Some(id), Some(confirm)) => ui::confirm(k, &id, confirm, &mut layer),
+        (Some(id), None) => job::dialog(app, k, &id, &mut layer),
+        _ => {}
     }
     let shell = SplitView::new(main.child(content))
         .sidebar(&app.sidebar, |app: &mut App| &mut app.sidebar, sidebar)
@@ -685,6 +745,32 @@ mod tests {
         runtime.click("question-refuse");
         settle(&mut runtime);
         assert!(runtime.state.jobs.working().is_some());
+    }
+
+    #[test]
+    fn a_flood_neither_fills_the_memory_nor_stops_the_window() {
+        let mut runtime = runtime(app(Fake::new()));
+        let ui = runtime.state.ui();
+        let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&sent);
+        let sent = move || sent.load(std::sync::atomic::Ordering::Relaxed);
+        std::thread::spawn(move || {
+            for _ in 0..3000 {
+                ui.send(|app, _| {
+                    app.turn += 1;
+                    std::thread::sleep(Duration::from_millis(1));
+                });
+                counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        while sent() < QUEUE {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(sent(), QUEUE, "who sends more has to wait");
+        runtime.frame(0.1);
+        let done = runtime.state.turn as usize;
+        assert!((AT_ONCE.0..QUEUE).contains(&done), "{done} before a frame");
     }
 
     #[test]

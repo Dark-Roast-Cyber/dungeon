@@ -9,6 +9,7 @@
 //! | Running `dungeon`, here or over SSH: reading JSON, long commands | `cli.rs` |
 //! | The list of computers and the app's own settings file | `computers.rs` |
 //! | A command's progress, its questions and how it ended | `job.rs` |
+//! | What a command printed, in bounded space | `kept.rs` |
 //! | Opening a command in the user's terminal | `terminal.rs` |
 //! | What `list --json` says | `dungeon.rs` |
 //! | Pieces the screens share: rows, buttons, banners | `ui.rs` |
@@ -25,6 +26,7 @@ mod dungeon;
 #[cfg(any(test, feature = "tooling"))]
 mod fake;
 mod job;
+mod kept;
 #[cfg(test)]
 mod live;
 mod look;

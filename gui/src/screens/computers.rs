@@ -9,7 +9,9 @@ use crate::computers::{Computer, Host};
 use crate::ui::{self, Look};
 
 pub const TITLE: &str = "Computers";
-pub const INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scripts/install.sh | sh";
+const INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/Dark-Roast-Cyber/dungeon/main/scripts/install.sh | sh";
+/// For Windows, where that line does not work.
+const DOWNLOAD: &str = "https://github.com/Dark-Roast-Cyber/dungeon/releases/latest";
 
 #[derive(Default)]
 pub struct State {
@@ -88,11 +90,15 @@ pub fn explain(problem: &Problem) -> (&'static str, String) {
     match problem {
         Problem::Missing => (
             "Dungeon is not installed there",
-            "Install it on that computer with this line, then try again:".into(),
+            "Install it on that computer, then try again:".into(),
         ),
         Problem::TooOld => (
             "This app needs a newer Dungeon",
             "Update Dungeon on that computer, then try again:".into(),
+        ),
+        Problem::Silent => (
+            "This did not work",
+            "Dungeon did not say why. The output may tell.".into(),
         ),
         Problem::NoConnection(text) => ("This computer does not answer", text.clone()),
         Problem::NewHost => (
@@ -111,6 +117,19 @@ pub fn explain(problem: &Problem) -> (&'static str, String) {
     }
 }
 
+/// How to install or update Dungeon on the chosen computer. Another one has Linux.
+pub fn install(app: &App, k: &Kit) -> El {
+    let (what, value) = how(cfg!(windows) && !app.is_remote());
+    ui::copyable(k, "install", what, value)
+}
+
+fn how(windows: bool) -> (&'static str, &'static str) {
+    match windows {
+        true => ("the address", DOWNLOAD),
+        false => ("the command", INSTALL),
+    }
+}
+
 /// Instead of the dungeons, when they cannot be read.
 pub fn trouble(app: &App, k: &Kit, problem: &Problem) -> El {
     let (title, about) = explain(problem);
@@ -124,7 +143,7 @@ pub fn trouble(app: &App, k: &Kit, problem: &Problem) -> El {
     let mut actions = Vec::new();
     match (problem, host) {
         (Problem::Missing | Problem::TooOld, _) => {
-            actions.push(ui::copyable(k, "install", "the command", INSTALL));
+            actions.push(install(app, k));
         }
         (Problem::NoLogin, Some(host)) => {
             let command = format!("ssh-copy-id {}", crate::cli::quote(host.as_str()));
@@ -169,16 +188,7 @@ pub fn welcome(app: &App, k: &Kit) -> El {
     let buttons = buttons
         .child(other(Look::Plain))
         .child(again.build(k).key("try-again"));
-    let how = if cfg!(windows) {
-        ui::copyable(
-            k,
-            "install",
-            "the address",
-            "https://github.com/Dark-Roast-Cyber/dungeon",
-        )
-    } else {
-        ui::copyable(k, "install", "the command", INSTALL)
-    };
+    let how = install(app, k);
     let about = if cfg!(windows) {
         "A dungeon is a container for your coding agents: they see only the folders you \
          share. Here is how to install Dungeon on this computer:"
@@ -225,6 +235,12 @@ mod tests {
     }
 
     #[test]
+    fn windows_has_a_download_and_not_a_line_for_linux() {
+        assert!(how(true).1.ends_with("/releases/latest"));
+        assert!(how(false).1.ends_with("| sh"));
+    }
+
+    #[test]
     fn each_problem_says_what_to_do() {
         for (problem, says_so, offers_terminal) in [
             (Problem::NewHost, "if you trust it", true),
@@ -247,7 +263,9 @@ mod tests {
             if connect {
                 runtime.click("connect-once");
                 let launch = &launched(&runtime)[0];
-                assert_eq!(launch.args, ["--", "me@box"]);
+                assert_eq!(launch.args[2..], ["--", "me@box"]);
+                // They see the key and decide, whatever their SSH settings say.
+                assert_eq!(launch.args[1], "StrictHostKeyChecking=ask");
             }
             // Refused logins can lock the user out, so only the user tries again.
             let before = runtime.state.fake().count("list --json");

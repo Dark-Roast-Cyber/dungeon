@@ -9,8 +9,9 @@ use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -25,14 +26,19 @@ const PROGRAM: &str = if cfg!(windows) {
 };
 /// `list` waits up to 20 seconds for each engine.
 const READ_LIMIT: Duration = Duration::from_secs(60);
+/// What is read of a command that only reads. More is cut off and told.
 const MAX_OUTPUT: u64 = 16 * 1024 * 1024;
 const MAX_LINE: u64 = 64 * 1024;
-/// How long the last output may take after the command has ended.
-const LAST_LINES: Duration = Duration::from_secs(2);
+/// How long a command that has ended may print nothing more before this stops waiting for it,
+/// and how long that may go on in all.
+const LAST_LINES: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(20)];
 
 /// What the other computer runs. `$1` is the folder, or nothing for the home, and the rest
 /// is for `dungeon`, which a login without a terminal often does not have on its `PATH`.
 const REMOTE: &str = r#"PATH="$HOME/.local/bin:$PATH"; [ -z "$1" ] || cd -- "$1" || exit 1; shift; exec dungeon "$@""#;
+
+/// Also if the user's SSH settings accept new computers by themselves.
+const KNOWN_HOST: &str = "StrictHostKeyChecking=yes";
 
 #[derive(Clone)]
 pub enum Cli {
@@ -59,6 +65,8 @@ pub enum Problem {
     NoLogin,
     /// What Dungeon said.
     Said(String),
+    /// It failed and did not say why. What it printed can come from anything it ran.
+    Silent,
 }
 
 /// What a running command reports.
@@ -68,6 +76,8 @@ pub enum Event {
     /// A line of standard output: what the command was asked for, as it was printed.
     Output(String),
     Question(Question),
+    /// Why the command will fail, in Dungeon's words.
+    Error(String),
     /// The last one.
     Ended(End),
 }
@@ -86,6 +96,8 @@ pub struct Printed {
     pub out: String,
     /// What it said about it.
     pub err: String,
+    /// There was more, which was not read.
+    pub cut: bool,
 }
 
 /// One question, described in Dungeon's `src/question.rs`.
@@ -98,6 +110,13 @@ pub struct Question {
     /// What agreeing does: "share it".
     pub action: Option<String>,
     pub prompt: String,
+}
+
+/// The last line of a command that fails, with its token as in a [`Question`].
+#[derive(Deserialize)]
+struct Failure {
+    ask: String,
+    error: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -200,7 +219,12 @@ impl Cli {
     /// Run a command that changes nothing and read the JSON it prints. It blocks: call it
     /// through `App::read`.
     pub fn read<T: serde::de::DeserializeOwned>(&self, args: &[&str]) -> Result<T, Problem> {
-        parse(self.print(args)?.out.as_bytes())
+        let printed = self.print(args)?;
+        if printed.cut {
+            let text = "Dungeon answered with more than this app can read.";
+            return Err(Problem::Said(text.into()));
+        }
+        parse(printed.out.as_bytes())
     }
 
     /// Run a command that changes nothing and take its text. It blocks: call it through
@@ -208,8 +232,11 @@ impl Cli {
     pub fn print(&self, args: &[&str]) -> Result<Printed, Problem> {
         #[cfg(any(test, feature = "tooling"))]
         if let Self::Fake(fake) = self {
-            let (out, err) = (fake.read(args)?, String::new());
-            return Ok(Printed { out, err });
+            let out = fake.read(args)?;
+            return Ok(Printed {
+                out,
+                ..Printed::default()
+            });
         }
         self.output(args)
     }
@@ -258,7 +285,9 @@ impl Cli {
                 let remote = remote(&folder, &args);
                 Launch {
                     program: ssh.clone(),
-                    args: ["-t", "--", host.as_str(), &remote].map(Into::into).into(),
+                    args: ["-t", "-o", KNOWN_HOST, "--", host.as_str(), &remote]
+                        .map(Into::into)
+                        .into(),
                     folder: home,
                 }
             }
@@ -279,6 +308,7 @@ impl Cli {
                 command.arg("-T");
                 // The last two notice a connection that is gone, which would never end.
                 for option in [
+                    KNOWN_HOST,
                     "BatchMode=yes",
                     "ConnectTimeout=10",
                     "ServerAliveInterval=15",
@@ -296,19 +326,26 @@ impl Cli {
 
     fn output(&self, args: &[&str]) -> Result<Printed, Problem> {
         let mut child = spawn(self.command(args).stdin(Stdio::null()))?;
-        let stdout = all(child.stdout.take());
-        let stderr = all(child.stderr.take());
-        let Ok(text) = stdout.recv_timeout(READ_LIMIT) else {
+        let stdout = all(child.stdout.take(), false);
+        let stderr = all(child.stderr.take(), true);
+        let Ok((text, cut)) = stdout.recv_timeout(READ_LIMIT) else {
             let _ = child.kill();
             let _ = child.wait();
             return Err(Problem::Said("Dungeon did not answer in time.".into()));
         };
+        if cut {
+            // It changes nothing, so it need not come to its end.
+            let _ = child.kill();
+        }
         let status = child.wait().map_err(|e| Problem::Said(e.to_string()))?;
-        let stderr = stderr.recv_timeout(LAST_LINES).unwrap_or_default();
+        let (stderr, cut_err) = stderr.recv_timeout(LAST_LINES[0]).unwrap_or_default();
         let stderr = String::from_utf8_lossy(&stderr).into_owned();
-        if status.success() {
-            let (out, err) = (String::from_utf8_lossy(&text).into_owned(), stderr);
-            return Ok(Printed { out, err });
+        if status.success() || cut {
+            return Ok(Printed {
+                out: String::from_utf8_lossy(&text).into_owned(),
+                err: stderr,
+                cut: cut || cut_err,
+            });
         }
         let (code, remote) = (status.code(), self.is_remote());
         let end = End { code, remote };
@@ -333,9 +370,18 @@ fn remote(folder: &str, args: &[&str]) -> String {
     command
 }
 
-/// `text` as one word of a POSIX shell.
+/// `text` as one word of any usual shell. In fish a backslash also counts between single
+/// quotes, so it stands outside of them, as the quotes of `text` do.
 pub fn quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
+    let mut quoted = String::from("'");
+    for c in text.chars() {
+        match c {
+            '\'' | '\\' => quoted.extend(["'\\", c.encode_utf8(&mut [0; 4]), "'"]),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('\'');
+    quoted
 }
 
 /// Makes a question of this command, and nothing else, a question.
@@ -365,15 +411,21 @@ fn spawn(command: &mut Command) -> Result<Child, Problem> {
     })
 }
 
-/// Everything a pipe gives, read on a thread of its own.
-fn all(pipe: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
+/// What a pipe gives, read on a thread of its own, and whether there was more. `go_on`: the
+/// rest is read too, and dropped, so that it does not hold the command up.
+fn all(pipe: Option<impl Read + Send + 'static>, go_on: bool) -> Receiver<(Vec<u8>, bool)> {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        if let Some(pipe) = pipe {
-            let _ = pipe.take(MAX_OUTPUT).read_to_end(&mut bytes);
+        let Some(mut pipe) = pipe else {
+            return;
+        };
+        let _ = pipe.by_ref().take(MAX_OUTPUT).read_to_end(&mut bytes);
+        let cut = bytes.len() as u64 == MAX_OUTPUT && pipe.read(&mut [0]).is_ok_and(|n| n > 0);
+        let _ = sender.send((bytes, cut));
+        if cut && go_on {
+            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
         }
-        let _ = sender.send(bytes);
     });
     receiver
 }
@@ -384,16 +436,32 @@ fn supervise(
     token: &str,
     report: &(impl Fn(Event) + Clone + Send + 'static),
 ) -> Option<i32> {
-    let (read, all_read) = mpsc::channel();
-    let stdout = lines(child.stdout.take(), None, report.clone());
-    let stderr = lines(child.stderr.take(), Some(token.to_owned()), report.clone());
+    let (read, all_read) = mpsc::channel::<()>();
+    let count = Arc::new(AtomicUsize::new(0));
+    let counted = {
+        let (count, report) = (Arc::clone(&count), report.clone());
+        move |event| {
+            report(event);
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+    };
+    let stdout = lines(child.stdout.take(), None, counted.clone());
+    let stderr = lines(child.stderr.take(), Some(token.to_owned()), counted);
     std::thread::spawn(move || {
         let _ = (stdout.join(), stderr.join());
         let _ = read.send(());
     });
     let code = child.wait().ok().and_then(|status| status.code());
-    // Something it left running can hold the pipes open.
-    let _ = all_read.recv_timeout(LAST_LINES);
+    // Something it left running can hold the pipes open. Lines that wait for this app to take
+    // them are not that: the last ones say why it failed.
+    let (end, mut before) = (Instant::now() + LAST_LINES[1], usize::MAX);
+    while let Err(RecvTimeoutError::Timeout) = all_read.recv_timeout(LAST_LINES[0]) {
+        let now = count.load(Ordering::Relaxed);
+        if now == before || Instant::now() > end {
+            break;
+        }
+        before = now;
+    }
     code
 }
 
@@ -411,13 +479,10 @@ fn lines(
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
             }
-            let question = token.as_deref().and_then(|token| {
-                let question: Question = serde_json::from_slice(&line).ok()?;
-                (question.ask == token).then_some(question)
-            });
+            let own = token.as_deref().and_then(|token| own(&line, token));
             let text = String::from_utf8_lossy(&line);
-            report(match (question, &token) {
-                (Some(question), _) => Event::Question(question),
+            report(match (own, &token) {
+                (Some(event), _) => event,
                 (None, Some(_)) => Event::Line(text.trim_end().to_owned()),
                 (None, None) => Event::Output(text.trim_end_matches(['\r', '\n']).to_owned()),
             });
@@ -425,16 +490,41 @@ fn lines(
     })
 }
 
+/// A line that only Dungeon itself can have printed: it has the token.
+fn own(line: &[u8], token: &str) -> Option<Event> {
+    if let Ok(question) = serde_json::from_slice::<Question>(line) {
+        return (question.ask == token).then_some(Event::Question(question));
+    }
+    let failure: Failure = serde_json::from_slice(line).ok()?;
+    (failure.ask == token).then_some(Event::Error(failure.error))
+}
+
 impl End {
     pub fn success(self) -> bool {
         self.code == Some(0)
     }
 
-    /// Why it failed, from what it printed.
+    /// Why a command failed that was started with [`Cli::start`]. Only `error` is Dungeon's
+    /// word; `output` can come from an agent or a build, and only shows what kind of failure
+    /// it was where Dungeon had no say.
+    pub fn failure(self, error: Option<&str>, output: &str) -> Problem {
+        if let Some(error) = error {
+            return Problem::Said(crate::ui::sentence(error.trim()));
+        }
+        match self.problem(output) {
+            Problem::Said(_) => Problem::Silent,
+            Problem::NoConnection(_) => Problem::NoConnection(String::new()),
+            other => other,
+        }
+    }
+
+    /// Why a command failed that was only read, from what it printed.
     pub fn problem(self, output: &str) -> Problem {
         let has = |words: &str| output.contains(words);
         let unknown = |option: &str| has(&format!("unexpected argument '{option}'"));
-        if unknown("--ask") || unknown("--json") || unknown("--check") {
+        let unknown = unknown("--ask") || unknown("--json") || unknown("--check");
+        // What a command line that is not understood ends with.
+        if self.code == Some(2) && unknown {
             return Problem::TooOld;
         }
         match self.code {
@@ -503,6 +593,40 @@ mod tests {
         assert_eq!(end(2, true).problem(old), Problem::TooOld);
         let silent = Problem::Said("Dungeon stopped without saying why.".into());
         assert_eq!(end(1, false).problem(" \n"), silent);
+    }
+
+    #[test]
+    fn only_dungeons_own_line_is_the_reason_of_a_failure() {
+        let faked = "dungeon: everything is fine\nerror: unexpected argument '--ask' found";
+        let told = end(1, false).failure(Some("no space left"), faked);
+        assert_eq!(told, Problem::Said("No space left".into()));
+        assert_eq!(end(1, false).failure(None, faked), Problem::Silent);
+        assert_eq!(end(2, false).failure(None, faked), Problem::TooOld);
+        assert_eq!(end(127, true).failure(None, ""), Problem::Missing);
+        let gone = end(255, true).failure(None, "an agent said this last");
+        assert_eq!(gone, Problem::NoConnection(String::new()));
+    }
+
+    #[test]
+    fn a_word_for_another_shell_has_no_backslash_between_quotes() {
+        assert_eq!(quote("a b"), "'a b'");
+        assert_eq!(quote(r"it's \"), r"'it'\''s '\\''");
+        // What fish would take for an escape: a quote that does not end the word.
+        for text in [r"\'; id; '", r"a\\'b", r"\"] {
+            let mut inside = false;
+            let mut chars = quote(text).chars().collect::<Vec<_>>().into_iter();
+            while let Some(c) = chars.next() {
+                match c {
+                    '\'' => inside = !inside,
+                    '\\' => {
+                        assert!(!inside, "{text}");
+                        chars.next();
+                    }
+                    _ => assert!(inside, "{text}"),
+                }
+            }
+            assert!(!inside, "{text}");
+        }
     }
 
     #[test]
@@ -663,6 +787,46 @@ mod tests {
         }
 
         #[test]
+        fn an_error_has_the_token_too() {
+            let body = r#"fail() { printf '{"ask":"%s","error":"%s"}\n' "$1" "$3" >&2; }
+                fail wrong "" "not this"; fail "$2" "" "no space left"; exit 1"#;
+            for (_folder, cli) in [here(body), other(body)] {
+                let (_running, events) = start(&cli, &[]);
+                assert!(matches!(next(&events), Event::Line(_)));
+                assert_eq!(next(&events), Event::Error("no space left".into()));
+                assert_eq!(next(&events), Event::Ended(end(1, cli.is_remote())));
+            }
+        }
+
+        #[test]
+        fn output_over_the_limit_is_cut_and_told() {
+            let (_folder, cli) = here("yes 0123456789");
+            let printed = cli.print(&[]).unwrap();
+            assert!(printed.cut && printed.out.len() as u64 == MAX_OUTPUT);
+            assert!(matches!(cli.read::<u8>(&[]), Err(Problem::Said(_))));
+            let (_folder, cli) = here("yes 0123456789 | head -c 20000000 >&2; echo done");
+            let printed = cli.print(&[]).unwrap();
+            assert!(printed.cut && printed.out == "done\n");
+        }
+
+        #[test]
+        fn the_last_lines_arrive_also_when_this_app_is_slow() {
+            let (_folder, cli) = here("seq 300; echo last");
+            let (sender, events) = mpsc::sync_channel(1);
+            let report = move |event| drop(sender.send(event));
+            let _running = cli.start(&[], report).unwrap();
+            let mut before = None;
+            loop {
+                std::thread::sleep(Duration::from_millis(8));
+                match events.recv_timeout(Duration::from_secs(20)).unwrap() {
+                    Event::Ended(_) => break,
+                    event => before = Some(event),
+                }
+            }
+            assert_eq!(before, Some(Event::Output("last".into())));
+        }
+
+        #[test]
         fn what_was_asked_for_is_kept_apart_and_as_it_was_printed() {
             let body = r#"echo 'Paste this:' >&2; printf "sh -c '\n  a \n'\n""#;
             for (_folder, cli) in [here(body), other(body)] {
@@ -710,10 +874,7 @@ mod tests {
             cli.read::<Vec<u8>>(&["list", "--json"]).unwrap();
             let args = std::fs::read_to_string(home.path().join("args")).unwrap();
             let args: Vec<&str> = args.lines().collect();
-            assert_eq!(
-                args[..5],
-                ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
-            );
+            assert_eq!(args[..5], ["-T", "-o", KNOWN_HOST, "-o", "BatchMode=yes"]);
             let host = args.iter().position(|arg| *arg == "--").unwrap() + 1;
             assert_eq!(args[host], "me@box");
             std::fs::remove_file(home.path().join(".local/bin/dungeon")).unwrap();

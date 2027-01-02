@@ -108,6 +108,8 @@ pub enum Reply {
     Line(String),
     /// On standard output.
     Output(String),
+    /// Why it fails, in Dungeon's words.
+    Error(String),
     /// Ask, with what agreeing does. A no skips to the last line and fails.
     Ask(Kind, &'static str),
     /// Stay at work.
@@ -214,6 +216,7 @@ impl Fake {
                 match reply {
                     Reply::Line(line) => report(Event::Line(line)),
                     Reply::Output(line) => report(Event::Output(line)),
+                    Reply::Error(text) => report(Event::Error(text)),
                     Reply::Ask(kind, action) => {
                         return report(Event::Question(Question::fake(kind, action)));
                     }

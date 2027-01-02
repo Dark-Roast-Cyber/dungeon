@@ -11,7 +11,7 @@ use crate::cli::Printed;
 use crate::dungeon::Dungeon;
 use crate::job::{self, Then};
 use crate::look::NEAR;
-use crate::ui::{self, Look};
+use crate::ui::{self, Look, Output};
 
 /// What `connect` printed, to follow.
 #[derive(Debug, PartialEq)]
@@ -22,8 +22,10 @@ pub struct Guide {
     value: String,
     /// The same by address, if the other computer may not find this one's name.
     by_address: Option<String>,
-    /// Dungeon's notes, or all it said if there is nothing to paste.
+    /// Dungeon's notes about it.
     notes: String,
+    /// All it said, if there is nothing to paste.
+    said: Option<Output>,
 }
 
 impl Guide {
@@ -36,19 +38,15 @@ impl Guide {
             !part.contains('\n') && !value.contains('\n') && words.eq(start.iter().copied())
         };
         let by_address = parts.iter().filter(|_| !value.is_empty()).find(same);
-        let notes = if value.is_empty() {
-            printed.err.trim().to_owned()
-        } else {
-            let is_note = |part: &&str| part.starts_with("note:") || part.starts_with("warning:");
-            let notes: Vec<&str> = parts.iter().copied().filter(is_note).collect();
-            notes.join("\n")
-        };
+        let is_note = |part: &&str| part.starts_with("note:") || part.starts_with("warning:");
+        let notes: Vec<&str> = parts.iter().copied().filter(is_note).collect();
         Self {
             by_address: by_address.map(ToString::to_string),
             remote,
             undo,
+            notes: notes.join("\n"),
+            said: value.is_empty().then(|| Output::new(printed, |_| None)),
             value,
-            notes,
         }
     }
 }
@@ -77,7 +75,12 @@ pub fn connect(app: &mut App, name: &str, remote: bool, undo: bool, tx: &mut Tx)
 
 fn show(app: &mut App, name: &str, remote: bool, undo: bool, printed: &Printed) {
     job::close(app, name);
-    if app.dungeons.page.name == name {
+    if printed.cut {
+        // Part of a script must not be pasted.
+        let problem =
+            "Dungeon printed more than this app can show. Use `dungeon connect` in a terminal.";
+        app.problem = Some(problem.into());
+    } else if app.dungeons.page.name == name {
         app.dungeons.page.guide = Some(Guide::new(remote, undo, printed));
     }
 }
@@ -185,9 +188,9 @@ fn explain(guide: &Guide, here: &str) -> String {
 
 fn guide_row(k: &Kit, dungeon: &Dungeon, guide: &Guide, here: &str, busy: bool) -> El {
     let mut parts = Vec::new();
-    if guide.value.is_empty() {
+    if let Some(said) = &guide.said {
         parts.push(ui::prose(k, "Dungeon has set it up:"));
-        parts.push(ui::output(k, "guide-said", &guide.notes, |_| None));
+        parts.push(said.view(k, "guide-said"));
     } else {
         parts.push(ui::prose(k, explain(guide, here)));
         parts.push(ui::copyable(k, "guide-copy", "what to paste", &guide.value));
@@ -219,6 +222,11 @@ fn guide_row(k: &Kit, dungeon: &Dungeon, guide: &Guide, here: &str, busy: bool) 
 mod tests {
     use super::*;
 
+    fn printed(out: String, err: String) -> Printed {
+        let cut = false;
+        Printed { out, err, cut }
+    }
+
     #[test]
     fn what_to_paste_is_told_apart_from_what_is_said_about_it() {
         let line = "eval \"$(ssh me@desk 'dungeon -d work connect remote --script')\"";
@@ -229,15 +237,15 @@ mod tests {
              find the name, use the address:\n\n{address}\n\n"
         );
         let out = format!("{line}\n");
-        let guide = Guide::new(true, false, &Printed { out, err });
+        let guide = Guide::new(true, false, &printed(out, err));
         assert_eq!(guide.value, line);
         assert_eq!(guide.by_address, Some(address));
         assert_eq!(guide.notes, "note: this needs Windows' SSH server.");
         // On Windows it is done.
         let err = "[ok] Windows apps can now reach dungeon \"work\".\n".to_owned();
         let out = String::new();
-        let guide = Guide::new(false, false, &Printed { out, err });
+        let guide = Guide::new(false, false, &printed(out, err));
         assert!(guide.value.is_empty() && guide.by_address.is_none());
-        assert!(guide.notes.starts_with("[ok] Windows apps"));
+        assert!(guide.said.is_some());
     }
 }

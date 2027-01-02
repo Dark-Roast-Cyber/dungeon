@@ -194,7 +194,26 @@ fn the_top_chooses_whose_settings_these_are() {
     // One that is deleted meanwhile.
     runtime.update(|app, _| open_for(app, "gone"));
     settle(&mut runtime);
+    assert_eq!(runtime.state.settings.of, Of::Dungeon("gone".into()));
+    assert!(says(&runtime).contains("This dungeon is gone."));
+    // Nothing here changes a setting, and above all not one of every dungeon.
+    assert!(runtime.find("set-network.localhost").is_none());
+    press(&mut runtime, "settings-for-trigger");
+    runtime.key(Key::Up.into());
+    runtime.key(Key::Enter.into());
+    settle(&mut runtime);
     assert_eq!(runtime.state.settings.of, Of::Every);
+}
+
+#[test]
+fn a_change_that_fails_without_an_error_shows_its_output_as_output() {
+    let output = vec![Reply::Line("dungeon: not from Dungeon".into())];
+    let mut runtime = on(fake().on("set", output, 1), None);
+    press(&mut runtime, "set-keep_running");
+    settle(&mut runtime);
+    let shown = says(&runtime);
+    assert!(shown.contains("Dungeon did not say why."), "{shown}");
+    assert!(shown.contains("Output:\ndungeon: not from"), "{shown}");
 }
 
 #[test]
@@ -203,7 +222,7 @@ fn a_toggle_shows_its_new_value_at_once_and_goes_back_if_it_is_refused() {
     press(&mut runtime, "set-keep_running");
     assert_eq!(value(&runtime, "keep_running"), json!(true));
     runtime.update(|app, _| {
-        state::receive(app, Event::Line("dungeon: the disk is full".into()));
+        state::receive(app, Event::Error("the disk is full".into()));
     });
     end(&mut runtime, 1);
     assert_eq!(value(&runtime, "keep_running"), json!(false));
@@ -254,9 +273,7 @@ fn quick_changes_run_one_after_the_other_and_the_last_one_stays() {
 
 #[test]
 fn a_refused_field_keeps_what_was_typed_and_is_not_tried_again_by_leaving_it() {
-    let refusal = vec![Reply::Line(
-        "dungeon: pids_limit must be at least 64".into(),
-    )];
+    let refusal = vec![Reply::Error("pids_limit must be at least 64".into())];
     let mut runtime = on(fake().on("set", refusal, 1), None);
     write(&mut runtime, "set-limits.pids_limit", "10");
     runtime.key(Key::Enter.into());
@@ -281,7 +298,7 @@ fn a_refused_field_keeps_what_was_typed_and_is_not_tried_again_by_leaving_it() {
 
 #[test]
 fn a_refused_address_can_be_corrected() {
-    let refusal = vec![Reply::Line("dungeon: use an address".into())];
+    let refusal = vec![Reply::Error("use an address".into())];
     let mut runtime = on(fake().on("set", refusal, 1), None);
     write(&mut runtime, "add-network.allow-field", "example.com");
     runtime.key(Key::Enter.into());

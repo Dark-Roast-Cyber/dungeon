@@ -1,5 +1,6 @@
 //! New versions of Dungeon, this app, and each dungeon's agents and system image. Dungeon
-//! looks for them when this screen is opened, never in the background: it asks GitHub and npm.
+//! looks for them when this screen is opened, when the user asks, and after a command that was
+//! started here, never in the background: it asks GitHub and npm.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -31,6 +32,10 @@ pub struct State {
     checking: bool,
     /// A command has ended during the check, so its answer may be old already.
     again: bool,
+    /// Something else has changed since, so the answer may be out of date.
+    old: bool,
+    /// What the commands are about that were started here.
+    started: Vec<String>,
     /// The version of this app's file, if an update has replaced it.
     replaced: Option<String>,
 }
@@ -106,7 +111,28 @@ impl Versions {
     }
 }
 
-/// Runs when the screen is opened, when the user asks, and after each command.
+/// A command has ended, or the user comes back from a terminal. Only what was started here is
+/// a reason to ask GitHub and npm.
+pub fn changed(app: &mut App) {
+    let mut started = std::mem::take(&mut app.updates.started);
+    let count = started.len();
+    started.retain(|about| job::is_working(app, about));
+    let has_ended = started.len() < count;
+    app.updates.started = started;
+    if has_ended {
+        load(app);
+    } else {
+        app.updates.old = true;
+    }
+}
+
+fn run(app: &mut App, task: Task, tx: &mut Tx) {
+    app.updates.started.retain(|about| *about != task.about);
+    app.updates.started.push(task.about.clone());
+    job::start(app, task, tx);
+}
+
+/// Runs when the screen is opened and when the user asks: see also [`changed`].
 pub fn load(app: &mut App) {
     if app.cli.is_none() {
         return;
@@ -115,7 +141,11 @@ pub fn load(app: &mut App) {
         app.updates.again = true;
         return;
     }
-    app.updates.checking = true;
+    (app.updates.checking, app.updates.old) = (true, false);
+    // What has ended by now was seen on another screen.
+    let mut started = std::mem::take(&mut app.updates.started);
+    started.retain(|about| job::is_working(app, about));
+    app.updates.started = started;
     app.read::<Versions>(&["update", "--check", "--json"], |app, found, _| {
         app.updates.checking = false;
         match found {
@@ -163,7 +193,7 @@ fn version_of(program: &Path) -> Option<String> {
 
 /// Start the new app and close this one.
 fn restart_app(app: &mut App, tx: &mut Tx) {
-    if app.jobs.working().is_some() {
+    if app.working().is_some() {
         return;
     }
     let Some(program) = app.program.clone() else {
@@ -201,7 +231,7 @@ fn update_own(app: &mut App, is_source: bool, tx: &mut Tx) {
         doing: doing.into(),
         done: done.into(),
     };
-    job::start(app, task, tx);
+    run(app, task, tx);
 }
 
 fn update_agents(app: &mut App, name: &str, agents: &[String], tx: &mut Tx) {
@@ -215,7 +245,7 @@ fn update_agents(app: &mut App, name: &str, agents: &[String], tx: &mut Tx) {
         doing: format!("Updating {called} in {name}"),
         done: format!("Updated {called} in {name}."),
     };
-    job::start(app, task, tx);
+    run(app, task, tx);
 }
 
 fn update_all(app: &mut App, name: &str, tx: &mut Tx) {
@@ -226,7 +256,7 @@ fn update_all(app: &mut App, name: &str, tx: &mut Tx) {
         doing: format!("Updating everything in {name}"),
         done: format!("Updated and restarted {name}."),
     };
-    job::start(app, task, tx);
+    run(app, task, tx);
 }
 
 fn restart(app: &mut App, name: &str, tx: &mut Tx) {
@@ -237,7 +267,7 @@ fn restart(app: &mut App, name: &str, tx: &mut Tx) {
         doing: format!("Restarting {name}"),
         done: format!("Restarted {name}."),
     };
-    job::start(app, task, tx);
+    run(app, task, tx);
 }
 
 pub fn view(app: &App, k: &Kit) -> El {
@@ -254,8 +284,7 @@ pub fn view(app: &App, k: &Kit) -> El {
         let title = "New versions could not be looked for";
         parts.push(ui::banner(k, title, &about, []).key("updates-problem"));
         if matches!(problem, Problem::TooOld | Problem::Missing) {
-            let install = super::computers::INSTALL;
-            parts.push(ui::copyable(k, "install", "the command", install));
+            parts.push(super::computers::install(app, k));
         }
     }
     // Also without an answer: an update can be what made the last check fail.
@@ -264,8 +293,9 @@ pub fn view(app: &App, k: &Kit) -> El {
     );
     if let Some(found) = &state.found {
         parts.push(own(app, k, &found.own));
-        let dungeons = found.dungeons.iter();
+        let dungeons = found.dungeons.iter().take(ui::MOST);
         parts.extend(dungeons.map(|dungeon| of_dungeon(app, k, dungeon, &found.agents)));
+        parts.extend(ui::more(k, found.dungeons.len(), "dungeon"));
     }
     ui::page(k, "updates", parts)
 }
@@ -274,6 +304,7 @@ fn head(state: &State, k: &Kit) -> El {
     let words = match &state.found {
         _ if state.checking => "Looking for new versions\u{2026}",
         _ if state.problem.is_some() => "",
+        _ if state.old => "This may be out of date. Check again to see what is new.",
         Some(found) if found.is_calm() => "Everything is up to date.",
         Some(found) if found.has_news() => "There are new versions.",
         Some(found) if found.has_gaps() => "Not everything could be checked.",
@@ -354,7 +385,7 @@ fn own(app: &App, k: &Kit, own: &Own) -> El {
 fn own_app(app: &App, k: &Kit, installed: &str) -> El {
     let label = format!("This app {OWN_VERSION}");
     if let Some(replaced) = &app.updates.replaced {
-        let busy = app.jobs.working().is_some();
+        let busy = app.working().is_some();
         let about = match busy {
             true => "The new one is installed. Restart the app once its work here is done.".into(),
             false => format!(
@@ -631,8 +662,23 @@ mod tests {
         assert_eq!(count(&runtime), 2);
         press(&mut runtime, "update-agents-work");
         assert_eq!(count(&runtime), 3);
-        show(&mut runtime, Screen::Dungeons);
+        // What happens elsewhere only makes the answer old.
+        let task = Task {
+            about: "work".into(),
+            args: vec!["start".into()],
+            asks: String::new(),
+            doing: "Starting work".into(),
+            done: "Started work.".into(),
+        };
+        runtime.update(|app, tx| job::start(app, task, tx));
+        settle(&mut runtime);
         assert_eq!(count(&runtime), 3);
+        assert!(says(&runtime).contains("This may be out of date."));
+        press(&mut runtime, "check-again");
+        assert_eq!(count(&runtime), 4);
+        assert!(!says(&runtime).contains("This may be out of date."));
+        show(&mut runtime, Screen::Dungeons);
+        assert_eq!(count(&runtime), 4);
         // The mark in the sidebar stays.
         let names = runtime.elements().into_iter();
         let mut names = names.filter_map(|element| element.label);
@@ -684,7 +730,7 @@ mod tests {
             ),
             Reply::Line("  - claude".into()),
             Reply::Ask(Kind::Loss, "stop this work and restart the dungeon"),
-            Reply::Line("dungeon: cancelled; the dungeon keeps running as before".into()),
+            Reply::Error("cancelled; the dungeon keeps running as before".into()),
         ];
         let mut runtime = open(Fake::new().on("update", script, 0));
         press(&mut runtime, "update-all-work");
@@ -791,6 +837,23 @@ mod tests {
         // Not while something works.
         press(&mut runtime, "restart-work");
         assert!(says(&runtime).contains("once its work here is done"));
+    }
+
+    #[test]
+    fn the_app_does_not_restart_while_settings_are_saved() {
+        let hang = Fake::new().on("set", vec![Reply::Hang], 0);
+        let mut runtime = open(hang);
+        runtime.update(|app, tx| {
+            app.program = Some("/no/such/app".into());
+            let of = crate::screens::settings::state::Of::Every;
+            let place = crate::screens::settings::state::Place::new(app, of, "image").unwrap();
+            crate::screens::settings::state::set(app, place, "x", "x".into());
+            restart_app(app, tx);
+            assert!(app.problem.is_none());
+            app.settings = Default::default();
+            restart_app(app, tx);
+            assert!(app.problem.is_some());
+        });
     }
 
     #[cfg(unix)]

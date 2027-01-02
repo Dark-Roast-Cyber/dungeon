@@ -443,14 +443,16 @@ pub fn view(app: &App, k: &Kit) -> El {
         return super::computers::welcome(app, k);
     }
     let creating = app.create.creating.as_deref();
-    if let Some(name) = creating.filter(|name| job::of(app, name).is_some()) {
-        return progress(app, k, name);
+    let creating = creating.filter(|name| job::of(app, name).is_some());
+    let failed = job::without_page(app, k, creating);
+    match creating {
+        Some(name) => progress(app, k, name, failed),
+        None => form(app, k, failed),
     }
-    form(app, k)
 }
 
-fn progress(app: &App, k: &Kit, name: &str) -> El {
-    let mut parts = Vec::new();
+/// `parts`: what comes first.
+fn progress(app: &App, k: &Kit, name: &str, mut parts: Vec<El>) -> El {
     if job::is_working(app, name) {
         parts.push(ui::prose(
             k,
@@ -502,7 +504,7 @@ fn mistake(k: &Kit, wrong: &str) -> El {
     words.role("alert").key("mistake")
 }
 
-fn form(app: &App, k: &Kit) -> El {
+fn form(app: &App, k: &Kit, mut parts: Vec<El>) -> El {
     let state = &app.create;
     let wrong = match state.tried {
         true => plan(app).err().unwrap_or_default(),
@@ -516,7 +518,7 @@ fn form(app: &App, k: &Kit) -> El {
         &mut app.create.name
     });
     let about = "Lowercase letters, digits and dashes.";
-    let mut parts = vec![
+    parts.extend([
         ui::prose(
             k,
             "A dungeon is a container for your coding agents. They see only the folders you \
@@ -535,7 +537,7 @@ fn form(app: &App, k: &Kit) -> El {
         ),
         folders(app, k, &wrong),
         ui::section(k, "Agents to install", [agents(state, k)]),
-    ];
+    ]);
     let problem = match &state.config {
         Some(Err(problem)) => Some(super::computers::explain(problem).1),
         Some(Ok(config)) => config.error.clone(),
@@ -747,7 +749,7 @@ pub fn scene(app: &mut App, scene: Scene) {
         line("Share ~/src/app (read/write) with dungeon \"play\"."),
         line("warning: Agents edit your real files there, not a copy."),
         Reply::Ask(Kind::Confirm, "share it"),
-        line("dungeon: cancelled; nothing changed"),
+        Reply::Error("cancelled; nothing changed".into()),
     ];
     let mut fake = Fake::new();
     if let Scene::Question = scene {
@@ -860,7 +862,7 @@ mod tests {
     /// Each share asks, and a no ends with Dungeon's words.
     fn asks() -> Fake {
         let mut script = ASK.to_vec();
-        script.push(Reply::Line("dungeon: cancelled; nothing changed".into()));
+        script.push(Reply::Error("cancelled; nothing changed".into()));
         Fake::new().on("share", script, 0)
     }
 
@@ -1015,7 +1017,7 @@ mod tests {
 
     #[test]
     fn a_failure_at_the_start_leads_back_to_the_form() {
-        let error = vec![Reply::Line("dungeon: no usable engine".into())];
+        let error = vec![Reply::Error("no usable engine".into())];
         let mut runtime = filled(Fake::new().on("init", error, 1), "play", &[("/a", false)]);
         press(&mut runtime, "create-go");
         assert!(says(&runtime).contains("No usable engine"));

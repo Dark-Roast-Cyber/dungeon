@@ -126,6 +126,7 @@ fn a_dungeon_is_created_used_restarted_stopped_started_and_deleted() {
         says(app).contains("app-live-test is ready")
     });
     let beside = Path::new(&folder).parent().unwrap();
+    fails(app);
     share(app, &terminal, &beside.join("more"));
     safe_copy(app, &terminal, &beside.join("copied"));
     read(app);
@@ -144,6 +145,23 @@ fn a_dungeon_is_created_used_restarted_stopped_started_and_deleted() {
     press(app, "delete");
     press(app, "question-agree");
     wait(app, "empty list", |app| app.state.list.is_empty());
+}
+
+/// The reason of a failure is Dungeon's own line, also over SSH.
+fn fails(app: &mut Runtime<App>) {
+    let task = job::Task {
+        about: NAME.into(),
+        args: ["share", "/no/such/folder"].map(String::from).into(),
+        asks: String::new(),
+        doing: "Sharing nothing".into(),
+        done: String::new(),
+    };
+    app.update(|app, tx| job::start(app, task, tx));
+    wait_done(app, "This did not work: sharing nothing");
+    let shown = says(app);
+    assert!(shown.contains("/no/such/folder"), "{shown}");
+    assert!(!shown.contains("did not say why"), "{shown}");
+    app.update(|app, _| job::close(app, NAME));
 }
 
 /// Share a second folder, let agents only read it, and stop sharing it.

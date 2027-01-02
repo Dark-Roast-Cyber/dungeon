@@ -7,11 +7,11 @@ use rune_kit::{Callout, Kit};
 use super::facts::{self, Facts, Limits, Network, OpenCode};
 use super::{Shown, act, delete, restart};
 use crate::app::App;
-use crate::cli::Problem;
+use crate::cli::{Printed, Problem};
 use crate::dungeon::Dungeon;
 use crate::job;
 use crate::screens::settings;
-use crate::ui::{self, Look};
+use crate::ui::{self, Look, Mark, Output};
 
 /// Longest value that fits beside its label in the smallest window.
 const SHORT: usize = 22;
@@ -24,10 +24,17 @@ pub fn check(app: &mut App, name: &str) {
         if app.dungeons.page.name != about {
             return;
         }
+        let show = |printed: &Printed| {
+            let failed = |line: &str| line.starts_with("[failed]").then_some(Mark::Bad);
+            Shown::Text(Output::new(printed, failed))
+        };
         app.dungeons.page.checked = Some(match result {
-            Ok(printed) => Shown::Text(format!("{}\n{}", printed.out, printed.err)),
+            Ok(printed) => show(&printed),
             // It fails when it finds a problem, and has said which.
-            Err(Problem::Said(text)) => Shown::Text(text),
+            Err(Problem::Said(out)) => show(&Printed {
+                out,
+                ..Printed::default()
+            }),
             Err(problem) => Shown::Failed(problem),
         });
     });
@@ -177,9 +184,7 @@ pub fn view(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool) -> Vec<El> {
             .w_full()
             .justify_end()
             .child(close.build(k).key("check-close"));
-        let text = checked.view(k, "check-text", |line| {
-            line.starts_with("[failed]").then_some(k.c.danger.fg)
-        });
+        let text = checked.view(k, "check-text");
         rows.push(ui::block([text, close]).key("checked"));
     }
     let open = act(

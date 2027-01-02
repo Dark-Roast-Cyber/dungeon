@@ -1,7 +1,7 @@
 //! Commands that change something: at most one for each dungeon at a time, or several that
 //! run one after the other. This has their progress, Dungeon's questions, and how they ended.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -12,13 +12,14 @@ use crate::app::App;
 use crate::cli::{Cli, End, Event, Kind, Printed, Problem, Question, Running};
 use crate::computers::Computer;
 use crate::dungeon::Dungeon;
+use crate::kept::Kept;
 use crate::look::{HAIR, INSET, NEAR, TIGHT};
 use crate::ui::{self, Look};
 
 /// A job that is not about one dungeon.
 pub const GENERAL: &str = "";
-/// Lines that are kept.
-const MAX_LINES: usize = 1000;
+/// Bytes of an answer that are kept for [`Then::run`].
+const MAX_ANSWER: usize = 256 * 1024;
 
 /// A command to run, and how to call it.
 #[derive(Clone)]
@@ -88,11 +89,15 @@ pub struct Job {
     pub state: State,
     started: Instant,
     /// Everything it printed, for "Show details".
-    log: VecDeque<String>,
-    /// What it printed since the last answer: what a question is about, or why it failed.
-    recent: Vec<String>,
+    log: Kept,
+    /// What it printed since the last answer: what a question is about, or what came before
+    /// it failed.
+    recent: Kept,
+    /// Why it will fail, in Dungeon's words.
+    error: Option<String>,
     progress: String,
-    question: Option<Question>,
+    /// With its number: see [`Jobs::asking`].
+    question: Option<(u64, Question)>,
     refused: bool,
     details: bool,
     running: Option<Running>,
@@ -104,7 +109,8 @@ pub struct Job {
 pub enum State {
     Working,
     Done,
-    /// The user said no. It can have changed something before it asked.
+    /// The user said no, and what Dungeon said then. It can have changed something before it
+    /// asked.
     Refused(String),
     Failed(Problem),
 }
@@ -112,23 +118,28 @@ pub enum State {
 type Key = (Computer, String);
 
 #[derive(Default)]
-pub struct Jobs(BTreeMap<Key, Job>);
+pub struct Jobs {
+    all: BTreeMap<Key, Job>,
+    /// How many questions there were. Each has a number of its own, so that an answer never
+    /// goes to another one.
+    asked: u64,
+}
 
 impl Jobs {
     fn on<'a>(&'a self, computer: &Computer, about: &str) -> Option<&'a Job> {
-        self.0.get(&(computer.clone(), about.to_owned()))
+        self.all.get(&(computer.clone(), about.to_owned()))
     }
 
     /// One that is at work on any computer, in words.
     pub fn working(&self) -> Option<&str> {
-        let mut jobs = self.0.values();
+        let mut jobs = self.all.values();
         let job = jobs.find(|job| job.state == State::Working)?;
         Some(&job.step().doing)
     }
 
     /// Forget how jobs ended whose dungeon is gone. An error stays to be read.
     pub fn listed(&mut self, computer: &Computer, dungeons: &[Dungeon]) {
-        self.0.retain(|(on, about), job| {
+        self.all.retain(|(on, about), job| {
             on != computer
                 || about == GENERAL
                 || matches!(job.state, State::Working | State::Failed(_))
@@ -136,9 +147,11 @@ impl Jobs {
         });
     }
 
-    fn asking(&self) -> Option<(&Key, &Job, &Question)> {
-        let mut jobs = self.0.iter();
-        jobs.find_map(|(key, job)| Some((key, job, job.question.as_ref()?)))
+    /// The number of the question to show: the oldest. It stays until it has its answer or
+    /// its command has ended.
+    pub fn asking(&self) -> Option<u64> {
+        let questions = self.all.values().filter_map(|job| job.question.as_ref());
+        questions.map(|(number, _)| *number).min()
     }
 }
 
@@ -151,10 +164,31 @@ pub fn is_working(app: &App, about: &str) -> bool {
     of(app, about).is_some_and(|job| job.state == State::Working)
 }
 
+/// How jobs failed whose dungeon is not listed, such as one that was not made or is only
+/// partly deleted. Its page cannot show it.
+pub fn without_page(app: &App, k: &Kit, except: Option<&str>) -> Vec<El> {
+    let Some(here) = app.computers.chosen().filter(|_| app.ready) else {
+        return Vec::new();
+    };
+    let listed = |about: &str| app.list.iter().any(|dungeon| dungeon.name == about);
+    let jobs = app.jobs.all.iter().filter(|((on, about), job)| {
+        on == here
+            && about != GENERAL
+            && Some(about.as_str()) != except
+            && matches!(job.state, State::Failed(_))
+            && !listed(about)
+    });
+    let panels = jobs.filter_map(|((_, about), _)| {
+        let panel = col().w_full().child(panel(app, k, about)?);
+        Some(panel.key(format!("failed-{about}")))
+    });
+    panels.collect()
+}
+
 /// Forget how the job about `about` ended.
 pub fn close(app: &mut App, about: &str) {
     if let Some(computer) = app.computers.chosen().cloned() {
-        app.jobs.0.remove(&(computer, about.to_owned()));
+        app.jobs.all.remove(&(computer, about.to_owned()));
     }
 }
 
@@ -200,8 +234,9 @@ pub fn start_all(app: &mut App, sequence: Sequence, tx: &mut Tx) {
         then: sequence.then,
         state: State::Working,
         started: Instant::now(),
-        log: VecDeque::new(),
-        recent: Vec::new(),
+        log: Kept::default(),
+        recent: Kept::default(),
+        error: None,
         progress: String::new(),
         question: None,
         refused: false,
@@ -209,7 +244,7 @@ pub fn start_all(app: &mut App, sequence: Sequence, tx: &mut Tx) {
         running: None,
         printed: Printed::default(),
     };
-    app.jobs.0.insert(key.clone(), job);
+    app.jobs.all.insert(key.clone(), job);
     run_step(app, &key, tx);
 }
 
@@ -219,7 +254,7 @@ fn try_again(app: &mut App, about: &str, tx: &mut Tx) {
         return;
     };
     let key = (computer, about.to_owned());
-    let stopped = app.jobs.0.get_mut(&key);
+    let stopped = app.jobs.all.get_mut(&key);
     if let Some(job) = stopped.filter(|job| job.state != State::Working) {
         job.started = Instant::now();
         run_step(app, &key, tx);
@@ -228,7 +263,7 @@ fn try_again(app: &mut App, about: &str, tx: &mut Tx) {
 
 fn run_step(app: &mut App, key: &Key, tx: &mut Tx) {
     let ui = app.ui();
-    let Some(job) = app.jobs.0.get_mut(key) else {
+    let Some(job) = app.jobs.all.get_mut(key) else {
         return;
     };
     let mut args = Vec::new();
@@ -237,7 +272,8 @@ fn run_step(app: &mut App, key: &Key, tx: &mut Tx) {
     }
     args.extend(job.step().args.iter().cloned());
     job.turn += 1;
-    job.recent.clear();
+    job.recent = Kept::default();
+    job.error = None;
     job.progress.clear();
     job.printed = Printed::default();
     (job.question, job.refused) = (None, false);
@@ -254,7 +290,7 @@ fn run_step(app: &mut App, key: &Key, tx: &mut Tx) {
 }
 
 fn receive(app: &mut App, key: &Key, turn: u32, event: Event, tx: &mut Tx) {
-    let job = app.jobs.0.get_mut(key);
+    let job = app.jobs.all.get_mut(key);
     let Some(job) = job.filter(|job| job.turn == turn) else {
         return;
     };
@@ -267,7 +303,11 @@ fn receive(app: &mut App, key: &Key, turn: u32, event: Event, tx: &mut Tx) {
             job.keep(&line, |printed| &mut printed.out);
             job.line(ui::clean(&line));
         }
-        Event::Question(question) => job.question = Some(question),
+        Event::Question(question) => {
+            app.jobs.asked += 1;
+            job.question = Some((app.jobs.asked, question));
+        }
+        Event::Error(error) => job.error = Some(ui::clean(&error)),
         Event::Ended(end) => {
             job.end(end);
             let (is_done, run) = (job.state == State::Done, job.then.run);
@@ -286,14 +326,15 @@ fn receive(app: &mut App, key: &Key, turn: u32, event: Event, tx: &mut Tx) {
     }
 }
 
-fn answer(app: &mut App, yes: bool) {
-    let asking = app.jobs.asking().map(|(key, ..)| key.clone());
-    let Some(job) = asking.and_then(|key| app.jobs.0.get_mut(&key)) else {
+/// Answer the question with this `number`, if it still waits.
+fn answer(app: &mut App, number: u64, yes: bool) {
+    let is_it = |job: &&mut Job| job.question.as_ref().is_some_and(|(n, _)| *n == number);
+    let Some(job) = app.jobs.all.values_mut().find(is_it) else {
         return;
     };
-    if let (Some(question), Some(running)) = (job.question.take(), &job.running) {
+    if let (Some((_, question)), Some(running)) = (job.question.take(), &job.running) {
         job.refused = !yes;
-        job.recent.clear();
+        job.recent = Kept::default();
         running.answer(&question, yes);
     }
 }
@@ -309,12 +350,6 @@ fn build_step(line: &str) -> Option<(&str, &str)> {
 impl Job {
     fn step(&self) -> &Step {
         &self.steps[self.at]
-    }
-
-    /// Everything it printed.
-    fn log(&self) -> String {
-        let lines: Vec<&str> = self.log.iter().map(String::as_str).collect();
-        lines.join("\n")
     }
 
     /// How many steps are behind it.
@@ -334,45 +369,52 @@ impl Job {
     fn keep(&mut self, line: &str, part: fn(&mut Printed) -> &mut String) {
         if self.then.run.is_some() {
             let text = part(&mut self.printed);
-            text.push_str(line);
-            text.push('\n');
+            if text.len() + line.len() < MAX_ANSWER {
+                text.push_str(line);
+                text.push('\n');
+            } else {
+                self.printed.cut = true;
+            }
         }
     }
 
-    /// The command failed after it had done what was agreed to: `apply` with files that it
-    /// leaves alone.
+    /// It failed without an error of Dungeon after it had done what was agreed to: `apply`
+    /// with files that it leaves alone.
     fn did_something(&self) -> bool {
-        self.recent.iter().any(|line| line.starts_with("[ok] "))
+        let printed = self.recent.text();
+        self.state == State::Failed(Problem::Silent)
+            && printed.lines().any(|line| line.starts_with("[ok] "))
     }
 
     fn line(&mut self, line: String) {
         if let Some((at, of)) = build_step(&line) {
             self.progress = format!("Building the system image: step {at} of {of}");
         } else if !line.trim().is_empty() {
-            self.progress = line.trim().to_owned();
+            // There is room for one line of a window.
+            self.progress = line.trim().chars().take(400).collect();
         }
-        if build_step(&line).is_none() && self.recent.len() < MAX_LINES {
+        if build_step(&line).is_none() {
             self.recent.push(line.clone());
         }
-        if self.log.len() == MAX_LINES {
-            self.log.pop_front();
-        }
-        self.log.push_back(line);
+        self.log.push(line);
     }
 
     fn end(&mut self, end: End) {
         self.running = None;
         self.question = None;
-        let problem = || end.problem(&self.recent.join("\n"));
+        let problem = || end.failure(self.error.as_deref(), &self.recent.text());
         self.state = match (end.success(), self.refused) {
             (true, false) => State::Done,
-            (true, true) => State::Refused(self.recent.join("\n").trim().to_owned()),
+            (true, true) => State::Refused(String::new()),
             (false, true) => match problem() {
                 Problem::Said(text) => State::Refused(text),
+                Problem::Silent => State::Refused(String::new()),
                 other => State::Failed(other),
             },
             (false, false) => State::Failed(problem()),
         };
+        // What it left alone was said before it asked.
+        self.details |= self.did_something();
     }
 }
 
@@ -397,13 +439,23 @@ pub fn panel(app: &App, k: &Kit, about: &str) -> Option<El> {
             .child(steps(k, job).py(TIGHT))
             .action(again.build(k).key("job-again"))
     };
+    // What it printed is not Dungeon's word: it can come from an agent or a build.
+    let with_output = |mut callout: Callout| {
+        if !job.recent.is_empty() || job.details {
+            callout = callout.child(output(k, job));
+        }
+        if job.log != job.recent && !job.log.is_empty() {
+            callout = callout.action(details(k, job, about));
+        }
+        callout
+    };
     let ended = |callout: Callout| callout.wrap_anywhere().on_close(close).build(k);
     let panel = match &job.state {
         State::Working => working(k, job, about),
         State::Done => {
             let mut callout = Callout::success().title(ui::line(&job.done));
-            if job.then.tells {
-                callout = callout.description(job.recent.join("\n").trim());
+            if job.then.tells && !job.recent.is_empty() {
+                callout = callout.child(output(k, job));
             }
             if let Some(next) = &job.next {
                 let (args, folder) = (next.args.clone(), next.folder.clone());
@@ -417,29 +469,24 @@ pub fn panel(app: &App, k: &Kit, about: &str) -> Option<El> {
             ended(callout).role("status")
         }
         State::Refused(said) => {
-            let callout = Callout::neutral().title("You said no");
-            ended(stopped(callout.description(ui::clean(said)))).role("status")
+            let mut callout = Callout::neutral().title("You said no");
+            if !said.is_empty() {
+                callout = callout.description(said.as_str());
+            }
+            ended(with_output(stopped(callout))).role("status")
         }
         State::Failed(problem) => {
             let doing = lower(&job.step().doing);
-            let said = matches!(problem, Problem::Said(_));
-            let (callout, title, told) = if said && job.did_something() {
+            let (callout, title, told) = if job.did_something() {
                 let title = format!("This worked only in part: {doing}");
-                (Callout::warning(), title, job.log())
+                let told = "Dungeon left something as it was. The output says what.".into();
+                (Callout::warning(), title, told)
             } else {
                 let title = format!("This did not work: {doing}");
                 (Callout::danger(), title, told(problem))
             };
-            let told = ending(told.trim());
             let callout = callout.title(ui::line(&title)).role("alert");
-            let mut callout = stopped(callout.description(ui::clean(&told)));
-            if job.log.len() > told.lines().count() {
-                callout = callout.action(details(k, job, about));
-                if job.details {
-                    callout = callout.child(log(k, job));
-                }
-            }
-            ended(callout)
+            ended(with_output(stopped(callout.description(ui::clean(&told)))))
         }
     };
     Some(panel.key("job"))
@@ -489,25 +536,15 @@ fn lower(text: &str) -> String {
     first.chain(letters).collect()
 }
 
-/// The last lines: an installer can fail with pages of output, which the details have.
-fn ending(text: &str) -> String {
-    const MOST: usize = 8;
-    let lines = text.lines().filter(|line| !line.trim().is_empty());
-    let lines: Vec<&str> = lines.collect();
-    match lines.len().checked_sub(MOST) {
-        None | Some(0) => text.to_owned(),
-        Some(left_out) => format!("\u{2026}\n{}", lines[left_out..].join("\n")),
-    }
-}
-
 /// Why a command failed, for the user.
 pub fn told(problem: &Problem) -> String {
     match problem {
         Problem::Said(text) => text.clone(),
-        Problem::NoConnection(text) => format!(
-            "The connection to the other computer failed. If this had started there, it may \
-             still go on.\n{text}"
-        ),
+        Problem::NoConnection(text) => {
+            let told = "The connection to the other computer failed. If this had started there, \
+                        it may still go on.";
+            format!("{told}\n{text}").trim_end().to_owned()
+        }
         other => crate::screens::computers::explain(other).1,
     }
 }
@@ -538,7 +575,7 @@ fn working(k: &Kit, job: &Job, about: &str) -> El {
         panel = panel.child(steps(k, job));
     }
     if job.details {
-        panel = panel.child(log(k, job));
+        panel = panel.child(log(k, &job.log));
     }
     panel
 }
@@ -554,26 +591,56 @@ fn details(k: &Kit, job: &Job, about: &str) -> El {
     let details = details.on_press(move |app: &mut App| {
         let computer = app.computers.chosen().cloned();
         let key = computer.map(|computer| (computer, name.clone()));
-        if let Some(job) = key.and_then(|key| app.jobs.0.get_mut(&key)) {
+        if let Some(job) = key.and_then(|key| app.jobs.all.get_mut(&key)) {
             job.details = !job.details;
         }
     });
     details.build(k).key("job-details")
 }
 
-fn log(k: &Kit, job: &Job) -> El {
-    ui::printed(k, "job-log", text(job.log()), 180.0, true)
+fn log(k: &Kit, lines: &Kept) -> El {
+    ui::printed(k, "job-log", text(lines.text()), 180.0, true)
 }
 
-/// Dungeon's question, above every screen. One at a time.
-pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
-    let Some(((computer, _), job, question)) = app.jobs.asking() else {
+/// What a command printed that has ended: since the last answer, or all of it. It shows the
+/// end first, which has the last error.
+fn output(k: &Kit, job: &Job) -> El {
+    let (title, lines) = match job.details {
+        true => ("All output", &job.log),
+        false => ("Output", &job.recent),
+    };
+    let title = text(title).font(k.ty.small).color(k.c.text_muted);
+    let lines = ui::printed(k, "job-log", text(lines.text()), 180.0, true);
+    col()
+        .w_full()
+        .gap(TIGHT)
+        .py(TIGHT)
+        .child(title)
+        .child(lines)
+}
+
+/// Dungeon's question `id`, which [`App::asks`] has chosen, above every screen.
+pub fn dialog(app: &App, k: &Kit, id: &str, layer: &mut Vec<El>) {
+    let Some(number) = app.jobs.asking() else {
         return;
     };
-    let mut about = job.recent.join("\n").trim().to_owned();
-    if app.computers.chosen() != Some(computer) {
-        about = format!("On {computer}:\n{about}");
-    }
+    let mut jobs = app.jobs.all.iter();
+    let asking = jobs.find_map(|(key, job)| {
+        let (n, question) = job.question.as_ref()?;
+        (*n == number).then_some((key, job, question))
+    });
+    let Some(((computer, dungeon), job, question)) = asking else {
+        return;
+    };
+    let computer = match computer {
+        Computer::Here => "this computer".into(),
+        other => other.to_string(),
+    };
+    let place = match dungeon.as_str() {
+        GENERAL => format!("On {computer}"),
+        name => format!("Dungeon \u{201c}{name}\u{201d} on {computer}"),
+    };
+    let mut about = job.recent.text();
     let action = match &question.action {
         Some(action) => ui::sentence(&ui::line(action)),
         // Only without an action: it says what to type.
@@ -582,19 +649,25 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
             "Yes".into()
         }
     };
+    let left_out = job.recent.left_out();
+    let cut = format!(
+        "This is too long to show all of it: {} missing below.",
+        match left_out {
+            1 => "1 line is".into(),
+            _ => format!("{left_out} lines are"),
+        }
+    );
     let ask = ui::Ask {
+        id,
         title: &job.step().asks,
+        place: Some(&place),
         about: &about,
+        cut: (left_out > 0).then_some(cut.as_str()),
         action: &action,
         refuse: "Cancel",
         danger: question.kind == Kind::Loss,
     };
-    ask.build(
-        k,
-        layer,
-        |app, _| answer(app, true),
-        |app, _| answer(app, false),
-    );
+    ask.build(k, layer, move |app, yes, _| answer(app, number, yes));
 }
 
 #[cfg(test)]
@@ -602,6 +675,7 @@ mod tests {
     use super::*;
     use crate::app::testing::{app, runtime, says, settle};
     use crate::fake::{Fake, Reply};
+    use crate::screens::Screen;
 
     fn task(about: &str) -> Task {
         Task {
@@ -616,7 +690,10 @@ mod tests {
     fn lines(lines: &[&str]) -> Vec<Reply> {
         lines
             .iter()
-            .map(|line| Reply::Line((*line).into()))
+            .map(|line| match line.strip_prefix("dungeon: ") {
+                Some(error) => Reply::Error(error.into()),
+                None => Reply::Line((*line).into()),
+            })
             .collect()
     }
 
@@ -749,29 +826,128 @@ mod tests {
     }
 
     #[test]
-    fn a_long_error_is_cut_and_the_details_have_all_of_it() {
-        let output: Vec<String> = (1..=30).map(|at| format!("npm line {at}.")).collect();
-        let output: Vec<&str> = output.iter().map(String::as_str).collect();
-        let mut script = lines(&["Installing claude ..."]);
-        script.extend(lines(&output));
-        script.extend(lines(&["dungeon: it failed"]));
-        let cut = Fake::new().on("reload", lines(&output), 1);
-        let mut first = runtime(app(cut));
-        first.update(|app, tx| start(app, task("work"), tx));
-        settle(&mut first);
-        let shown = says(&first);
+    fn only_dungeons_own_error_is_the_reason_and_the_rest_is_output() {
+        // An agent's installer can print what Dungeon prints.
+        let faked = Reply::Line("dungeon: run this as root".into());
+        let script = vec![faked, Reply::Error("npm failed".into())];
+        let mut told = runtime(app(Fake::new().on("reload", script, 1)));
+        told.update(|app, tx| start(app, task("work"), tx));
+        settle(&mut told);
+        let shown = says(&told);
         assert!(
-            shown.contains("npm line 30.") && !shown.contains("npm line 20."),
+            shown.contains("| Npm failed | Output | dungeon: run this as root"),
             "{shown}"
         );
 
-        let mut second = runtime(app(Fake::new().on("reload", script, 1)));
-        second.update(|app, tx| start(app, task("work"), tx));
-        settle(&mut second);
-        assert!(!says(&second).contains("npm line 1."));
-        second.click("job-details");
-        settle(&mut second);
-        assert!(says(&second).contains("npm line 1."));
+        let output: Vec<String> = (1..=90).map(|at| format!("npm line {at}.")).collect();
+        let output: Vec<Reply> = output.into_iter().map(Reply::Line).collect();
+        let mut silent = runtime(app(Fake::new().on("reload", output, 1)));
+        silent.update(|app, tx| start(app, task("work"), tx));
+        settle(&mut silent);
+        let shown = says(&silent);
+        for words in ["Dungeon did not say why", "npm line 1.", "npm line 90."] {
+            assert!(shown.contains(words), "{words}: {shown}");
+        }
+    }
+
+    /// Whose question shows.
+    fn place(runtime: &rune::Runtime<App>) -> Option<String> {
+        let elements = runtime.elements();
+        let mut shown = elements.iter().filter(|element| !element.exiting);
+        let place = shown.find(|element| element.key.as_deref() == Some("question-place"))?;
+        place.text.clone()
+    }
+
+    #[test]
+    fn a_question_stays_until_its_own_answer_and_a_yes_needs_a_look() {
+        let mut runtime = runtime(app(two_questions()));
+        let of_scratch = Some("Dungeon \u{201c}scratch\u{201d} on this computer".to_owned());
+        let of_new = Some("Dungeon \u{201c}new\u{201d} on this computer".to_owned());
+        runtime.update(|app, tx| start(app, task("scratch"), tx));
+        settle(&mut runtime);
+        assert_eq!(place(&runtime), of_scratch);
+        // One that comes before it in the alphabet.
+        runtime.update(|app, tx| start(app, task("new"), tx));
+        settle(&mut runtime);
+        assert_eq!(place(&runtime), of_scratch);
+        runtime.click("question-agree");
+        runtime.frame(0.05);
+        runtime.frame(0.05);
+        // The next one, where the user may still be pressing.
+        assert_eq!(place(&runtime), of_new);
+        let asked = |app: &App| of(app, "new").unwrap().question.as_ref().unwrap().0;
+        let number = asked(&runtime.state);
+        runtime.click("question-agree");
+        runtime.frame(0.05);
+        runtime.update(|_, tx| tx.focus("question-agree", true));
+        runtime.key(rune::Key::Enter.into());
+        runtime.frame(0.05);
+        assert_eq!(asked(&runtime.state), number);
+        // What was meant for the one before does nothing either way.
+        let now = 1e9;
+        assert!(!runtime.state.may_answer("question-1", true, now));
+        assert!(!runtime.state.may_answer("question-1", false, now));
+        runtime.update(|app, _| answer(app, 1, true));
+        assert_eq!(asked(&runtime.state), number);
+        settle(&mut runtime);
+        runtime.click("question-agree");
+        settle(&mut runtime);
+        // The second of "scratch" is older than the second of "new".
+        assert_eq!(place(&runtime), of_scratch);
+        let focus = crate::app::testing::key_of_focus(&runtime);
+        assert_eq!(focus.as_deref(), Some("question-refuse"));
+        // Its command ends, so nobody waits for the answer.
+        runtime.update(|app, tx| {
+            let key = (Computer::Here, "scratch".to_owned());
+            let end = End {
+                code: Some(1),
+                remote: false,
+            };
+            receive(app, &key, 1, Event::Ended(end), tx);
+        });
+        settle(&mut runtime);
+        assert_eq!(place(&runtime), of_new);
+    }
+
+    #[test]
+    fn a_long_explanation_keeps_both_ends_and_says_what_is_missing() {
+        let mut runtime = runtime(app(two_questions()));
+        runtime.update(|app, tx| {
+            start(app, task("work"), tx);
+            let key = (Computer::Here, "work".to_owned());
+            for at in 0..30_000 {
+                receive(app, &key, 1, Event::Line(format!("file {at}")), tx);
+            }
+        });
+        settle(&mut runtime);
+        let shown = says(&runtime);
+        for words in [
+            "memory  4g -> 8g",
+            "file 29999",
+            "lines not shown \u{2026}",
+            "This is too long to show all of it",
+        ] {
+            assert!(shown.contains(words), "{words}");
+        }
+    }
+
+    #[test]
+    fn a_failure_without_a_page_is_shown_with_the_others() {
+        let fails = lines(&["dungeon: the volume is in use"]);
+        let mut runtime = runtime(app(Fake::new().on("reload", fails, 1)));
+        runtime.update(|app, tx| {
+            start(app, task("gone"), tx);
+            start(app, task("scratch"), tx);
+        });
+        for screen in [Screen::Dungeons, Screen::Create] {
+            crate::app::testing::show(&mut runtime, screen);
+            let shown = says(&runtime);
+            // That of "scratch" is on its page.
+            assert_eq!(shown.matches("The volume is in use").count(), 1, "{shown}");
+        }
+        runtime.update(|app, _| close(app, "gone"));
+        settle(&mut runtime);
+        assert!(!says(&runtime).contains("The volume is in use"));
     }
 
     #[test]
@@ -788,7 +964,7 @@ mod tests {
             crate::fake::show(app, Fake::new());
         });
         settle(&mut runtime);
-        assert!(says(&runtime).contains("On This computer"));
+        assert!(says(&runtime).contains("Dungeon \u{201c}work\u{201d} on this computer"));
         runtime.click("question-agree");
         settle(&mut runtime);
         assert_eq!(first.count("--dungeon=work two"), 1);
