@@ -169,7 +169,7 @@ fn opencode(opencode: &OpenCode) -> Option<String> {
     Some(text)
 }
 
-pub fn view(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool) -> Vec<El> {
+pub fn view(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool) -> El {
     let name = dungeon.name.as_str();
     let reading = matches!(app.dungeons.page.checked, Some(Shown::Reading));
     let check = act(k, name, "Check", Look::Plain, reading, |app, name, _| {
@@ -223,7 +223,7 @@ pub fn view(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool) -> Vec<El> {
         about,
         delete.key("delete"),
     ));
-    rows
+    ui::section(k, "", rows)
 }
 
 fn known(k: &Kit, facts: &Facts, value: impl Fn(&str, &str, &str, &str) -> El) -> Vec<El> {

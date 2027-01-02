@@ -106,6 +106,11 @@ pub const VERSIONS: &str = concat!(
   ]}"#
 );
 
+/// `usage --json`, which says nothing else the second time: there is no chart of it.
+pub const USAGE: &str = r#"{"format":1,"time":1798856971.5,"computer":{"processors":8,"memory":33554432000},
+  "dungeons":[{"name":"work","state":"running","cpu_seconds":812.5,"memory":1400000000,"processes":42,
+    "disk":null,"error":null}]}"#;
+
 /// What a pretended command does next.
 #[derive(Clone)]
 pub enum Reply {
@@ -139,6 +144,7 @@ impl Fake {
                 ("--dungeon=scratch status --json", Ok(STATUS_STOPPED.into())),
                 ("config --json", Ok(CONFIG.into())),
                 ("update --check --json", Ok(VERSIONS.into())),
+                ("usage --json", Ok(USAGE.into())),
             ]),
             ran: Mutex::default(),
         }

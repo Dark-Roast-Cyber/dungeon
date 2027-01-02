@@ -1,5 +1,7 @@
-//! Colors and sizes. Calm greys with one green for what is chosen or runs; red and amber
-//! only for what is wrong or waits. Every color has words beside it.
+//! Colors and sizes. Greys, and the blue of the icon for the one thing to press, what is chosen
+//! and the charts. Green runs, amber waits, red is wrong, and each has words beside it. Lists
+//! are rows on the page with a line between them, not boxes: only what was printed, what is
+//! typed and what needs an answer has an edge around it.
 
 use rune::{Color, hex};
 use rune_kit::{CheckboxColors, Kit, PaletteSeed, glyphs};
@@ -11,7 +13,7 @@ pub const HAIR: f32 = 2.0;
 pub const TIGHT: f32 = 4.0;
 /// Between neighbours: buttons, a dot and its word, a heading and its card.
 pub const NEAR: f32 = 8.0;
-/// Inside a card.
+/// Inside a box.
 pub const INSET: f32 = 14.0;
 /// Between the parts of a page or a dialog.
 pub const GAP: f32 = 16.0;
@@ -19,33 +21,54 @@ pub const GAP: f32 = 16.0;
 pub const EDGE: f32 = 24.0;
 
 /// The widest a page gets, for reading.
-pub const READABLE: f32 = 720.0;
+pub const READABLE: f32 = 760.0;
 /// A field in a row, with its button.
 pub const FIELD: f32 = 320.0;
-/// The lowest row of a card, before text scaling.
-pub const ROW: f32 = 56.0;
+/// The lowest row of a list, before text scaling.
+pub const ROW: f32 = 48.0;
 pub const SIDEBAR_ROW: f32 = 32.0;
 
 pub fn kit(dark: bool) -> Kit {
     let mut kit = Kit::from_palette(if dark {
         PaletteSeed {
-            bg: color("#18191a"),
-            fg: color("#ececea"),
-            accent: color("#4fb286"),
+            bg: color("#14181a"),
+            fg: color("#e8ecec"),
+            accent: color("#5fd3e6"),
         }
     } else {
         PaletteSeed {
             bg: color("#ffffff"),
-            fg: color("#1d1f1e"),
-            accent: color("#1f7a54"),
+            fg: color("#16211f"),
+            accent: color("#0f6c80"),
         }
     });
     // The derived ones are hard to read at small sizes.
-    kit.c.text_muted = color(if dark { "#b4b6b4" } else { "#565a58" });
-    kit.c.text_faint = color(if dark { "#969996" } else { "#6b6f6d" });
+    kit.c.text_muted = color(if dark { "#aeb7b9" } else { "#4f5a5d" });
+    kit.c.text_faint = color(if dark { "#8f9a9d" } else { "#657175" });
+    // The derived ones are as blue as the accent.
+    (kit.c.layer_01, kit.c.bg_deep) = if dark {
+        (color("#1b2022"), color("#101315"))
+    } else {
+        (color("#f6f7f7"), color("#f6f7f7"))
+    };
+    (kit.c.border_weak, kit.c.border_base) = if dark {
+        (color("#2a3134"), color("#353e41"))
+    } else {
+        (color("#e4e8e8"), color("#d3d9da"))
+    };
     // Flat: the derived sheen on buttons looks dirty on white.
     kit.c.depth_top = Color::TRANSPARENT;
     kit.c.depth_bottom = Color::TRANSPARENT;
+    // The main button, in the two colors of the icon.
+    (kit.c.bg_contrast, kit.c.text_contrast) = if dark {
+        (color("#5fd3e6"), color("#0c2229"))
+    } else {
+        (color("#16303a"), Color::WHITE)
+    };
+    // A notice is told by its icon and its title, so its box can stay quiet.
+    for tone in [&mut kit.c.warning, &mut kit.c.danger, &mut kit.c.success] {
+        (tone.bg, tone.border) = (kit.c.layer_01, kit.c.border_base);
+    }
     // The derived ones make a switch look black, and a ticked box look empty.
     (kit.c.knob, kit.c.knob_on) = (Color::WHITE, Color::WHITE);
     kit.metrics.checkbox = Some(CheckboxColors {

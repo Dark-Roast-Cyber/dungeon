@@ -11,6 +11,7 @@ pub mod updates;
 
 use rune::El;
 use rune_kit::Kit;
+use rune_kit::shell::Toolbar;
 
 use crate::app::App;
 #[cfg(feature = "tooling")]
@@ -55,6 +56,14 @@ impl Screen {
         }
     }
 
+    /// What is beside the title: how it is, and what can be done with all of it.
+    pub fn toolbar(self, app: &App, k: &Kit, toolbar: Toolbar) -> Toolbar {
+        match self {
+            Self::Dungeons => dungeons::toolbar(app, k, toolbar),
+            _ => toolbar,
+        }
+    }
+
     /// Dialogs and menus go on `layer`.
     pub fn view(self, app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         match self {
@@ -73,7 +82,10 @@ type Scene = (&'static str, fn(&mut App));
 /// States to take pictures of, with `--scene NAME`. Each starts with `fake::show`.
 #[cfg(feature = "tooling")]
 pub const SCENES: &[Scene] = &[
-    ("dungeons", |app| fake::show(app, Fake::new())),
+    ("dungeons", |app| {
+        dungeons::scene(app, dungeons::Scene::Usual)
+    }),
+    ("dungeon", |app| dungeons::scene(app, dungeons::Scene::Calm)),
     ("dungeons-error", |app| {
         fake::show(app, Fake::new());
         app.dungeons.selected = Some("broken".into());

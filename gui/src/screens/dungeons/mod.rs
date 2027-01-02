@@ -1,10 +1,11 @@
-//! Your dungeons: their rows in the sidebar, and the page of the chosen one. What people do
-//! daily is on top, and the rest in sections that open:
+//! Your dungeons: their rows in the sidebar, and the page of the chosen one, which has a tab for
+//! each thing people come for:
 //!
 //! | To change | Look in |
 //! | --- | --- |
 //! | What is known about the dungeon, and when it is read | `facts.rs` |
 //! | Shared folders, safe copies, opening an agent or a shell | `folders.rs` |
+//! | Charts of what it uses | `usage.rs` |
 //! | Signing in and installing agents | `agents.rs` |
 //! | Desktop apps and other computers | `connect.rs` |
 //! | SSH, limits, checks, deleting | `details.rs` |
@@ -15,18 +16,19 @@ mod connect;
 mod details;
 mod facts;
 mod folders;
+mod usage;
 
 use std::rc::Rc;
 
-use rune::{El, Tx, col, el, row, text};
-use rune_kit::shell::{RowStatus, SidebarRow};
-use rune_kit::{Callout, Collapsible, Kit};
+use rune::{El, Tx, col, row, text};
+use rune_kit::shell::{RowStatus, SidebarRow, Toolbar};
+use rune_kit::{Callout, Kit, SegmentedControl, SegmentedLook};
 
 use crate::app::App;
 use crate::cli::Problem;
 use crate::dungeon::Dungeon;
-use crate::job::{self, Task, Then};
-use crate::look::{HAIR, INSET, NEAR, ROW, SIDEBAR_ROW};
+use crate::job::{self, Task};
+use crate::look::{EDGE, HAIR, INSET, NEAR, SIDEBAR_ROW};
 use crate::screens::Screen;
 use crate::ui::{self, Confirm, Look, Output};
 
@@ -37,6 +39,7 @@ pub struct State {
     /// The agent to open, when there are several.
     pub agent: Option<String>,
     page: Page,
+    usage: usage::State,
     /// Counts what was asked about dungeons.
     turn: u32,
 }
@@ -46,10 +49,7 @@ pub struct State {
 struct Page {
     name: String,
     reading: facts::Reading,
-    /// The sections that are open.
-    open: Vec<Place>,
-    /// Where the last command was started, and its progress is shown.
-    place: Option<Place>,
+    tab: Tab,
     /// The folder whose menu is open, by [`folders::id`]: the list can change below it.
     menu: Option<String>,
     form: folders::Form,
@@ -61,13 +61,21 @@ struct Page {
 }
 
 /// A part of the page.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Place {
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Tab {
+    #[default]
     Work,
     Agents,
     Connect,
     Details,
 }
+
+const TABS: [(Tab, &str); 4] = [
+    (Tab::Work, "Folders"),
+    (Tab::Agents, "Agents"),
+    (Tab::Connect, "Connect"),
+    (Tab::Details, "Details"),
+];
 
 /// Text of a command that only reads.
 enum Shown {
@@ -118,8 +126,12 @@ pub fn list_read(app: &mut App) {
         return;
     };
     let page = &app.dungeons.page;
+    let running = dungeon.is_running().then(|| dungeon.name.clone());
     if page.name != dungeon.name || page.reading.is_old(dungeon) {
         load(app);
+    }
+    if let Some(name) = running {
+        usage::read(app, &name);
     }
 }
 
@@ -174,26 +186,15 @@ fn task(name: &str, args: &[&str], verb: [&str; 3]) -> Task {
     }
 }
 
-/// Start `task`, with its progress in `place`.
-fn run(app: &mut App, place: Place, task: Task, tx: &mut Tx) {
-    app.dungeons.page.place = Some(place);
-    job::start(app, task, tx);
-}
-
-fn run_then(app: &mut App, place: Place, task: Task, then: Then, tx: &mut Tx) {
-    app.dungeons.page.place = Some(place);
-    job::start_then(app, task, then, tx);
-}
-
 fn start(app: &mut App, name: &str, tx: &mut Tx) {
     let task = task(name, &["start"], ["Start", "Starting", "Started"]);
-    run(app, Place::Work, task, tx);
+    job::start(app, task, tx);
 }
 
 pub fn restart(app: &mut App, name: &str, tx: &mut Tx) {
     let verb = ["Restart", "Restarting", "Restarted"];
     let task = task(name, &["reload"], verb);
-    run(app, Place::Work, task, tx);
+    job::start(app, task, tx);
 }
 
 /// Dungeon asks only when agents are kept running without a window, so this does.
@@ -209,7 +210,7 @@ fn stop(app: &mut App, name: &str, _: &mut Tx) {
         action: "Stop".into(),
         refuse: "Cancel",
         run: Rc::new(move |app, tx| {
-            run(app, Place::Work, task.clone(), tx);
+            job::start(app, task.clone(), tx);
         }),
     });
 }
@@ -218,7 +219,7 @@ fn stop(app: &mut App, name: &str, _: &mut Tx) {
 fn delete(app: &mut App, name: &str, tx: &mut Tx) {
     let verb = ["Delete", "Deleting", "Deleted"];
     let task = task(name, &["destroy"], verb);
-    run(app, Place::Details, task, tx);
+    job::start(app, task, tx);
 }
 
 /// What works in it now, on one line.
@@ -276,7 +277,6 @@ fn detail(app: &App, k: &Kit, dungeon: &Dungeon, mut parts: Vec<El>, layer: &mut
     let name = dungeon.name.as_str();
     let busy = job::is_working(app, name);
     let page = &app.dungeons.page;
-    parts.push(head(k, dungeon, busy));
     if let Some(problem) = &app.unreadable {
         let (title, about) = super::computers::explain(problem);
         let about = format!("{about}\nWhat you see here may be out of date.");
@@ -285,12 +285,7 @@ fn detail(app: &App, k: &Kit, dungeon: &Dungeon, mut parts: Vec<El>, layer: &mut
         let again = again.build(k).key("try-again");
         parts.push(ui::banner(k, title, &about, [again]).key("unreadable"));
     }
-    // A command's progress is where it was started, if that can be seen.
-    let place = page.place.filter(|place| page.open.contains(place));
-    let mut panel = job::panel(app, k, name);
-    if place.is_none() {
-        parts.extend(panel.take());
-    }
+    parts.extend(job::panel(app, k, name));
     if let Some(error) = &dungeon.error {
         let title = "Dungeon cannot use this one";
         parts.push(ui::banner(k, title, error, []).key("dungeon-error"));
@@ -301,84 +296,59 @@ fn detail(app: &App, k: &Kit, dungeon: &Dungeon, mut parts: Vec<El>, layer: &mut
     }
     // Without a state, every command would only repeat the error.
     if dungeon.state.is_some() {
-        parts.push(folders::view(app, k, dungeon, busy, layer));
-        let sections: [(Place, &str, String, Rows); 3] = [
-            (
-                Place::Agents,
-                "Agents",
-                agents::summary(app, dungeon),
-                agents::view,
-            ),
-            (
-                Place::Connect,
-                "Use it in other apps",
-                connect::summary(app, dungeon).into(),
-                connect::view,
-            ),
-            (
-                Place::Details,
-                "Details",
-                "Checks, settings, SSH and limits".into(),
-                details::view,
-            ),
-        ];
-        let mut folds = col().w_full().gap(NEAR);
-        for (at, title, about, rows) in sections {
-            let mut content = Vec::new();
-            if page.open.contains(&at) {
-                if place == Some(at) {
-                    content.extend(panel.take().map(|panel| ui::block([panel])));
-                }
-                content.extend(rows(app, k, dungeon, busy));
-            }
-            folds = folds.child(fold(k, at, title, &about, content));
-        }
-        parts.push(folds);
+        parts.push(match page.tab {
+            Tab::Work => col()
+                .w_full()
+                .gap(EDGE)
+                .child(folders::view(app, k, dungeon, busy, layer))
+                .children(usage::view(app, k, dungeon)),
+            Tab::Agents => agents::view(app, k, dungeon, busy),
+            Tab::Connect => connect::view(app, k, dungeon, busy),
+            Tab::Details => details::view(app, k, dungeon, busy),
+        });
     }
     parts.extend(details::less(app, k, dungeon));
-    ui::page(k, &format!("detail-{name}"), parts)
+    let key = format!("detail-{name}-{:?}", page.tab);
+    let content = ui::page(k, &key, parts);
+    if dungeon.state.is_none() {
+        return content;
+    }
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(tabs(k, page.tab))
+        .child(content)
 }
 
-type Rows = fn(&App, &Kit, &Dungeon, bool) -> Vec<El>;
-
-/// A card that opens to show `rows`. Without any it is closed.
-fn fold(k: &Kit, place: Place, title: &str, about: &str, rows: Vec<El>) -> El {
-    let key = format!("{place:?}").to_lowercase();
-    let (font, base) = (k.ty.ui_medium, k.c.text_base);
-    let (name, note) = (title.to_owned(), ui::note(k, about).truncate());
-    let words = move |_, _| {
-        let name = text(name).font(font).color(base).truncate();
-        // The header has an empty part that grows too, and would take half.
-        let words = col().grow(1000.0).min_w(0.0).gap(HAIR);
-        words.child(name).child(note)
+fn tabs(k: &Kit, chosen: Tab) -> El {
+    let names = TABS.map(|(_, name)| name);
+    let at = TABS.iter().position(|(tab, _)| *tab == chosen);
+    let look = SegmentedLook {
+        track_fill: rune::Color::TRANSPARENT,
+        indicator_fill: k.c.hover,
+        ..SegmentedLook::flat(k)
     };
-    let (head, content) = Collapsible::new(title, !rows.is_empty())
-        .key(key.clone())
-        .title_with(words)
-        .arrow_always()
-        .arrow_end()
-        .grow_header()
-        .radius(k.radius.lg)
-        .focus_ring_inset()
-        .on_toggle(move |app: &mut App| {
-            let open = &mut app.dungeons.page.open;
-            match open.iter().position(|at| *at == place) {
-                Some(at) => drop(open.remove(at)),
-                None => open.push(place),
-            }
-        })
-        .child(el().w_full().h(1.0).fill(k.c.border_weak).a11y_hidden())
-        .child(ui::rows(k, rows))
-        .build_parts(k);
-    let head = head.px(INSET).min_h(k.text_size(ROW));
-    col()
-        .key(key)
+    let mut tabs = SegmentedControl::new(&names, at)
+        .key("tabs")
+        .fit()
+        .scrolls(false)
+        .look(look);
+    for (at, (tab, _)) in TABS.iter().enumerate() {
+        tabs = tabs.segment_key(at, format!("{tab:?}").to_lowercase());
+    }
+    let tabs =
+        tabs.label("About this dungeon")
+            .as_tabs()
+            .on_pick(|app: &mut App, at, _: &mut Tx| {
+                app.dungeons.page.tab = TABS[at].0;
+            });
+    // The words start where the page does.
+    row()
         .w_full()
-        .radius(k.radius.lg)
-        .fill(k.c.layer_01)
-        .border(1.0, k.c.border_weak)
-        .child(head)
-        .children(content)
+        .px(EDGE - INSET)
+        .pt(NEAR)
+        .child(tabs.build(k))
 }
 
 /// Changes that wait for a restart, and what a restart would stop.
@@ -389,50 +359,60 @@ fn waiting(app: &App, k: &Kit, dungeon: &Dungeon) -> El {
         .iter()
         .map(|change| format!("• {}\n", ui::line(change)))
         .collect();
-    about.push_str("They apply once you restart it. Logins, sessions and files are kept.");
+    about.push_str("Logins, sessions and files are kept.");
     if let Some(running) = running(app, dungeon) {
         about.push_str(&format!("\nA restart stops: {running}"));
     }
     let restart = act(k, &dungeon.name, "Restart", Look::Plain, false, restart);
     Callout::warning()
-        .title("Changes are waiting for a restart")
+        .title("Restart it to apply your changes")
         .description(about)
         .wrap_anywhere()
-        .action(restart)
+        .trailing(restart)
         .build(k)
         .key("waiting")
 }
 
-fn head(k: &Kit, dungeon: &Dungeon, busy: bool) -> El {
+/// How the chosen dungeon is, and starting and stopping it.
+pub fn toolbar(app: &App, k: &Kit, toolbar: Toolbar) -> Toolbar {
+    let Some(dungeon) = selected(app).filter(|_| app.cli.is_some()) else {
+        return toolbar;
+    };
     let name = dungeon.name.as_str();
+    let busy = job::is_working(app, name);
     let status = text(ui::line(&dungeon.status())).font(k.ty.ui);
-    let words = row()
-        .grow(1.0)
+    let status = row()
         .min_w(0.0)
-        .gap(crate::look::TIGHT)
+        .pl(NEAR)
+        .gap(HAIR)
         .center_y()
         .child(ui::dot(k, dungeon))
         .child(status.color(k.c.text_muted).truncate().key("status"));
-    let head = row().w_full().gap(NEAR).center_y().child(words);
+    let toolbar = toolbar.leading(status);
+    let stop = || act(k, name, "Stop", Look::Plain, busy, stop);
     if dungeon.state.is_none() {
-        head
+        toolbar
     } else if dungeon.is_running() {
-        let stop = act(k, name, "Stop", Look::Plain, busy, stop);
+        // With changes that wait, the button is beside them.
         if dungeon.needs_restart() {
-            return head.child(stop);
+            return toolbar.trailing(stop());
         }
         let restart = act(k, name, "Restart", Look::Plain, busy, restart);
-        head.child(restart).child(stop)
+        let both = row().gap(NEAR).child(restart).child(stop());
+        toolbar.trailing(both)
     } else if dungeon.needs_restart() {
-        // Dungeon starts it only together with its changes: the button is beside them.
-        head
+        // Dungeon starts it only together with its changes.
+        toolbar
     } else {
-        head.child(act(k, name, "Start", Look::Plain, busy, start))
+        toolbar.trailing(act(k, name, "Start", Look::Main, busy, start))
     }
 }
 
 #[cfg(feature = "tooling")]
 pub enum Scene {
+    Usual,
+    /// As most are: nothing waits.
+    Calm,
     Working,
     Question,
     /// More than is kept of it.
@@ -473,6 +453,7 @@ pub fn scene(app: &mut App, scene: Scene) {
     );
     let quiet = || Fake::new().lists(Ok(&calm.0)).answers(WORK, &calm.1);
     let fake = match scene {
+        Scene::Usual => Fake::new(),
         Scene::Working => Fake::new().on(
             "reload",
             vec![
@@ -560,7 +541,7 @@ pub fn scene(app: &mut App, scene: Scene) {
             quiet().on("connect", lines, 0)
         }
         Scene::Details => quiet().answers("doctor", CHECKED),
-        Scene::Menu | Scene::Share | Scene::Agents | Scene::Stopped => quiet(),
+        Scene::Calm | Scene::Menu | Scene::Share | Scene::Agents | Scene::Stopped => quiet(),
     };
     show(app, fake);
     let name = match scene {
@@ -569,24 +550,26 @@ pub fn scene(app: &mut App, scene: Scene) {
     };
     app.dungeons.selected = Some(name.into());
     load(app);
+    usage::scene(app, "work");
     let tx = &mut Tx::default();
     let page = &mut app.dungeons.page;
     match scene {
+        Scene::Usual | Scene::Calm => {}
         Scene::Question | Scene::LongQuestion => delete(app, name, tx),
         Scene::Elsewhere => delete(app, "play", tx),
         Scene::Working | Scene::Failed => restart(app, name, tx),
-        Scene::Older => page.open = vec![Place::Agents],
-        Scene::Wrong => page.open = vec![Place::Connect],
+        Scene::Older => page.tab = Tab::Agents,
+        Scene::Wrong => page.tab = Tab::Connect,
         Scene::Menu => page.menu = Some("live-app".into()),
         Scene::Share => page.form.open = true,
         Scene::Changes => folders::see_changes(app, name, "trial"),
-        Scene::Agents | Scene::Stopped => page.open = vec![Place::Agents],
+        Scene::Agents | Scene::Stopped => page.tab = Tab::Agents,
         Scene::Connect | Scene::ConnectRemote => {
-            page.open = vec![Place::Connect];
+            page.tab = Tab::Connect;
             connect::connect(app, name, matches!(scene, Scene::ConnectRemote), false, tx);
         }
         Scene::Details => {
-            page.open = vec![Place::Details];
+            page.tab = Tab::Details;
             details::check(app, name);
         }
     }
@@ -607,15 +590,20 @@ mod tests {
     /// The commands that change something.
     fn changes(runtime: &rune::Runtime<App>) -> Vec<String> {
         let ran = runtime.state.fake().ran();
-        let reads = ["list --json", "status --json", " diff ", " doctor"];
+        let reads = [
+            "list --json",
+            "status --json",
+            "usage --json",
+            " diff ",
+            " doctor",
+        ];
         ran.into_iter()
             .filter(|args| !reads.iter().any(|read| args.contains(read)))
             .collect()
     }
 
-    /// Open only one section.
-    fn open(runtime: &mut rune::Runtime<App>, place: Place) {
-        runtime.update(|app, _| app.dungeons.page.open = vec![place]);
+    fn open(runtime: &mut rune::Runtime<App>, tab: Tab) {
+        runtime.update(|app, _| app.dungeons.page.tab = tab);
         settle(runtime);
     }
 
@@ -697,7 +685,7 @@ mod tests {
     fn dungeon_asks_before_it_deletes_and_nothing_else_is_chosen_after() {
         let ask = vec![Reply::Ask(Kind::Loss, "delete it")];
         let mut runtime = runtime(app(Fake::new().on("destroy", ask, 0)));
-        open(&mut runtime, Place::Details);
+        open(&mut runtime, Tab::Details);
         press(&mut runtime, "delete");
         settle(&mut runtime);
         assert!(says(&runtime).contains("Delete work?"));
@@ -777,7 +765,7 @@ mod tests {
         assert!(runtime.find("waiting").is_some());
         runtime.click("open-0");
         assert_eq!(launched(&runtime).len(), 1);
-        open(&mut runtime, Place::Agents);
+        open(&mut runtime, Tab::Agents);
         for key in ["login-claude", "install-codex"] {
             assert!(runtime.find(key).is_some(), "{key}");
         }
@@ -983,7 +971,7 @@ mod tests {
     #[test]
     fn agents_are_signed_in_in_a_terminal_and_installed_here() {
         let mut runtime = runtime(app(Fake::new()));
-        open(&mut runtime, Place::Agents);
+        open(&mut runtime, Tab::Agents);
         let shown = says(&runtime);
         assert!(shown.contains("Version 2.1.358, not signed in"), "{shown}");
         press(&mut runtime, "login-claude");
@@ -1005,7 +993,7 @@ mod tests {
         let script = ["sh -c '", "  echo \"a  b\"", "'"];
         let replies = script.map(|line| Reply::Output(line.into()));
         let mut runtime = runtime(app(Fake::new().on("connect", replies.into(), 0)));
-        open(&mut runtime, Place::Connect);
+        open(&mut runtime, Tab::Connect);
         for key in [
             "connect-local",
             "guide-undo",
@@ -1032,7 +1020,7 @@ mod tests {
         // It fails when it finds one.
         let found = Problem::Said("[failed] ssh is installed".into());
         let mut runtime = runtime(app(Fake::new().refuses("doctor", found)));
-        open(&mut runtime, Place::Details);
+        open(&mut runtime, Tab::Details);
         press(&mut runtime, "check");
         settle(&mut runtime);
         assert_eq!(runtime.state.fake().count("--dungeon=work doctor"), 1);
@@ -1057,10 +1045,10 @@ mod tests {
     fn what_was_shown_of_one_dungeon_is_not_shown_of_another() {
         let mut runtime = runtime(app(Fake::new().answers("diff", "M\tx\n")));
         runtime.click("changes-1");
-        open(&mut runtime, Place::Agents);
+        open(&mut runtime, Tab::Agents);
         choose(&mut runtime, "scratch");
         let page = &runtime.state.dungeons.page;
-        assert!(page.changes.is_none() && page.open.is_empty());
+        assert!(page.changes.is_none() && page.tab == Tab::Work);
         assert!(!says(&runtime).contains("A restart stops"));
     }
 }

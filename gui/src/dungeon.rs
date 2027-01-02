@@ -51,9 +51,9 @@ impl Folder {
     /// What agents can do there.
     pub fn about(&self) -> &str {
         match self.mode.as_str() {
-            "live" => "Shared folder. Agents edit your real files.",
-            "readonly" => "Shared folder. Agents can read your files, not change them.",
-            "copy" => "Safe copy. Agents work on a copy; your files stay as they are.",
+            "live" => "Agents edit your real files",
+            "readonly" => "Agents can read it, not change it",
+            "copy" => "Safe copy, your files stay as they are",
             other => other,
         }
     }
