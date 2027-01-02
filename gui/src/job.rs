@@ -461,7 +461,7 @@ pub fn panel(app: &App, k: &Kit, about: &str) -> Option<El> {
         }
         callout
     };
-    let ended = |callout: Callout| callout.wrap_anywhere().on_close(close).build(k);
+    let ended = |callout: Callout| ui::notice(k, callout.wrap_anywhere().on_close(close));
     let panel = match &job.state {
         State::Working => working(k, job, about),
         State::Done => {
@@ -489,13 +489,13 @@ pub fn panel(app: &App, k: &Kit, about: &str) -> Option<El> {
             ended(with_output(stopped(callout))).role("status")
         }
         State::Failed(problem) => {
-            let doing = lower(&job.step().doing);
             let (callout, title, told) = if job.did_something() {
-                let title = format!("This worked only in part: {doing}");
+                let title = format!("This worked only in part: {}", lower(&job.step().doing));
                 let told = "Dungeon left something as it was. The output says what.".into();
                 (Callout::warning(), title, told)
             } else {
-                let title = format!("This did not work: {doing}");
+                let wanted = lower(job.step().asks.trim_end_matches('?'));
+                let title = format!("Could not {wanted}");
                 (Callout::danger(), title, told(problem))
             };
             let callout = callout.title(ui::line(&title)).role("alert");
@@ -854,7 +854,7 @@ mod tests {
         runtime.update(|app, tx| start_all(app, sequence(&["one", "two", "three"]), tx));
         settle(&mut runtime);
         let shown = says(&runtime);
-        for words in ["This did not work: doing two", "No space left"] {
+        for words in ["Could not do two", "No space left"] {
             assert!(shown.contains(words), "{words}: {shown}");
         }
         let wanted = [
