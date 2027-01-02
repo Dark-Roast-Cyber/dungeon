@@ -301,7 +301,7 @@ pub fn button(label: impl Into<String>, look: Look) -> Button {
             .variant(ButtonVariant::Contrast)
             .skin_with(|skin| skin.sheen(None).shadows(Vec::new())),
         Look::Plain => button.variant(ButtonVariant::Outline).skin_with(|skin| {
-            let edge = skin.ink.alpha(0.4);
+            let edge = skin.ink.alpha(0.5);
             skin.ring(Some((1.0, edge)))
         }),
         Look::Danger => button
@@ -729,8 +729,7 @@ impl Ask<'_> {
             .child(agree.key("question-agree"));
         let mut body = col().w_full().gap(NEAR);
         if let Some(cut) = self.cut {
-            let cut = text(cut.to_owned()).font(k.ty.ui_medium);
-            body = body.child(cut.color(k.c.danger.fg).wrap().key("question-cut"));
+            body = body.child(wrong_note(k, cut).key("question-cut"));
         }
         let about = prose(k, clean(self.about)).wrap_anywhere();
         // Not cut: what comes last in it says where this happens.

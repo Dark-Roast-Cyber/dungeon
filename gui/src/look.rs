@@ -1,9 +1,9 @@
-//! Colors and sizes. Black and white, and one red: filled for the one thing to press, and the line
-//! of a chart. What is wrong or deletes something is red too, so it is never only that: it has a
-//! sign and words, and its button is an outline. What is chosen, switched on or runs is as the
-//! words are. Green is only for lines that were added. Lists are rows on the page with a line
-//! between them, not boxes: only what was printed, what is typed and what needs an answer has an
-//! edge around it.
+//! Colors and sizes. Black and white, and one red: filled for the one thing to press, and for the
+//! line of a chart, progress and news. What is wrong or deletes something is red too, so it is
+//! never only that: it has a sign and words, and its button is an outline. What is chosen,
+//! switched on or runs is as the words are. Green is only for lines that were added. Lists are
+//! rows on the page with a line between them, not boxes: only what was printed, what is typed and
+//! what needs an answer has an edge around it.
 
 use rune::{Color, Shadow, hex};
 use rune_kit::{CheckboxColors, Elevation, Kit, PaletteFocus, PaletteSeed, SwitchLook, glyphs};
@@ -55,9 +55,11 @@ pub fn kit(dark: bool) -> Kit {
     };
     // A field with a red ring would look wrong.
     let mut kit = Kit::from_palette_focus(seed, PaletteFocus::Ink);
-    // The derived ones are hard to read at small sizes.
+    // The derived ones are hard to see at small sizes.
     kit.c.text_muted = color(if dark { "#c8c8c8" } else { "#3a3a3a" });
     kit.c.text_faint = color(if dark { "#a3a3a3" } else { "#595959" });
+    (kit.c.icon_faint, kit.c.icon_weaker) = (kit.c.text_faint, kit.c.text_faint);
+    kit.c.border_disabled = color(if dark { "#5a5a5a" } else { "#a8a8a8" });
     (kit.c.layer_01, kit.c.bg_deep) = if dark {
         (color("#121212"), color("#0d0d0d"))
     } else {
@@ -75,6 +77,9 @@ pub fn kit(dark: bool) -> Kit {
     kit.c.depth_bottom = Color::TRANSPARENT;
     // The main button.
     (kit.c.bg_contrast, kit.c.text_contrast) = (color(RED), Color::WHITE);
+    // Under the pointer it gets darker, so that its words stay as easy to read.
+    kit.c.contrast_hover = Color::BLACK.alpha(0.1);
+    kit.c.contrast_pressed = Color::BLACK.alpha(0.2);
     // A notice is told by its icon and its title, and one about a problem by its edge too.
     (kit.c.danger.fg, kit.c.danger.icon) = (seed.accent, seed.accent);
     (kit.c.warning.fg, kit.c.warning.icon) = (seed.fg, seed.fg);
@@ -85,7 +90,7 @@ pub fn kit(dark: bool) -> Kit {
     kit.c.danger.border = seed.accent;
     // What is switched on, ticked or new.
     kit.c.bg_accent = seed.fg;
-    (kit.c.knob, kit.c.knob_on) = (Color::WHITE, seed.bg);
+    (kit.c.knob, kit.c.knob_on) = (edge(dark), seed.bg);
     kit.metrics.checkbox = Some(CheckboxColors {
         fill: seed.fg,
         border: seed.fg,
@@ -130,8 +135,11 @@ mod tests {
     #[test]
     fn fields_and_switches_can_be_seen_in_both_themes() {
         for dark in [false, true] {
-            let contrast = edge(dark).contrast(kit(dark).c.bg_base);
-            assert!(contrast >= 3.0, "dark {dark}: {contrast}");
+            let c = kit(dark).c;
+            for ground in [c.bg_base, c.layer_01, c.bg_deep] {
+                let contrast = edge(dark).contrast(ground);
+                assert!(contrast >= 3.0, "dark {dark}: {contrast}");
+            }
         }
     }
 
@@ -139,7 +147,10 @@ mod tests {
     fn the_red_can_be_seen_in_both_themes_and_read_on_the_main_button() {
         for dark in [false, true] {
             let c = kit(dark).c;
-            assert!(c.text_contrast.contrast(c.bg_contrast) >= 4.5);
+            for over in [c.contrast_hover.a, c.contrast_pressed.a, 0.0] {
+                let red = c.bg_contrast.mix(Color::BLACK, over);
+                assert!(c.text_contrast.contrast(red) >= 4.5);
+            }
             for red in [c.bg_contrast, c.icon_accent, c.danger.icon] {
                 for ground in [c.bg_base, c.layer_01] {
                     let contrast = red.contrast(ground);

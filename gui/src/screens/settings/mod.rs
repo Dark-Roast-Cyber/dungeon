@@ -276,7 +276,7 @@ fn mistake(k: &Kit, shown: &Shown, error: &str) -> El {
         .description("You cannot change anything here until it is corrected.")
         .role("alert")
         .child(error)
-        .action(edit_button(k, "Correct it", Look::Main).key("correct"))
+        .action(edit_button(k, "Correct it", Look::Plain).key("correct"))
         .action(again(k));
     ui::notice(k, notice).key("mistake")
 }

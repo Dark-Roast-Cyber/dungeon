@@ -145,7 +145,7 @@ fn bar(k: &Kit, (name, size): (&str, Option<u64>), most: u64) -> El {
     let words = |words: String, color| text(words).font(k.ty.ui).color(color);
     let share = size.unwrap_or_default() as f32 / most as f32;
     let bar = el().w_frac(share).h(BAR).radius(BAR / 2.0);
-    let bar = bar.fill(k.c.icon_accent).a11y_hidden();
+    let bar = bar.fill(k.c.icon_base).a11y_hidden();
     let size = size.map_or("\u{2013}".into(), |size| {
         gigabytes((size as f64 / 1e9) as f32)
     });
