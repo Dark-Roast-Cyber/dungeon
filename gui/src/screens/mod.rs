@@ -167,6 +167,12 @@ pub const SCENES: &[Scene] = &[
     ("dungeon-wrong", |app| {
         dungeons::scene(app, dungeons::Scene::Wrong)
     }),
+    ("dungeon-limits", |app| {
+        dungeons::scene(app, dungeons::Scene::Limits)
+    }),
+    ("dungeon-unmeasured", |app| {
+        dungeons::scene(app, dungeons::Scene::Unmeasured)
+    }),
     ("create", |app| on(app, Screen::Create)),
     ("create-more", |app| create::scene(app, create::Scene::More)),
     ("create-first", |app| {
