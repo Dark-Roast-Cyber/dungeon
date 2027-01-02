@@ -75,9 +75,12 @@ const TERMINALS: [(&str, &[&str]); 14] = [
 
 /// The folder is `$1` and the command the rest. A terminal that is already open would
 /// ignore the folder of a process that asks it for a window.
+///
+/// It ends well however the window is closed: some terminals pass its status on, which would
+/// look like a terminal that cannot open.
 #[cfg(all(unix, any(test, not(target_os = "macos"))))]
-const SCRIPT: &str = r#"cd -- "$1" && shift && "$@" || {
-printf '\nPress Enter to close this window.'; read -r _; }"#;
+const SCRIPT: &str = r#"trap 'exit 0' HUP; cd -- "$1" && shift && "$@" || {
+printf '\nPress Enter to close this window.'; read -r _; }; exit 0"#;
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn linux(launch: &Launch) -> Result<(), String> {

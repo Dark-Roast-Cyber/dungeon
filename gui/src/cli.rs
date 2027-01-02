@@ -438,11 +438,15 @@ fn supervise(
 ) -> Option<i32> {
     let (read, all_read) = mpsc::channel::<()>();
     let count = Arc::new(AtomicUsize::new(0));
+    let waiting = Arc::new(AtomicUsize::new(0));
     let counted = {
-        let (count, report) = (Arc::clone(&count), report.clone());
+        let (count, waiting) = (Arc::clone(&count), Arc::clone(&waiting));
+        let report = report.clone();
         move |event| {
+            waiting.fetch_add(1, Ordering::SeqCst);
             report(event);
-            count.fetch_add(1, Ordering::Relaxed);
+            count.fetch_add(1, Ordering::SeqCst);
+            waiting.fetch_sub(1, Ordering::SeqCst);
         }
     };
     let stdout = lines(child.stdout.take(), None, counted.clone());
@@ -456,8 +460,9 @@ fn supervise(
     // them are not that: the last ones say why it failed.
     let (end, mut before) = (Instant::now() + LAST_LINES[1], usize::MAX);
     while let Err(RecvTimeoutError::Timeout) = all_read.recv_timeout(LAST_LINES[0]) {
-        let now = count.load(Ordering::Relaxed);
-        if now == before || Instant::now() > end {
+        let now = count.load(Ordering::SeqCst);
+        let idle = waiting.load(Ordering::SeqCst) == 0 && now == before;
+        if idle || Instant::now() > end {
             break;
         }
         before = now;
@@ -473,6 +478,8 @@ fn lines(
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut pipe = pipe.map(BufReader::new);
+        // Dungeon puts an empty line before its own, which is not output.
+        let mut empty = false;
         while let Some(pipe) = &mut pipe {
             let mut line = Vec::new();
             match pipe.by_ref().take(MAX_LINE).read_until(b'\n', &mut line) {
@@ -481,6 +488,13 @@ fn lines(
             }
             let own = token.as_deref().and_then(|token| own(&line, token));
             let text = String::from_utf8_lossy(&line);
+            if std::mem::take(&mut empty) && own.is_none() {
+                report(Event::Line(String::new()));
+            }
+            if token.is_some() && line == b"\n" {
+                empty = true;
+                continue;
+            }
             report(match (own, &token) {
                 (Some(event), _) => event,
                 (None, Some(_)) => Event::Line(text.trim_end().to_owned()),

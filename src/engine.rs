@@ -1445,13 +1445,15 @@ fn parse_sessions(out: &str) -> Vec<String> {
         if !top || process.pid == 1 || process.pid == this || sshd(process) || service(process) {
             continue;
         }
-        let own = |p: &Process| p.args == PS || p.args.contains(&OWN_SCRIPT);
+        let own = |p: &Process| {
+            p.args == PS || p.args.starts_with(&["sh", "-c"]) && p.args.contains(&OWN_SCRIPT)
+        };
         if own(process) {
             continue;
         }
         let mut name = process.args.first().map(|a| base(a)).unwrap_or_default();
         // The engine, about to become a command that only now starts.
-        if process.parent == 0 && (name == "crun" || name.starts_with("runc")) {
+        if process.parent == 0 && (name == "crun" || name == "runc" || name.starts_with("runc:[")) {
             continue;
         }
         // `cat` is what OpenCode Desktop holds its tunnel open with.
@@ -1669,6 +1671,7 @@ mod tests {
             72 71 pts/1 05:00 -bash\n\
             80 1 ? 09:00 node /workspace/app/dev.js\n\
             91 71 pts/2 01:00 tmux -u new-session -A -s claude -c /workspace/app claude\n\
+            94 0 ? 01:00 rg dungeon-script\n\
             92 1 ? 01:00 tmux -u new-session -A -s claude -c /workspace/app claude\n\
             93 92 pts/3 01:00 codex\n";
         assert_eq!(
@@ -1680,6 +1683,7 @@ mod tests {
                 "claude (running 1-02:03:04)",
                 "-bash (running 05:00)",
                 "node dev.js (running 09:00)",
+                "rg (running 01:00)",
             ]
         );
         assert!(parse_sessions("self 1\nactive nonsense\n")[0].contains("unknown"));

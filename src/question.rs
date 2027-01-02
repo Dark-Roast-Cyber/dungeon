@@ -4,7 +4,7 @@
 //!
 //! `{"ask":"TOKEN","id":1,"kind":"confirm","action":"share it","prompt":"Type y to share it: "}`
 //!
-//! What Dungeon printed before it says what the question is about. `kind` is `loss` when
+//! An empty line comes before it. What Dungeon printed before it says what the question is about. `kind` is `loss` when
 //! work stops or something is deleted. The answer is one line on standard input: the id and
 //! `yes`. Anything else refuses, and so does closing it.
 //!
@@ -66,13 +66,15 @@ pub(crate) fn ask(token: &str, loss: bool, prompt: &str) -> Result<bool> {
     static ASKED: AtomicU32 = AtomicU32::new(0);
     // `dungeon.exe` asks once, as 0, and then hands over to the Linux program.
     let id = ASKED.fetch_add(1, Ordering::Relaxed) + u32::from(cfg!(unix));
-    let mut line = serde_json::to_vec(&serde_json::json!({
+    // On a line of its own, also after output that stopped in the middle of one.
+    let mut line = vec![b'\n'];
+    line.extend(serde_json::to_vec(&serde_json::json!({
         "ask": token,
         "id": id,
         "kind": if loss { "loss" } else { "confirm" },
         "action": action(prompt),
         "prompt": prompt,
-    }))?;
+    }))?);
     line.push(b'\n');
     {
         // In one piece. If nobody reads it, nobody answers either.
@@ -87,7 +89,7 @@ pub(crate) fn ask(token: &str, loss: bool, prompt: &str) -> Result<bool> {
 /// Why a command failed, for the program that started it. Output of a dungeon or a build can
 /// look like an error of Dungeon's own, but does not have the token.
 pub(crate) fn error(token: &str, text: &str) {
-    eprintln!("{}", serde_json::json!({ "ask": token, "error": text }));
+    eprintln!("\n{}", serde_json::json!({ "ask": token, "error": text }));
 }
 
 /// What agreeing does, for a button: `Type y to share it: ` is `share it`.
