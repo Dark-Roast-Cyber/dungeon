@@ -211,7 +211,10 @@ pub(crate) fn run() -> Result<i32> {
             if remove {
                 env.config.opencode_config = Some(ConfigMode::None);
                 import::remove(&mut env)?;
-                apply_import(&env, yes)?;
+                // A copy that never took effect needs no restart to go.
+                if drifted(&env)? {
+                    apply_import(&env, yes)?;
+                }
                 ui::note(&format!(
                     "plugins you installed from npm stay in the dungeon. Remove one with {}, with its name as you added it.",
                     hint(&name, "exec -- opencode plugin remove NAME")
