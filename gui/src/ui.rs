@@ -285,7 +285,10 @@ pub fn button(label: impl Into<String>, look: Look) -> Button {
         Look::Main => button
             .variant(ButtonVariant::Contrast)
             .skin_with(|skin| skin.sheen(None).shadows(Vec::new())),
-        Look::Plain => button.variant(ButtonVariant::Outline),
+        Look::Plain => button.variant(ButtonVariant::Outline).skin_with(|skin| {
+            let edge = skin.ink.alpha(0.22);
+            skin.ring(Some((1.0, edge)))
+        }),
         Look::Danger => button.variant(ButtonVariant::Danger).skin_with(|skin| {
             let edge = skin.ink.alpha(0.4);
             let skin = skin.fill(rune::Color::TRANSPARENT).shadows(Vec::new());
