@@ -7,7 +7,7 @@ use crate::paths::guest_home;
 use crate::{Error, Result, ui};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -112,6 +112,25 @@ impl Engine {
                 _ => candidates[0].unusable(),
             })
     }
+}
+
+/// The sizes Docker gives for all its volumes, by name, or none if it takes too long.
+/// Podman has no such list for programs, and does not need one: it keeps them as the user.
+pub(crate) fn docker_volumes(seconds: u64) -> BTreeMap<String, u64> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Volume {
+        name: String,
+        size: String,
+    }
+    let mut command = Engine::Docker.command();
+    command.args(["system", "df", "--verbose", "--format", "{{json .Volumes}}"]);
+    let volumes: Vec<Volume> = match capture(command, None, seconds) {
+        Ok((status, out)) if status.success() => serde_json::from_str(&out).unwrap_or_default(),
+        _ => vec![],
+    };
+    let sized = |v: Volume| Some((v.name, crate::usage::docker_size(&v.size)?));
+    volumes.into_iter().filter_map(sized).collect()
 }
 
 /// Run a command with a deadline, returning its status and bounded stdout.
@@ -336,15 +355,43 @@ impl<'a> Guest<'a> {
     /// When the image was built that the container labelled `spec` uses, or else the next
     /// one will, as the engine writes it in JSON. `None` if there is no such image.
     pub(crate) fn image_built(&self, spec: &str) -> Result<Option<String>> {
+        let (status, out) = self.inspect_image(spec, "{{json .Created}}")?;
+        let time = serde_json::from_str::<String>(out.trim()).ok();
+        let plain = |c: char| c.is_ascii_digit() || "-:.+TZ".contains(c);
+        Ok(time.filter(|time| status.success() && time.chars().all(plain)))
+    }
+
+    fn inspect_image(&self, spec: &str, format: &str) -> Result<(ExitStatus, String)> {
         let image = match self.recorded_args(spec).and_then(|mut args| args.pop()) {
             Some(image) => image,
             None => self.image()?,
         };
-        let format = "{{json .Created}}";
-        let (status, out) = self.run(&["image", "inspect", "--format", format, &image], 30)?;
-        let time = serde_json::from_str::<String>(out.trim()).ok();
-        let plain = |c: char| c.is_ascii_digit() || "-:.+TZ".contains(c);
-        Ok(time.filter(|time| status.success() && time.chars().all(plain)))
+        self.run(&["image", "inspect", "--format", format, &image], 30)
+    }
+
+    /// The bytes of the image in `image_built`, which other dungeons may use too. `None` if
+    /// there is none.
+    pub(crate) fn image_size(&self, spec: &str) -> Option<u64> {
+        let (status, out) = self.inspect_image(spec, "{{.Size}}").ok()?;
+        out.trim().parse().ok().filter(|_| status.success())
+    }
+
+    /// The first process of the running container, as this computer numbers it, and the
+    /// container's ID.
+    pub(crate) fn process(&self) -> Option<(u32, String)> {
+        let (name, format) = (self.container(), "{{.State.Pid}}|{{.Id}}");
+        let args = ["container", "inspect", "--format", format, &name];
+        let (_, out) = self.run(&args, 30).ok()?;
+        let (pid, id) = out.trim().split_once('|')?;
+        Some((pid.parse().ok()?, id.into()))
+    }
+
+    /// Where this computer keeps the dungeon's home. With Docker only root can read it.
+    pub(crate) fn volume_path(&self) -> Option<PathBuf> {
+        let (name, format) = (self.volume(), "{{.Mountpoint}}");
+        let args = ["volume", "inspect", "--format", format, &name];
+        let (status, out) = self.run(&args, 30).ok()?;
+        (status.success()).then(|| out.trim_end_matches('\n').into())
     }
 
     pub(crate) fn volume_present(&self) -> Result<bool> {

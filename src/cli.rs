@@ -11,6 +11,7 @@ mod login;
 mod network;
 mod open;
 mod status;
+mod usage;
 mod versions;
 
 use crate::engine::{Engine, EngineChoice, Guest, State};
@@ -33,6 +34,7 @@ use network::*;
 use open::*;
 use status::*;
 use std::path::{Path, PathBuf};
+use usage::*;
 use versions::*;
 
 /// The guest user's own login shell.
@@ -135,6 +137,11 @@ pub(crate) fn run() -> Result<i32> {
         } => init(&name, engine, projects, image, ssh_port, limits),
         Cmd::List { json: false } => list(),
         Cmd::List { json: true } => list_json(),
+        Cmd::Usage { disk, json } => usage(
+            (NAMED.get() == Some(&true)).then_some(name.as_str()),
+            disk,
+            json,
+        ),
         Cmd::Config { json: true, .. } => Err(Error::new(
             "--json shows all settings; leave it out to change one",
         )),
@@ -573,6 +580,7 @@ fn dispatch(env: &Env, command: Cmd) -> Result<i32> {
         }
         Cmd::Init { .. }
         | Cmd::List { .. }
+        | Cmd::Usage { .. }
         | Cmd::Config { .. }
         | Cmd::Doctor
         | Cmd::Diff { .. }

@@ -29,12 +29,14 @@ case "$1" in
     touch "$s/image" ;;
   image)
     case "$*" in *dungeon.home*) cat "$s/image-home" 2>/dev/null || echo "$HOME" ;;
-      *.Created*) [ ! -e "$s/image" ] || echo '"2026-12-30T15:54:45.5Z"' ;; esac
+      *.Created*) [ ! -e "$s/image" ] || echo '"2026-12-30T15:54:45.5Z"' ;;
+      *.Size*) echo 1940000000 ;; esac
     [ "$2" = prune ] || [ -e "$s/image" ] ;;
   run) [ ! -e "$s/home-blocked" ] || { echo "$HOME/src/my app"; exit 9; } ;;
   volume)
     case "$2" in
-      inspect) [ -e "$s/volume" ] && cat "$s/volume" ;;
+      inspect) case "$*" in *.Mountpoint*) echo "$s/mountpoint" ;;
+        *) [ -e "$s/volume" ] && cat "$s/volume" ;; esac ;;
       create) echo "$4" | sed 's/^dev.dungeon.env=//' > "$s/volume" ;;
       rm) rm "$s/volume" ;;
     esac ;;
@@ -51,7 +53,9 @@ case "$1" in
       rm) [ ! -e "$s/container" ] || ! grep -qx -- "--network=$name" "$s/create-args" || exit 2
         rm "$s/net.$name" ;;
     esac ;;
-  container) [ -e "$s/container" ] && cat "$s/container" ;;
+  system) cat "$s/volume-sizes" 2>/dev/null ;;
+  container) case "$*" in *.State.Pid*) cat "$s/process"; exit ;; esac
+    [ -e "$s/container" ] && cat "$s/container" ;;
   create)
     printf '%s\n' "$@" > "$s/create-args"
     spec=$(printf '%s\n' "$@" | sed -n 's/^dev.dungeon.spec=//p')

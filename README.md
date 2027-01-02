@@ -143,6 +143,7 @@ shows whether this is on.
 | Task | Command |
 | --- | --- |
 | Check status or list dungeons | `dungeon status` (`-v` for details) · `dungeon list` |
+| See the processor time, memory and disk space they use | `dungeon usage` · `dungeon usage --disk` |
 | Find setup problems (changes nothing) | `dungeon doctor` |
 | Share or stop sharing a folder | `dungeon share PATH` · `dungeon unshare PATH` |
 | [Limit what it can reach](docs/guide.md#limit-the-network) | `dungeon network --localhost off --local-network off` |

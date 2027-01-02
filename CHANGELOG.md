@@ -18,6 +18,8 @@
 - **`dungeon update self` also updates an installed release,** and the desktop app with it.
 - **See what can be updated.** `dungeon update --check` shows newer versions of Dungeon and of the
   agents in each dungeon, with the command for each. It asks GitHub and npm, and changes nothing.
+- **See what dungeons use.** `dungeon usage` shows the processor time, memory and processes of each running
+  dungeon, and with `--disk` the size of its home, safe copies and system image. `--json` is for other programs.
 - **More for other programs.** `dungeon status --json` describes one dungeon completely,
   `dungeon update --check --json` has the versions, and `dungeon list --json` says which dungeon is the
   default. See [architecture](docs/architecture.md#modules).

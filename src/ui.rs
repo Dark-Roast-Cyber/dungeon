@@ -214,6 +214,11 @@ pub(crate) fn state(text: &str) -> String {
     }
 }
 
+/// The names above columns of standard output.
+pub(crate) fn columns(text: &str) -> String {
+    paint_out(DIM, text.into())
+}
+
 /// A padded label and a fact, on standard output.
 pub(crate) fn row(label: &str, text: &str) {
     println!(
@@ -294,6 +299,20 @@ fn size(bytes: u64) -> String {
         1024..1_048_576 => format!("{:.1} KiB", bytes as f64 / 1024.0),
         _ => format!("{:.1} MiB", bytes as f64 / 1_048_576.0),
     }
+}
+
+/// A size that is read at a glance: two or three digits, in the units disks are sold in.
+pub(crate) fn amount(bytes: u64) -> String {
+    let (mut value, mut units) = (bytes as f64, ["B", "KB", "MB", "GB", "TB"].iter());
+    let mut unit = units.next();
+    while value >= 999.5
+        && let Some(next) = units.next()
+    {
+        value /= 1000.0;
+        unit = Some(next);
+    }
+    let digits = usize::from(value < 9.95 && bytes >= 1000);
+    format!("{value:.digits$} {}", unit.unwrap_or(&""))
 }
 
 /// Everything shown before a configuration import is approved. Document
@@ -552,6 +571,23 @@ mod tests {
         assert_eq!(size(6963), "6.8 KiB");
         assert_eq!(size(184_320), "180.0 KiB");
         assert_eq!(size(5 << 20), "5.0 MiB");
+    }
+
+    #[test]
+    fn amounts_have_two_or_three_digits() {
+        for (bytes, text) in [
+            (0, "0 B"),
+            (7, "7 B"),
+            (999, "999 B"),
+            (1000, "1.0 KB"),
+            (9_960, "10 KB"),
+            (312_400_000, "312 MB"),
+            (999_600_000, "1.0 GB"),
+            (1_234_000_000, "1.2 GB"),
+            (5_000_000_000_000_000, "5000 TB"),
+        ] {
+            assert_eq!(amount(bytes), text);
+        }
     }
 
     #[test]

@@ -62,6 +62,8 @@ mod ssh;
 mod ui;
 #[cfg(unix)]
 mod update;
+#[cfg(unix)]
+mod usage;
 mod windows;
 
 /// The everyday commands. `dungeon help --all` lists everything.
