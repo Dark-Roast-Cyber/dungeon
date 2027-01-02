@@ -1541,6 +1541,11 @@ mod tests {
         ] {
             assert!(shown.contains(value), "{value}: {shown}");
         }
+        if cfg!(windows) {
+            // Its `ssh` cannot use it.
+            assert!(runtime.find("ssh-config").is_none());
+            return;
+        }
         press(&mut runtime, "ssh-config");
         settle(&mut runtime);
         assert_eq!(runtime.state.fake().count("--dungeon=work ssh-config"), 1);
@@ -1668,7 +1673,9 @@ mod tests {
         open(&mut runtime, Tab::Connect);
         press(&mut runtime, "ssh-trigger");
         settle(&mut runtime);
-        press(&mut runtime, "ssh-config");
+        runtime.update(|app, _| ssh::read_config(app, "work"));
+        settle(&mut runtime);
+        assert!(says(&runtime).contains("Host dungeon-work"));
         open(&mut runtime, Tab::Details);
         press(&mut runtime, "check");
         settle(&mut runtime);
