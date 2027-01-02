@@ -134,6 +134,15 @@ pub const SCENES: &[Scene] = &[
     ("dungeon-agents", |app| {
         dungeons::scene(app, dungeons::Scene::Agents)
     }),
+    ("dungeon-agent-menu", |app| {
+        dungeons::scene(app, dungeons::Scene::AgentMenu)
+    }),
+    ("dungeon-opencode", |app| {
+        dungeons::scene(app, dungeons::Scene::OpenCode)
+    }),
+    ("dungeon-ssh", |app| {
+        dungeons::scene(app, dungeons::Scene::Ssh)
+    }),
     ("dungeon-connect", |app| {
         dungeons::scene(app, dungeons::Scene::Connect)
     }),

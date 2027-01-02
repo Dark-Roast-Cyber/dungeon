@@ -115,7 +115,7 @@ fn percent(value: f32) -> String {
     format!("{value:.0}%")
 }
 
-fn gigabytes(value: f32) -> String {
+pub fn gigabytes(value: f32) -> String {
     match value {
         v if v > 0.0 && v < 0.995 => format!("{:.0} MB", v * 1000.0),
         v if v >= 9.95 || v == v.trunc() => format!("{v:.0} GB"),

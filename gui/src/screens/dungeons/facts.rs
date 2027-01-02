@@ -100,6 +100,8 @@ pub struct OpenCode {
     pub imported: Vec<String>,
     pub shared: Option<bool>,
     pub outdated: Option<bool>,
+    /// What the user has that can be copied. An older Dungeon does not say.
+    pub available: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -125,6 +127,13 @@ impl Facts {
             && self.restart.needed == listed.restart_needed
             && self.folders.len() == listed.folders.len()
             && listed.folders.iter().all(|f| self.folder(f).is_some())
+    }
+}
+
+impl Agent {
+    /// It is installed, or will be when it opens.
+    pub fn is_there(&self) -> bool {
+        self.installed.or(self.selected) == Some(true)
     }
 }
 

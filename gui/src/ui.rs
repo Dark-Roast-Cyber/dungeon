@@ -15,6 +15,8 @@ use crate::dungeon::Dungeon;
 use crate::icons;
 use crate::look::{self, EDGE, GAP, HAIR, INSET, NEAR, READABLE, ROW, TIGHT};
 
+/// The width of a label beside its value.
+const VALUE_LABEL: f32 = 112.0;
 /// Longest name or path that is shown.
 const MAX_LINE: usize = 300;
 
@@ -208,6 +210,11 @@ pub fn note_font(k: &Kit) -> rune::TextStyle {
 
 /// A [`note`] with `code` in backticks, as Dungeon's explanations have it.
 pub fn words(k: &Kit, words: &str) -> El {
+    coded(k, words, note_font(k), k.c.text_faint)
+}
+
+/// Text with `code` in backticks.
+pub fn coded(k: &Kit, words: &str, font: rune::TextStyle, color: rune::Color) -> El {
     let (mut shown, mut code) = (String::new(), Vec::new());
     for (at, part) in words.split('`').enumerate() {
         let start = shown.len();
@@ -216,7 +223,7 @@ pub fn words(k: &Kit, words: &str) -> El {
             code.push(Span::new(start, shown.len()).mono().color(k.c.text_muted));
         }
     }
-    rich(shown, code).font(note_font(k)).color(k.c.text_faint)
+    rich(shown, code).font(font).color(color)
 }
 
 /// A page with nothing to show: what this is, and what to do.
@@ -369,10 +376,37 @@ pub fn folder_field(
     access: impl Fn(&mut App) -> &mut TextEdit + Clone + 'static,
 ) -> El {
     let field = field(k, key, "Folder", "~/src/app", typed, access.clone());
+    with_dialog(app, k, key, field, move |app, tx| {
+        app.choose_folder(access.clone(), tx);
+    })
+}
+
+/// [`folder_field`] for a file whose name ends with `.` and `ending`.
+pub fn file_field(
+    app: &App,
+    k: &Kit,
+    key: &str,
+    [label, hint, ending]: [&'static str; 3],
+    typed: &TextEdit,
+    access: impl Fn(&mut App) -> &mut TextEdit + Clone + 'static,
+) -> El {
+    let field = field(k, key, label, hint, typed, access.clone());
+    with_dialog(app, k, key, field, move |app, tx| {
+        app.choose_file(ending, access.clone(), tx);
+    })
+}
+
+/// A path's `field`, with a button for the system's dialog where there is one.
+fn with_dialog(
+    app: &App,
+    k: &Kit,
+    key: &str,
+    field: El,
+    choose: impl Fn(&mut App, &mut Tx) + 'static,
+) -> El {
     let mut line = row().w_full().gap(NEAR).center_y().child(field);
     if !app.is_remote() {
-        let choose = button("Choose…", Look::Plain)
-            .on_press(move |app: &mut App, tx: &mut Tx| app.choose_folder(access.clone(), tx));
+        let choose = button("Choose…", Look::Plain).on_press(choose);
         line = line.child(choose.build(k).key(format!("{key}-choose")));
     }
     line
@@ -400,7 +434,7 @@ pub fn copyable(k: &Kit, key: &str, what: &str, value: &str) -> El {
             .key(format!("{key}-text"))
             .grow(1.0)
             .min_w(0.0)
-            .h(k.text_size(120.0))
+            .h(k.text_size(88.0))
             .scroll(ScrollSpec::default())
             .child(shown.grow(0.0))
             .scroll_bar(k);
@@ -416,6 +450,32 @@ pub fn copyable(k: &Kit, key: &str, what: &str, value: &str) -> El {
         .border(1.0, k.c.border_weak)
         .child(shown.py(TIGHT))
         .child(copy.build(k).key(key.to_owned()))
+}
+
+/// Short values to copy below each other: a key, a label and the value of each. One that
+/// cannot be shown as it is has no button.
+pub fn values<'a>(k: &Kit, values: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>) -> El {
+    let rows = values.into_iter().map(|(key, label, value)| {
+        let name = text(label.to_owned()).font(k.ty.ui).color(k.c.text_muted);
+        let shown = line(value);
+        let is_whole = shown == value;
+        let shown = text(shown).font(k.ty.mono).color(k.c.text_base);
+        let shown = shown.wrap_anywhere().selectable(true).grow(1.0).min_w(0.0);
+        let line = row()
+            .w_full()
+            .min_h(k.text_size(crate::look::SIDEBAR_ROW))
+            .gap(GAP)
+            .center_y()
+            .child(row().w(k.text_size(VALUE_LABEL)).child(name.truncate()))
+            .child(shown);
+        if !is_whole {
+            return line;
+        }
+        let what = format!("Copy: {label}");
+        let copy = CopyButton::new(value).label(what.clone()).help(what);
+        line.child(copy.build(k).key(key.to_owned()))
+    });
+    col().w_full().children(rows)
 }
 
 /// Most of a list that is shown, of dungeons or folders. Another computer says how many.

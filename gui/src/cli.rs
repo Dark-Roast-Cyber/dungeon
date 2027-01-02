@@ -24,8 +24,8 @@ const PROGRAM: &str = if cfg!(windows) {
 } else {
     "dungeon"
 };
-/// `list` waits up to 20 seconds for each engine.
-const READ_LIMIT: Duration = Duration::from_secs(60);
+/// `list` waits up to 20 seconds for each engine, and `usage --disk` measures for a minute.
+const READ_LIMIT: Duration = Duration::from_secs(90);
 /// What is read of a command that only reads. More is cut off and told.
 const MAX_OUTPUT: u64 = 16 * 1024 * 1024;
 const MAX_LINE: u64 = 64 * 1024;
