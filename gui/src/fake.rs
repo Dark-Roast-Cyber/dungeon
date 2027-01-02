@@ -19,7 +19,7 @@ pub const LIST: &str = r#"[
     "folders":[{"path":"/srv/site","name":"site","mode":"live"}],"agents":[],
     "ssh_port":42024,"error":null},
   {"name":"broken","engine":null,"state":null,"restart_needed":null,"folders":[],"agents":[],
-    "ssh_port":null,"error":"config.json cannot be read: EOF while parsing\u001b[2J"}
+    "ssh_port":null,"error":"/home/me/.config/dungeon/envs/broken/config.json: EOF while parsing a value at line 1 column 0\u001b[2J"}
 ]"#;
 
 /// `status --json` of "work", a running dungeon with changes that wait.

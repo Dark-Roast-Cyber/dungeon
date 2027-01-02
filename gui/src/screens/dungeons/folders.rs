@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::rc::Rc;
 
-use rune::{El, TextEdit, Tx, el, row};
+use rune::{El, TextEdit, Tx, el, row, text};
 use rune_kit::{Kit, Menu, MenuItem, SegmentedControl, glyphs};
 
 use super::{changes, facts, run, task};
@@ -12,31 +12,40 @@ use crate::app::App;
 use crate::dungeon::{self, Dungeon, Folder};
 use crate::icons;
 use crate::job::{self, Task, Then};
-use crate::look::{FIELD, HAIR, INSET, NEAR};
+use crate::look::{FIELD, INSET, NEAR};
 use crate::ui::{self, Confirm, Look};
 
-/// What agents can do in a folder that is added: for [`Form::access`].
-const ACCESS: [(&str, &str); 3] = [
-    ("Edit it", "Agents edit your real files."),
+/// What agents can do in a folder that is added.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) enum Access {
+    #[default]
+    Edit,
+    Read,
+    Copy,
+}
+
+/// Each in words, and what it means. Also for a dungeon that is created.
+pub(crate) const ACCESS: [(Access, &str, &str); 3] = [
+    (Access::Edit, "Edit it", "Agents edit your real files."),
     (
+        Access::Read,
         "Only read it",
         "Agents can read your files, not change them.",
     ),
     (
+        Access::Copy,
         "Work on a copy",
-        "A safe copy: your files stay as they are until you apply changes. An agent \
-         opens in it, in a terminal.",
+        "Your files stay as they are until you apply changes. The copy is made when an agent \
+         opens, in a terminal.",
     ),
 ];
-const READ: usize = 1;
-const COPY: usize = 2;
 
 /// Sharing another folder.
 #[derive(Default)]
 pub struct Form {
     pub open: bool,
     pub folder: TextEdit,
-    access: usize,
+    access: Access,
     /// For Dungeon's commands, if it should not be the folder's.
     pub name: Option<TextEdit>,
     wrong: Option<String>,
@@ -44,7 +53,7 @@ pub struct Form {
 
 #[cfg(test)]
 impl Form {
-    pub fn new(access: usize) -> Self {
+    pub fn new(access: Access) -> Self {
         Self {
             open: true,
             access,
@@ -160,7 +169,7 @@ fn add(app: &mut App, name: &str, tx: &mut Tx) {
             return;
         }
     };
-    if access == COPY {
+    if access == Access::Copy {
         let dungeon = of(app, name);
         if dungeon.is_some_and(|dungeon| shares(app, dungeon, Path::new(&path))) {
             app.dungeons.page.form.wrong = Some(
@@ -177,7 +186,7 @@ fn add(app: &mut App, name: &str, tx: &mut Tx) {
     let called = app.dungeons.page.form.name.as_ref();
     let called = called.map_or("", |name| name.text.trim());
     let shown = ui::line(typed.trim());
-    let task = share(name, &path, called, &shown, access == READ);
+    let task = share(name, &path, called, &shown, access == Access::Read);
     let then = Then {
         run: Some(|app, name, _| {
             if app.dungeons.page.name == name {
@@ -314,10 +323,12 @@ fn folder_row(
         }
         None => ui::line(folder.about()),
     };
-    if pending.is_some_and(|count| count > 0) && !gone {
-        let (name, copy) = (dungeon.name.clone(), folder.name.clone());
-        let see = ui::button("See changes", Look::Plain);
-        let see = see.on_press(move |app: &mut App, _: &mut Tx| changes::read(app, &name, &copy));
+    let open = changes::is_open(app, folder);
+    if open || (pending.is_some_and(|count| count > 0) && !gone) {
+        let (name, copy) = (dungeon.name.clone(), folder.clone());
+        let label = if open { "Hide changes" } else { "See changes" };
+        let see = ui::button(label, Look::Plain).expanded(open);
+        let see = see.on_press(move |app: &mut App, _: &mut Tx| changes::toggle(app, &name, &copy));
         buttons = buttons.child(see.build(k).key(format!("changes-{at}")));
     }
     if !gone {
@@ -399,10 +410,11 @@ fn menu(
                 menu = menu.item(shell_here).item(run_here);
             }
             menu = in_code.into_iter().fold(menu, Menu::item);
+            let see = |app: &mut App, name: &str, copy: &Folder, _: &str, _: &mut Tx| {
+                changes::read(app, name, &copy.name);
+            };
             menu = menu
-                .item(item("see", "See changes", |app, name, copy, _, _| {
-                    changes::read(app, name, &copy.name);
-                }))
+                .item(item("see", "See changes", see))
                 .item(item(
                     "apply",
                     "Apply changes…",
@@ -476,38 +488,34 @@ fn form(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool) -> El {
     let folder = ui::folder_field(app, k, "share-folder", &form.folder, |app| {
         &mut app.dungeons.page.form.folder
     });
-    let names = ACCESS.map(|(name, _)| name);
-    let access = SegmentedControl::new(&names, Some(form.access))
+    let chosen = ACCESS.iter().position(|(one, ..)| *one == form.access);
+    let access = SegmentedControl::new(&ACCESS.map(|(_, name, _)| name), chosen)
         .key("share-access")
         .label("What agents can do")
         .fit()
-        .on_pick(|app: &mut App, at, _: &mut Tx| app.dungeons.page.form.access = at);
-    let mut parts = vec![
-        ui::prose(k, "Folder to share, and what agents can do with it:"),
-        folder,
-        access.build(k),
-        ui::note(k, ACCESS[form.access].1),
-    ];
+        .on_pick(|app: &mut App, at, _: &mut Tx| app.dungeons.page.form.access = ACCESS[at].0);
+    let about = ui::note(k, chosen.map_or("", |at| ACCESS[at].2));
+    let about = about.grow(1.0).min_w(0.0);
+    let mut about = row().w_full().gap(NEAR).center_y().child(about);
     // Dungeon names a copy itself.
-    match &form.name {
-        _ if form.access == COPY => {}
-        None => {
-            let name = ui::quiet(k, "Give it another name", false, |app, tx| {
-                app.dungeons.page.form.name = Some(TextEdit::default());
-                tx.focus("share-name", true);
-            });
-            // Its words start where the others do.
-            let name = name.mr(0.0).ml(-NEAR - HAIR).key("share-name-it");
-            parts.push(row().w_full().child(name).key("share-unnamed"));
-        }
-        Some(name) => {
-            let words = "Its name in this dungeon, for when another folder has the same:";
-            parts.push(ui::prose(k, words).key("share-name-about"));
-            let field = ui::field(k, "share-name", "Name", "app-2", name, |app| {
-                app.dungeons.page.form.name.get_or_insert_default()
-            });
-            parts.push(row().w(FIELD).max_w_full().child(field).key("share-named"));
-        }
+    if form.access != Access::Copy && form.name.is_none() {
+        let name = ui::quiet(k, "Name it…", false, |app, tx| {
+            app.dungeons.page.form.name = Some(TextEdit::default());
+            tx.focus("share-name", true);
+        });
+        about = about.child(name.key("share-name-it"));
+    }
+    let title = text("Share another folder").font(k.ty.ui_medium);
+    let title = title.color(k.c.text_base);
+    let access = row().child(access.build(k));
+    let mut parts = vec![title, folder, access, about];
+    if let Some(name) = form.name.as_ref().filter(|_| form.access != Access::Copy) {
+        let words = "Its name in this dungeon, for when another folder has the same:";
+        parts.push(ui::prose(k, words).key("share-name-about"));
+        let field = ui::field(k, "share-name", "Name", "app-2", name, |app| {
+            app.dungeons.page.form.name.get_or_insert_default()
+        });
+        parts.push(row().w(FIELD).max_w_full().child(field).key("share-named"));
     }
     if let Some(wrong) = &form.wrong {
         parts.push(ui::banner(k, "This folder cannot be used", wrong, []).key("share-wrong"));
@@ -517,7 +525,7 @@ fn form(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool) -> El {
         tx.focus("share", true);
     });
     let name = dungeon.name.clone();
-    let label = if form.access == COPY {
+    let label = if form.access == Access::Copy {
         "Go on in a terminal"
     } else {
         "Share"

@@ -110,7 +110,7 @@ pub fn view(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool, layer: &mut Vec<E
             .title("Apps cannot connect right now")
             .description("Dungeon can set up the connection again. Nothing stops.")
             .trailing(repair);
-        parts.push(callout.build(k));
+        parts.push(ui::notice(k, callout));
     }
     let starts = if dungeon.is_running() {
         ""

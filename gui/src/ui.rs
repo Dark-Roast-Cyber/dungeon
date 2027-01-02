@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use rune::{El, ScrollSpec, Span, TextEdit, Tx, col, el, rich, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Callout, ControlSize, CopyButton, Dialog, IconButton, IconButtonVariant,
-    Kit, Loader, ScrollBar, Switch, TextInput, glyphs,
+    Button, ButtonVariant, Callout, CopyButton, Dialog, IconButton, IconButtonVariant, Kit, Loader,
+    ScrollBar, Switch, TextInput, glyphs,
 };
 
 use crate::app::App;
@@ -35,6 +35,14 @@ pub fn line(value: &str) -> String {
 
 /// [`line`] for text that may have several.
 pub fn clean(value: &str) -> String {
+    let mut parts = value.split('\u{1b}');
+    let mut value = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        match sequence(part) {
+            0 => value.push_str(&format!("?{part}")),
+            end => value.push_str(&part[end..]),
+        }
+    }
     let value = value.replace("\r\n", "\n").replace('\t', "    ");
     let clean = |c| match c {
         '\n' => c,
@@ -42,6 +50,15 @@ pub fn clean(value: &str) -> String {
         c => c,
     };
     value.chars().map(clean).collect()
+}
+
+/// The length of the color or cursor sequence of a terminal that `text` starts with, after its
+/// escape character. Without an end it is none: nothing else may go missing with it.
+fn sequence(text: &str) -> usize {
+    let parameters = text.strip_prefix('[').unwrap_or_default();
+    let end = parameters.find(|c| !matches!(c, ' '..='?'));
+    let end = end.filter(|end| matches!(parameters.as_bytes()[*end], b'@'..=b'~'));
+    end.map_or(0, |end| end + 2)
 }
 
 /// Characters without a shape, and those that change the order of the text around them.
@@ -292,12 +309,15 @@ pub fn more_button(k: &Kit, label: String) -> El {
     button.help(label.clone()).build(k).label(label)
 }
 
+/// The room beside the words of a [`quiet`] button.
+const QUIET: f32 = 11.0;
+
 /// A quiet [`button`] for what few people need.
 pub fn quiet(k: &Kit, label: &str, off: bool, press: impl Fn(&mut App, &mut Tx) + 'static) -> El {
     let button = Button::new(label).variant(ButtonVariant::GhostMuted);
-    let button = button.control_size(ControlSize::Small).disabled(off);
+    let button = button.disabled(off);
     // Its box shows only under the pointer: line its words up with what is above.
-    button.on_press(press).build(k).mr(-NEAR)
+    button.on_press(press).build(k).mr(-QUIET)
 }
 
 /// A [`quiet`] button that shows and hides what is below it.
@@ -552,6 +572,11 @@ impl Output {
         Self { text, marks }
     }
 
+    #[cfg(test)]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     /// In a box that scrolls.
     pub fn view(&self, k: &Kit, key: &str) -> El {
         let marks = self.marks.iter().map(|(start, end, mark)| {
@@ -718,7 +743,10 @@ mod tests {
 
     #[test]
     fn hidden_and_reordering_characters_are_not_shown() {
-        assert_eq!(line("a\u{1b}[31m\u{202e}b\u{200b}c\nd"), "a?[31m?b?c d");
+        assert_eq!(line("a\u{1b}[31m\u{202e}b\u{200b}c\nd"), "a?b?c d");
+        // A sequence goes as a whole, if it is one.
+        assert_eq!(clean("\u{1b}[1;32mok\u{1b}[0m \u{1b}[2J\u{1b}[?25l"), "ok ");
+        assert_eq!(clean("a\u{1b}[31\nb\u{1b}[é\u{1b}"), "a?[31\nb?[é?");
         assert_eq!(clean("a\r\nb\tc\u{9b}"), "a\nb    c?");
         assert_eq!(line("naïve 日本語 مرحبا"), "naïve 日本語 مرحبا");
         assert_eq!(line(&"x".repeat(1000)).chars().count(), MAX_LINE + 1);

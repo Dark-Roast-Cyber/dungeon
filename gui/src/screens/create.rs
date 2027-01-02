@@ -15,6 +15,7 @@ use crate::dungeon::{self, Dungeon};
 use crate::job::{self, Next, Sequence, Step, Then};
 use crate::look::{EDGE, FIELD, GAP, HAIR, NEAR, TIGHT};
 use crate::screens::Screen;
+use crate::screens::dungeons::folders::{ACCESS, Access};
 use crate::ui::{self, Look};
 
 pub const TITLE: &str = "New dungeon";
@@ -67,31 +68,6 @@ impl Folder {
         Self { id, path, access }
     }
 }
-
-/// What agents can do in a folder.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Access {
-    Edit,
-    Read,
-    /// A safe copy. Dungeon makes one only to open an agent in it, so that comes last.
-    Copy,
-}
-
-/// The ways to share a folder, each in words and what it means.
-const ACCESS: [(Access, &str, &str); 3] = [
-    (Access::Edit, "Edit it", "Agents edit your real files."),
-    (
-        Access::Read,
-        "Only read it",
-        "Agents can read your files, not change them.",
-    ),
-    (
-        Access::Copy,
-        "Work on a copy",
-        "Your files stay as they are until you apply changes. The copy is made when an agent \
-         opens, in a terminal.",
-    ),
-];
 
 impl Default for State {
     fn default() -> Self {

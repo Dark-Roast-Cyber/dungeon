@@ -1,47 +1,37 @@
 //! What is seldom needed about a dungeon: a check for problems, what it keeps on disk, what
 //! limits it, and deleting it.
 
-use rune::{El, col, row, text};
-use rune_kit::{Callout, Kit};
+use rune::{El, el, text};
+use rune_kit::Kit;
 
 use super::connect::here;
 use super::facts::{self, Facts};
-use super::{act, check, delete, disk, restart};
+use super::{act, check, delete, disk};
 use crate::app::App;
 use crate::cli::Problem;
 use crate::dungeon::Dungeon;
 use crate::job;
-use crate::look::{GAP, HAIR};
 use crate::screens::settings;
 use crate::ui::{self, Look};
 
-/// Limits that the running dungeon does not have. They are for safety, so the page starts
-/// with this.
-pub fn warning(app: &App, k: &Kit, dungeon: &Dungeon, busy: bool) -> Option<El> {
-    let facts = facts::of(app, dungeon).filter(|_| dungeon.is_running())?;
+/// Limits that the running dungeon does not have, and what that means. While it is read again,
+/// that may be over.
+pub fn missing(app: &App, dungeon: &Dungeon) -> Option<&'static str> {
+    let settled = !app.dungeons.page.reading.busy;
+    let facts = facts::of(app, dungeon).filter(|_| settled && dungeon.is_running())?;
     let network = facts.network.in_effect == Some(false);
     let nesting = facts.limits.nesting_blocked == Some(false);
-    let about = match (network, nesting) {
-        (false, false) => return None,
-        (true, false) => "Agents can reach more on the network than your settings allow.",
+    match (network, nesting) {
+        (false, false) => None,
+        (true, false) => Some("Agents can reach more on the network than your settings allow."),
         (false, true) => {
-            "Programs in it can make containers of their own, which your settings forbid."
+            Some("Programs in it can make containers of their own, which your settings forbid.")
         }
-        (true, true) => {
+        (true, true) => Some(
             "Agents can reach more on the network than your settings allow, and programs can \
-             make containers of their own."
-        }
-    };
-    let mut callout = Callout::danger()
-        .title("Some limits are not in effect")
-        .description(format!("{about} A restart sets them again."))
-        .role("alert");
-    // With changes that wait, the button is below.
-    if !dungeon.needs_restart() {
-        let restart = act(k, &dungeon.name, "Restart now", Look::Plain, busy, restart);
-        callout = callout.trailing(restart);
+             make containers of their own.",
+        ),
     }
-    Some(callout.build(k).key("limits-warning"))
 }
 
 /// Why there is less on the page than there could be. Everything on it works.
@@ -76,9 +66,8 @@ fn rules(facts: &Facts, here: &str) -> Vec<(String, String)> {
     } = facts;
     let reach = |is: Option<bool>| is.map(|is| allowed(is, network.in_effect));
     let processes = match limits.pids_limit {
-        Some(most) => format!("At most {most}"),
-        // The engine has one of its own.
-        None => "No limit set".into(),
+        Some(most) => most.to_string(),
+        None => "Engine's own".into(),
     };
     let guarded = limits.git_guard.map(|guarded| match guarded {
         true => "Protected".to_owned(),
@@ -92,24 +81,15 @@ fn rules(facts: &Facts, here: &str) -> Vec<(String, String)> {
         (format!("Servers on {here}"), reach(network.localhost)),
         ("Git settings and hooks".to_owned(), guarded),
         ("Containers inside it".to_owned(), nested),
-        ("Processes".to_owned(), Some(processes)),
+        ("Most processes".to_owned(), Some(processes)),
     ];
     let known = rules.into_iter();
     known.filter_map(|(name, is)| Some((name, is?))).collect()
 }
 
-/// Three beside each other: what it can reach, and below that what it can do.
-fn grid(k: &Kit, rules: &[(String, String)]) -> El {
-    let cell = |(name, is): &(String, String)| {
-        let is = text(is.clone()).font(k.ty.ui).color(k.c.text_base).wrap();
-        let cell = col().grow(1.0).min_w(0.0).gap(HAIR);
-        cell.child(ui::note(k, name.clone())).child(is)
-    };
-    let line = |rules: &[(String, String)]| {
-        let line = row().w_full().gap(GAP).items_start();
-        line.children(rules.iter().map(cell))
-    };
-    col().w_full().gap(GAP).children(rules.chunks(3).map(line))
+fn rule(k: &Kit, (name, is): &(String, String)) -> El {
+    let is = text(is.clone()).font(k.ty.ui).color(k.c.text_base);
+    ui::item(k, name, "", is)
 }
 
 fn limits(app: &App, k: &Kit, dungeon: &Dungeon) -> El {
@@ -126,16 +106,14 @@ fn limits(app: &App, k: &Kit, dungeon: &Dungeon) -> El {
     );
     let mut rows = Vec::new();
     if let Some(facts) = facts::of(app, dungeon) {
-        let mut parts = vec![grid(k, &rules(facts, &here(app)))];
+        rows.extend(rules(facts, &here(app)).iter().map(|one| rule(k, one)));
         let lists = [
             ("Always allowed", &facts.network.allow),
             ("Never allowed", &facts.network.block),
         ];
         for (what, list) in lists.into_iter().filter(|(_, list)| !list.is_empty()) {
-            let list = ui::line(&list.join(", "));
-            parts.push(ui::note(k, format!("{what}: {list}")).wrap_anywhere());
+            rows.push(ui::item(k, what, &ui::line(&list.join(", ")), el()));
         }
-        rows.push(ui::block(parts));
     }
     ui::section_with(k, "Network and limits", change, rows)
 }
@@ -174,7 +152,7 @@ mod tests {
             told(STATUS),
             "The internet: Allowed; Devices near you: Allowed; Servers on this computer: Allowed; \
              Git settings and hooks: Not protected; Containers inside it: Allowed; \
-             Processes: No limit set"
+             Most processes: Engine's own"
         );
         // A limit that does not count yet is not told as if it did.
         let waits = STATUS_STOPPED
@@ -184,9 +162,9 @@ mod tests {
             told(&waits),
             "The internet: Allowed; Devices near you: Blocked after a restart; Servers on this \
              computer: Blocked after a restart; Git settings and hooks: Protected; Containers \
-             inside it: Blocked after a restart; Processes: At most 512"
+             inside it: Blocked after a restart; Most processes: 512"
         );
         // What is not known is left out.
-        assert_eq!(told("{}"), "Processes: No limit set");
+        assert_eq!(told("{}"), "Most processes: Engine's own");
     }
 }

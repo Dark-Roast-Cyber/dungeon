@@ -24,7 +24,7 @@ mod connect;
 mod details;
 mod disk;
 mod facts;
-mod folders;
+pub(crate) mod folders;
 mod opencode;
 mod run;
 mod ssh;
@@ -37,12 +37,11 @@ use rune_kit::shell::{SidebarRow, Toolbar};
 use rune_kit::{Callout, Kit, Loader, Menu, MenuItem, Placement, SegmentedControl, SegmentedLook};
 
 use crate::app::App;
-use crate::cli::Problem;
 use crate::dungeon::Dungeon;
 use crate::job::{self, Task};
 use crate::look::{EDGE, HAIR, INSET, NEAR, SIDEBAR_ROW, TIGHT};
 use crate::screens::Screen;
-use crate::ui::{self, Confirm, Look, Output};
+use crate::ui::{self, Confirm, Look};
 
 #[derive(Default)]
 pub struct State {
@@ -112,23 +111,6 @@ impl Page {
     }
 }
 
-/// Text of a command that only reads.
-enum Shown {
-    Reading,
-    Text(Output),
-    Failed(Problem),
-}
-
-impl Shown {
-    fn view(&self, k: &Kit, key: &str) -> El {
-        match self {
-            Self::Reading => ui::note(k, "One moment …").role("status"),
-            Self::Text(text) => text.view(k, key),
-            Self::Failed(problem) => ui::banner(k, "That did not work", &job::told(problem), []),
-        }
-    }
-}
-
 impl State {
     /// The list was read. The first time, show the first dungeon.
     pub fn listed(&mut self, dungeons: &[Dungeon], first: bool) {
@@ -138,8 +120,10 @@ impl State {
     }
 }
 
-/// The screen was opened or a command has ended: read about the chosen dungeon.
+/// The screen was opened, a command has ended or the user asks: read about the chosen dungeon.
 pub fn load(app: &mut App) {
+    let every = App::reads_every(app.is_remote());
+    app.dungeons.usage.resumed(every);
     app.dungeons.disk.changed();
     let Some(name) = app.dungeons.selected.clone() else {
         return;
@@ -154,6 +138,10 @@ pub fn load(app: &mut App) {
     // It may have been deleted.
     if !app.ready || app.list.iter().any(|dungeon| dungeon.name == name) {
         facts::read(app);
+        changes::read_again(app);
+        if app.dungeons.page.tab == Tab::Details {
+            disk::read(app, &name);
+        }
     }
 }
 
@@ -167,7 +155,7 @@ pub fn list_read(app: &mut App) {
     if page.name != dungeon.name || page.reading.is_old(dungeon) {
         load(app);
     }
-    if let Some(name) = running {
+    if let Some(name) = running.filter(|_| app.dungeons.page.tab == Tab::Work) {
         usage::read(app, &name);
     }
 }
@@ -244,7 +232,7 @@ fn stop(app: &mut App, name: &str, _: &mut Tx) {
     }
     let task = task(name, &["stop"], ["Stop", "Stopping", "Stopped"]);
     app.confirm = Some(Confirm {
-        title: format!("Stop {name}?"),
+        title: task.asks.clone(),
         about,
         action: "Stop".into(),
         refuse: "Cancel",
@@ -362,19 +350,14 @@ fn detail(app: &App, k: &Kit, dungeon: &Dungeon, mut parts: Vec<El>, layer: &mut
         let title = super::computers::title(app, problem);
         let (_, about) = super::computers::explain(problem);
         let about = format!("{about}\nWhat you see here may be out of date.");
-        let again = ui::button("Try again", Look::Plain);
-        let again = again.on_press(|app: &mut App, _: &mut Tx| app.try_again());
-        let again = again.build(k).key("try-again");
-        parts.push(ui::banner(k, &title, &about, [again]).key("unreadable"));
+        parts.push(ui::banner(k, &title, &about, [try_again(k)]).key("unreadable"));
     }
     parts.extend(job::panel(app, k, name));
     if let Some(error) = &dungeon.error {
-        let title = "Dungeon cannot use this one";
-        parts.push(ui::banner(k, title, error, []).key("dungeon-error"));
+        parts.push(unusable(k, name, error));
     }
-    parts.extend(details::warning(app, k, dungeon, busy));
-    if dungeon.needs_restart() && !busy {
-        parts.push(waiting(app, k, dungeon));
+    if !busy {
+        parts.extend(restart_notice(app, k, dungeon));
     }
     // Without a state, every command would only repeat the error.
     if dungeon.state.is_some() {
@@ -403,6 +386,23 @@ fn detail(app: &App, k: &Kit, dungeon: &Dungeon, mut parts: Vec<El>, layer: &mut
         .child(content)
 }
 
+fn try_again(k: &Kit) -> El {
+    let again = ui::button("Try again", Look::Plain);
+    let again = again.on_press(|app: &mut App, _: &mut Tx| app.try_again());
+    again.build(k).key("try-again")
+}
+
+/// Why Dungeon can do nothing with it, and what the user can.
+fn unusable(k: &Kit, name: &str, error: &str) -> El {
+    let mut about = error.to_owned();
+    // No command repairs this file, and its error starts with where it is.
+    if error.contains("config.json") {
+        about.push_str("\nCorrect this file, or put back a copy of it.");
+    }
+    let title = format!("Dungeon cannot use \u{201c}{}\u{201d}", ui::line(name));
+    ui::banner(k, &title, &about, [try_again(k)]).key("dungeon-error")
+}
+
 /// The sections of a tab.
 fn several(parts: Vec<El>) -> El {
     col().w_full().gap(EDGE).children(parts)
@@ -411,9 +411,14 @@ fn several(parts: Vec<El>) -> El {
 fn show_tab(app: &mut App, tab: Tab) {
     app.dungeons.page.tab = tab;
     app.dungeons.page.menu = None;
-    if tab == Tab::Details {
-        let name = app.dungeons.page.name.clone();
-        disk::read(app, &name);
+    let every = App::reads_every(app.is_remote());
+    match tab {
+        Tab::Work => app.dungeons.usage.resumed(every),
+        Tab::Details => {
+            let name = app.dungeons.page.name.clone();
+            disk::read(app, &name);
+        }
+        Tab::Agents | Tab::Connect => {}
     }
 }
 
@@ -447,32 +452,54 @@ fn tabs(k: &Kit, chosen: Tab) -> El {
         .child(tabs.build(k))
 }
 
-/// Changes that wait for a restart, and what a restart would stop. Dungeon says what is kept
-/// before it restarts. A new version can have made them, so they are not called the user's.
-fn waiting(app: &App, k: &Kit, dungeon: &Dungeon) -> El {
-    let changes = facts::of(app, dungeon).map(|facts| facts.restart.changes.as_slice());
-    let changes = changes.unwrap_or_default();
-    let words = |words: String, color| {
-        let words = text(words).font(k.ty.ui).color(color);
+/// Why it should be restarted, and what that would change and stop: limits that it does not have,
+/// which are for safety, and changes that wait. Dungeon says what is kept before it restarts. A
+/// new version can have made the changes, so they are not called the user's.
+fn restart_notice(app: &App, k: &Kit, dungeon: &Dungeon) -> Option<El> {
+    let missing = details::missing(app, dungeon);
+    let waits = dungeon.needs_restart();
+    let (callout, title) = match missing {
+        Some(_) => (
+            Callout::danger().role("alert"),
+            "Some limits are not in effect",
+        ),
+        None if waits => (Callout::warning(), "Changes are waiting for a restart"),
+        None => return None,
+    };
+    let words = |words: &str, color| {
+        let words = text(words.to_owned()).font(k.ty.ui).color(color);
         words.wrap_anywhere().w_full()
     };
+    let mut lines = col().w_full().gap(TIGHT);
+    if let Some(about) = missing {
+        let also = if waits { ", with these changes:" } else { "." };
+        let about = format!("{about} A restart sets them again{also}");
+        lines = lines.child(words(&about, k.c.text_base));
+    }
+    let changes = facts::of(app, dungeon).map(|facts| facts.restart.changes.as_slice());
+    let changes = changes.filter(|_| waits).unwrap_or_default();
     let shown = changes.iter().take(WAITING);
-    let shown = shown.map(|change| words(ui::line(change), k.c.text_base));
-    let mut lines = col().w_full().gap(TIGHT).children(shown);
+    lines = lines.children(shown.map(|change| words(&ui::line(change), k.c.text_base)));
     if let Some(more) = changes.len().checked_sub(WAITING).filter(|more| *more > 0) {
-        lines = lines.child(words(format!("and {more} more"), k.c.text_base));
+        lines = lines.child(words(&format!("and {more} more"), k.c.text_base));
     }
-    if let Some(running) = running(app, dungeon) {
-        let stops = format!("A restart stops: {running}");
-        lines = lines.child(words(stops, k.c.text_muted));
-    }
+    lines = lines.children(stops(app, dungeon).map(|stops| words(&stops, k.c.text_muted)));
     let restart = act(k, &dungeon.name, "Restart", Look::Plain, false, restart);
-    Callout::warning()
-        .title("Changes are waiting for a restart")
-        .child(lines)
-        .trailing(restart)
-        .build(k)
-        .key("waiting")
+    let callout = callout.title(title).child(lines).trailing(restart);
+    Some(ui::notice(k, callout).key("restart-notice"))
+}
+
+/// What a restart would end.
+fn stops(app: &App, dungeon: &Dungeon) -> Option<String> {
+    let stops = "A restart stops running agents and shells";
+    match facts::of(app, dungeon).map(|facts| &facts.running) {
+        _ if !dungeon.is_running() => None,
+        Some(Some(running)) if running.is_empty() => None,
+        _ => Some(match running(app, dungeon) {
+            Some(running) => format!("{stops}: {running}"),
+            None => format!("{stops}."),
+        }),
+    }
 }
 
 /// How the chosen dungeon is, and starting and stopping it.
@@ -495,8 +522,8 @@ pub fn toolbar(app: &App, k: &Kit, toolbar: Toolbar) -> Toolbar {
     if dungeon.state.is_none() {
         toolbar
     } else if dungeon.is_running() {
-        // With changes that wait, the button is beside them.
-        if dungeon.needs_restart() {
+        // When it is needed, the button is beside the reason.
+        if dungeon.needs_restart() || details::missing(app, dungeon).is_some() {
             return toolbar.trailing(stop());
         }
         let restart = act(k, name, "Restart", Look::Plain, busy, restart);
@@ -552,11 +579,15 @@ pub enum Scene {
     Stopped,
     /// Everything that can be wrong at once.
     Wrong,
+    /// Limits are not in effect, and nothing else waits.
+    Limits,
+    /// The size of the disk cannot be read.
+    Unmeasured,
 }
 
 #[cfg(feature = "tooling")]
 pub fn scene(app: &mut App, scene: Scene) {
-    use crate::cli::Kind;
+    use crate::cli::{Kind, Problem};
     use crate::fake::{Fake, LIST, Reply, STATUS, show};
     const WORK: &str = "--dungeon=work status --json";
     const DIFF: &str = "== modified: src/main.rs\n@@ -1,4 +1,5 @@\n fn main() {\n-    println!(\"hi\");\n\
@@ -631,6 +662,12 @@ pub fn scene(app: &mut App, scene: Scene) {
             let long = DIFF.replacen("\nM\t", &packed, 1);
             quiet().answers("diff -- trial", &long)
         }
+        Scene::Limits => {
+            let status = calm
+                .1
+                .replace("\"in_effect\":true", "\"in_effect\":false");
+            quiet().answers(WORK, &status)
+        }
         Scene::Connect => {
             let lines = [
                 "sh -c '",
@@ -673,6 +710,10 @@ pub fn scene(app: &mut App, scene: Scene) {
         }
         Scene::Details => quiet().answers("doctor", CHECKED),
         Scene::Ssh => quiet().answers("ssh-config", CONFIG),
+        Scene::Unmeasured => {
+            let why = Problem::Said("podman did not answer within a minute".into());
+            quiet().refuses("usage --disk", why)
+        }
         _ => quiet(),
     };
     if let Scene::SshElsewhere = scene {
@@ -693,7 +734,7 @@ pub fn scene(app: &mut App, scene: Scene) {
     let tx = &mut Tx::default();
     let page = &mut app.dungeons.page;
     match scene {
-        Scene::Usual | Scene::Calm => {}
+        Scene::Usual | Scene::Calm | Scene::Limits => {}
         Scene::Question | Scene::LongQuestion => delete(app, name, tx),
         Scene::Elsewhere => delete(app, "play", tx),
         Scene::Working | Scene::Failed => restart(app, name, tx),
@@ -732,6 +773,7 @@ pub fn scene(app: &mut App, scene: Scene) {
             page.ssh.open = true;
             ssh::scene(app, name, matches!(scene, Scene::KeyRemove), tx);
         }
+        Scene::Unmeasured => show_tab(app, Tab::Details),
         Scene::Details => {
             show_tab(app, Tab::Details);
             check::start(app, name);
@@ -741,6 +783,7 @@ pub fn scene(app: &mut App, scene: Scene) {
 
 #[cfg(test)]
 mod tests {
+    use super::folders::Access;
     use super::*;
     use crate::app::testing::{app, key_of_focus, launched, runtime, says, settle};
     use crate::cli::{Kind, Problem};
@@ -804,7 +847,7 @@ mod tests {
         for (name, offered, missing) in [
             (
                 "work",
-                &["stop", "open-2", "waiting", "changes-1"][..],
+                &["stop", "open-2", "restart-notice", "changes-1"][..],
                 &["start"][..],
             ),
             (
@@ -827,7 +870,52 @@ mod tests {
                 assert!(runtime.find(key).is_none(), "{name}: {key}");
             }
         }
-        assert!(!says(&runtime).contains('\u{1b}'));
+        let shown = says(&runtime);
+        assert!(
+            shown.contains("Dungeon cannot use \u{201c}broken\u{201d}"),
+            "{shown}"
+        );
+        assert!(shown.contains("envs/broken/config.json: EOF"), "{shown}");
+        assert!(shown.contains("Correct this file"), "{shown}");
+        assert!(
+            !shown.contains('\u{1b}') && !shown.contains("[2J"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_failure_is_called_by_what_failed() {
+        let fails = vec![Reply::Error("no space left".into())];
+        let mut runtime = runtime(app(Fake::new().on("reload", fails, 1)));
+        runtime.click("restart");
+        settle(&mut runtime);
+        let shown = says(&runtime);
+        assert!(
+            shown.contains("Could not restart \u{201c}work\u{201d}"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn changes_hide_with_the_button_that_shows_them_and_are_read_again_after_a_command() {
+        let mut runtime = runtime(app(Fake::new().answers("diff", "M\tx\n")));
+        let read = |runtime: &rune::Runtime<App>| {
+            let fake = runtime.state.fake();
+            fake.count("--dungeon=work diff -- trial")
+        };
+        runtime.click("changes-1");
+        settle(&mut runtime);
+        assert!(says(&runtime).contains("Hide changes"));
+        runtime.state.fake().set_answer("diff", "M\tx\nA\ty\n");
+        runtime.update(|app, _| app.changed());
+        settle(&mut runtime);
+        assert!(says(&runtime).contains("1 file added, 1 changed"));
+        runtime.click("changes-1");
+        settle(&mut runtime);
+        assert!(runtime.find("changes").is_none());
+        runtime.update(|app, _| app.changed());
+        settle(&mut runtime);
+        assert_eq!(read(&runtime), 2);
     }
 
     #[test]
@@ -914,7 +1002,7 @@ mod tests {
             "{shown}"
         );
         assert!(
-            shown.contains("A restart stops: claude (running 01:02)"),
+            shown.contains("A restart stops running agents and shells: claude (running 01:02)"),
             "{shown}"
         );
         runtime.click("stop");
@@ -931,7 +1019,7 @@ mod tests {
         let old = Fake::new().refuses("status --json", Problem::TooOld);
         let mut runtime = runtime(app(old));
         assert!(runtime.find("less").is_some());
-        assert!(runtime.find("waiting").is_some());
+        assert!(runtime.find("restart-notice").is_some());
         runtime.click("open-0");
         assert_eq!(launched(&runtime).len(), 1);
         open(&mut runtime, Tab::Agents);
@@ -943,8 +1031,11 @@ mod tests {
     #[test]
     fn a_folder_is_shared_for_editing_reading_or_as_a_copy() {
         for (access, wanted) in [
-            (0, "--dungeon=work share -- /srv/-a b"),
-            (1, "--dungeon=work share --read-only -- /srv/-a b"),
+            (Access::Edit, "--dungeon=work share -- /srv/-a b"),
+            (
+                Access::Read,
+                "--dungeon=work share --read-only -- /srv/-a b",
+            ),
         ] {
             let mut runtime = runtime(app(Fake::new()));
             runtime.click("share");
@@ -961,7 +1052,7 @@ mod tests {
             assert!(runtime.find("share-go").is_none());
         }
         let mut runtime = runtime(app(Fake::new()));
-        runtime.update(|app, _| app.dungeons.page.form = form("/srv/new", 2));
+        runtime.update(|app, _| app.dungeons.page.form = form("/srv/new", Access::Copy));
         settle(&mut runtime);
         runtime.click("share-go");
         let args = "--dungeon=work --agent=opencode --safe".to_owned();
@@ -969,7 +1060,7 @@ mod tests {
         assert_eq!(changes(&runtime), [""; 0]);
     }
 
-    fn form(folder: &str, access: usize) -> folders::Form {
+    fn form(folder: &str, access: Access) -> folders::Form {
         let mut form = folders::Form::new(access);
         form.folder = rune::TextEdit::new(folder);
         form
@@ -1130,7 +1221,7 @@ mod tests {
     fn a_folder_that_did_not_get_shared_stays_typed() {
         let fails = vec![Reply::Error("no such folder".into())];
         let mut runtime = runtime(app(Fake::new().on("share", fails, 1)));
-        runtime.update(|app, _| app.dungeons.page.form = form("/srv/typo", 0));
+        runtime.update(|app, _| app.dungeons.page.form = form("/srv/typo", Access::Edit));
         settle(&mut runtime);
         runtime.click("share-go");
         settle(&mut runtime);
@@ -1226,7 +1317,7 @@ mod tests {
         runtime.click("changes-1");
         settle(&mut runtime);
         assert_eq!(runtime.state.fake().count("--dungeon=work diff -- -y"), 1);
-        assert!(says(&runtime).contains("M    src/main.rs"));
+        assert!(says(&runtime).contains("1 file changed | Apply changes…"));
         runtime.click("changes-apply");
         settle(&mut runtime);
         // What it says at the end matters.
@@ -1268,7 +1359,7 @@ mod tests {
     fn a_shared_folder_is_not_offered_to_be_copied() {
         let mut runtime = runtime(app(Fake::new()));
         runtime.update(|app, _| {
-            app.dungeons.page.form = form("/home/me/src/docs/more", 2);
+            app.dungeons.page.form = form("/home/me/src/docs/more", Access::Copy);
         });
         settle(&mut runtime);
         press(&mut runtime, "share-go");
@@ -1672,8 +1763,19 @@ mod tests {
     #[test]
     fn limits_that_are_not_in_effect_are_told_first() {
         let status = STATUS.replace("\"in_effect\":true", "\"in_effect\":false");
-        let runtime = runtime(app(Fake::new().answers("work status", &status)));
-        assert!(runtime.find("limits-warning").is_some());
+        let calm = LIST.replacen("\"restart_needed\":true", "\"restart_needed\":false", 1);
+        for list in [LIST, &calm] {
+            let fake = Fake::new().lists(Ok(list)).answers("work status", &status);
+            let mut runtime = runtime(app(fake));
+            let shown = says(&runtime);
+            assert!(shown.contains("Some limits are not in effect"), "{shown}");
+            // One notice and one button, with what waits if something does.
+            assert!(!shown.contains("Changes are waiting"), "{shown}");
+            assert_eq!(shown.contains("The safe copy trial is added"), list == LIST);
+            assert!(shown.contains("A restart stops running agents and shells"));
+            runtime.click("restart");
+            assert_eq!(changes(&runtime), ["--dungeon=work reload"]);
+        }
     }
 
     #[test]
