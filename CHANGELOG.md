@@ -10,6 +10,11 @@
   keys, update only the system image, set up tab completion, and settings for a folder.
 - `dungeon status --json` says which of your OpenCode settings can be copied, as `opencode.available`.
 
+**Changed**
+
+- `dungeon doctor` says what is wrong in place of what should be: "some changes are waiting for a restart".
+- Settings have shorter names and explanations in the app and in `dungeon config`.
+
 **Fixed**
 
 - `dungeon code` without VS Code's `code` command fails with an error that other programs can show.

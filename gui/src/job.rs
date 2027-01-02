@@ -533,7 +533,7 @@ fn steps(k: &Kit, job: &Job, mut now: Option<El>) -> El {
     let rows = job.steps.iter().enumerate().map(|(at, step)| {
         let is_here = at == job.at && job.state != State::Done;
         if let Some(now) = now.take_if(|_| is_here) {
-            return now.key(format!("step-{at}"));
+            return now.key(format!("step-{at}-now"));
         }
         let dot = || el().size(6.0, 6.0).radius(3.0);
         let icon = |icon, color| rune::icon(icon, 14.0).color(color);
