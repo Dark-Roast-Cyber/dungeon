@@ -589,16 +589,21 @@ fn start_at_boot_shows_what_dungeon_says_it_runs_and_says_when_it_is_on() {
 }
 
 #[test]
-fn the_file_and_tab_completion_open_in_a_terminal() {
-    let mut runtime = on(fake(), None);
+fn the_file_opens_in_a_terminal_and_dungeon_asks_before_tab_completion() {
+    let ask = vec![Reply::Ask(Kind::Confirm, "set it up")];
+    let mut runtime = on(fake().on("completion", ask, 0), None);
     assert!(says(&runtime).contains("/home/me/.config/dungeon/config.toml"));
     press(&mut runtime, "edit-file");
     press(&mut runtime, "completion");
     let launched = launched(&runtime).iter();
     let launched: Vec<String> = launched.map(|one| format!("{:?}", one.args)).collect();
-    let wanted = [r#"["config", "edit"]"#, r#"["completion", "install"]"#];
-    assert_eq!(launched, wanted);
-    assert!(changes(&runtime).is_empty());
+    assert_eq!(launched, [r#"["config", "edit"]"#]);
+    settle(&mut runtime);
+    assert!(says(&runtime).contains("Set up tab completion?"));
+    runtime.click("question-agree");
+    settle(&mut runtime);
+    assert!(says(&runtime).contains("Tab completion is set up."));
+    assert_eq!(changes(&runtime), ["completion install"]);
 }
 
 #[test]

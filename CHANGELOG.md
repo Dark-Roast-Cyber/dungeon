@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+**New**
+
+- **The desktop app is redrawn and does what commands do.** A dungeon's page has tabs for its folders, agents,
+  connections and details, and shows the processor and memory it used in the last minutes and what it keeps on
+  disk. New in it: run a command, open a folder in VS Code, preview a web app, copy OpenCode settings, manage SSH
+  keys, update only the system image, set up tab completion, and settings for a folder.
+- `dungeon status --json` says which of your OpenCode settings can be copied, as `opencode.available`.
+
+**Fixed**
+
+- `dungeon code` without VS Code's `code` command fails with an error that other programs can show.
+
 ## 0.5.0
 
 Still an early preview, and still a prerelease. Linux x64 is the tested platform; Windows 11 is new,
@@ -18,8 +32,7 @@ If you installed from source, use `dungeon update self` instead, and for the des
 **New**
 
 - **An optional desktop app.** It shows your dungeons and creates, starts, restarts, updates and deletes
-  them. It shares folders, reviews safe copies, opens agents in your terminal and has every setting. It runs your
-  own commands, opens folders in VS Code and previews web apps. It also
+  them. It shares folders, reviews safe copies, opens agents in your terminal and has every setting. It also
   manages dungeons on other computers through your own SSH. It runs on Linux x64, Windows and macOS; on macOS
   only for dungeons on other computers. It runs the same commands you can type, and nothing needs it. On
   Linux, add it to your install with:
@@ -50,7 +63,6 @@ If you installed from source, use `dungeon update self` instead, and for the des
 
 **Fixed**
 
-- `dungeon code` without VS Code's `code` command fails with an error that other programs can show.
 - `dungeon doctor` reports a mistake in `config.toml` with the rest of its checks, instead of stopping at it.
 - Two `dungeon` commands at the same time no longer take each other's checks for running work, which led to
   a needless question before a restart.

@@ -15,7 +15,7 @@ pub mod state;
 use rune::{El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Callout, Kit, ScrollBar, Select, SelectAppearance, SelectOption, SelectState};
 
-use self::state::{Boot, Folder, NewFolder, Of, Place, Shown, plain};
+use self::state::{Boot, Folder, General, NewFolder, Of, Place, Shown, plain};
 pub use self::state::{State, load};
 use crate::app::App;
 use crate::cli::Problem;
@@ -227,7 +227,8 @@ fn groups(app: &App, k: &Kit, shown: &Shown, layer: &mut Vec<El>) -> Vec<El> {
             _ => ui::note(k, about),
         };
         let section = ui::section_with(k, &title, beside, rows);
-        let panel = (starts && state.booting).then(|| job::panel(app, k, GENERAL));
+        let panel =
+            (starts && state.general == Some(General::Boot)).then(|| job::panel(app, k, GENERAL));
         let section = col().w_full().gap(NEAR).child(section);
         Some(
             section
@@ -302,7 +303,7 @@ fn boot(app: &App, k: &Kit, boot: &Boot, off: bool) -> El {
             let turn_on = turn_on
                 .disabled(off || job::is_working(app, GENERAL))
                 .on_press(|app: &mut App, tx: &mut Tx| {
-                    app.settings.booting = true;
+                    app.settings.general = Some(General::Boot);
                     let task = Task {
                         about: GENERAL.into(),
                         args: vec!["config".into(), "boot".into()],
@@ -458,17 +459,36 @@ fn terminal(app: &App, k: &Kit, shown: &Shown) -> El {
             el(),
         ),
         false => {
-            let set_up = ui::button("Set up…", Look::Plain);
-            let set_up = set_up.on_press(|app: &mut App, _: &mut Tx| {
-                app.terminal(&["completion".into(), "install".into()], None);
-            });
+            let busy = job::is_working(app, GENERAL);
+            let set_up = ui::button("Set up…", Look::Plain).disabled(busy);
+            let set_up = set_up.on_press(set_up_completion);
             let about = "Complete commands, dungeons and folders in your terminal with Tab.";
-            let label = "Set up tab completion in a terminal";
+            let label = "Set up tab completion";
             (about, set_up.build(k).label(label).key("completion"))
         }
     };
     let completion = ui::item(k, "Tab completion", about, control);
-    ui::section(k, "Terminal", [file, completion]).key("terminal")
+    let panel =
+        (app.settings.general == Some(General::Completion)).then(|| job::panel(app, k, GENERAL));
+    let section = ui::section(k, "Terminal", [file, completion]).key("terminal");
+    col()
+        .w_full()
+        .gap(NEAR)
+        .child(section)
+        .children(panel.flatten())
+}
+
+/// Dungeon shows what it adds to which file, and asks.
+fn set_up_completion(app: &mut App, tx: &mut Tx) {
+    app.settings.general = Some(General::Completion);
+    let task = Task {
+        about: GENERAL.into(),
+        args: ["completion", "install"].map(String::from).into(),
+        asks: "Set up tab completion?".into(),
+        doing: "Setting up tab completion".into(),
+        done: "Tab completion is set up. Open a new terminal to use it.".into(),
+    };
+    job::start(app, task, tx);
 }
 
 /// Below the page, after a change that running dungeons do not have yet.
